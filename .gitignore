@@ -1,0 +1,38 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+
+# Android Studio / IntelliJ IDEA
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.keystore
+!debug.keystore
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Miscellaneous
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+!gradle/wrapper/*.jar
+*.hprof
+*.png
+!**/src/main/res/**/*.png
+!**/src/androidTest/res/**/*.png
+!**/src/test/res/**/*.png
+
+# Kotlin
+.kotlin/
