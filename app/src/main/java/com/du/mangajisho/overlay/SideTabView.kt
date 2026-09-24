@@ -2,6 +2,7 @@ package com.du.mangajisho.overlay
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.MotionEvent
@@ -9,6 +10,13 @@ import android.view.View
 import android.view.ViewConfiguration
 import kotlin.math.abs
 
+/**
+ * Floating OCR handle: a small dark square parked flush against the screen
+ * edge, with a viewfinder/lines glyph. Only the outer side (away from the
+ * edge) is rounded; the edge-facing side stays flat like a tab.
+ * Tap opens the screen-area selector; drag repositions (snapped to the
+ * nearer edge on release by the host service).
+ */
 class SideTabView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -19,17 +27,36 @@ class SideTabView @JvmOverloads constructor(
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
 
+    private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val cornerRadius = resources.displayMetrics.density * 16f
+    private var onRightEdge = true
     private val background = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        cornerRadii = FloatArray(8) { cornerRadius }
+        cornerRadii = edgeCornerRadii(true, CORNER_RADIUS_DP * density)
         setColor(BACKGROUND_COLOR)
+    }
+    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = GLYPH_COLOR
+        style = Paint.Style.STROKE
+        strokeWidth = STROKE_DP * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
 
     private var downRawX = 0f
     private var downRawY = 0f
     private var dragging = false
+
+    /**
+     * Which screen edge the handle is parked against. Only the outer side
+     * (away from the edge) is rounded; the edge-facing side stays flat.
+     */
+    fun setEdge(onRightEdge: Boolean) {
+        if (this.onRightEdge == onRightEdge) return
+        this.onRightEdge = onRightEdge
+        background.cornerRadii = edgeCornerRadii(onRightEdge, CORNER_RADIUS_DP * density)
+        invalidate()
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -39,6 +66,44 @@ class SideTabView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         background.draw(canvas)
+        drawOcrGlyph(canvas, width.toFloat(), height.toFloat())
+    }
+
+    /**
+     * Scan-frame glyph: four corner brackets with three text lines between
+     * them, centered in the square.
+     */
+    private fun drawOcrGlyph(canvas: Canvas, w: Float, h: Float) {
+        val inset = GLYPH_INSET_DP * density
+        val arm = BRACKET_ARM_DP * density
+        val left = inset
+        val top = inset
+        val right = w - inset
+        val bottom = h - inset
+
+        // Corner brackets.
+        // Top-left.
+        canvas.drawLine(left, top + arm, left, top, glyphPaint)
+        canvas.drawLine(left, top, left + arm, top, glyphPaint)
+        // Top-right.
+        canvas.drawLine(right - arm, top, right, top, glyphPaint)
+        canvas.drawLine(right, top, right, top + arm, glyphPaint)
+        // Bottom-left.
+        canvas.drawLine(left, bottom - arm, left, bottom, glyphPaint)
+        canvas.drawLine(left, bottom, left + arm, bottom, glyphPaint)
+        // Bottom-right.
+        canvas.drawLine(right - arm, bottom, right, bottom, glyphPaint)
+        canvas.drawLine(right, bottom, right, bottom - arm, glyphPaint)
+
+        // Text lines.
+        val lineLeft = left + arm * 0.5f
+        val lineRight = right - arm * 0.5f
+        val gap = (bottom - top - 2 * arm) / 4f
+        for (i in 1..3) {
+            val y = top + arm + gap * i
+            val end = if (i == 3) lineLeft + (lineRight - lineLeft) * 0.6f else lineRight
+            canvas.drawLine(lineLeft, y, end, y, glyphPaint)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -77,6 +142,26 @@ class SideTabView @JvmOverloads constructor(
     }
 
     companion object {
-        private const val BACKGROUND_COLOR = 0xFF4CAF50.toInt()
+        private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
+        private const val GLYPH_COLOR = 0xFFE8E6E3.toInt()
+        private const val CORNER_RADIUS_DP = 14f
+        private const val STROKE_DP = 2f
+        private const val GLYPH_INSET_DP = 12f
+        private const val BRACKET_ARM_DP = 6f
+
+        /** Default side length of the square handle, in dp. */
+        const val SIZE_DP = 48
+
+        /**
+         * Corner radii with only the outer side rounded: [top-left, top-right,
+         * bottom-right, bottom-left] pairs. Right-edge handle rounds the left
+         * side; left-edge handle mirrors it.
+         */
+        private fun edgeCornerRadii(onRightEdge: Boolean, r: Float): FloatArray =
+            if (onRightEdge) {
+                floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+            } else {
+                floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+            }
     }
 }

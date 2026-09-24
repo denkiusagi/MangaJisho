@@ -512,30 +512,29 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (sideTabView != null) return
 
         val density = resources.displayMetrics.density
-        val tabWidth = (40 * density).toInt()
-        val tabHeight = (140 * density).toInt()
-        val edgeOverlap = (10 * density).toInt()
+        val prefs = prefs()
+        val tabSize = (prefs.getInt(KEY_SIDE_TAB_SIZE, SideTabView.SIZE_DP) * density).toInt()
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
 
-        val prefs = prefs()
         val onRightEdge = prefs.getBoolean(KEY_SIDE_TAB_EDGE, true)
         val yFraction = prefs.getFloat(KEY_SIDE_TAB_Y, 0.5f)
 
         val params = WindowManager.LayoutParams(
-            tabWidth,
-            tabHeight,
+            tabSize,
+            tabSize,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = edgeX(onRightEdge, screenWidth, tabWidth, edgeOverlap)
-            y = ((screenHeight - tabHeight) * yFraction).toInt()
+            x = edgeX(onRightEdge, screenWidth, tabSize)
+            y = ((screenHeight - tabSize) * yFraction).toInt()
         }
 
         val view = SideTabView(this)
+        view.setEdge(onRightEdge)
         view.onTap = {
             showSelectionOverlay()
         }
@@ -549,7 +548,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onDragEnd = {
             dragBaseX = null
             dragBaseY = null
-            snapToEdge(params, screenWidth, screenHeight, tabWidth, tabHeight, edgeOverlap)
+            snapToEdge(params, screenWidth, screenHeight, tabSize)
         }
 
         try {
@@ -565,24 +564,23 @@ class SideTabAccessibilityService : AccessibilityService() {
         params: WindowManager.LayoutParams,
         screenWidth: Int,
         screenHeight: Int,
-        tabWidth: Int,
-        tabHeight: Int,
-        edgeOverlap: Int
+        tabSize: Int
     ) {
-        val centerX = params.x + tabWidth / 2
+        val centerX = params.x + tabSize / 2
         val onRightEdge = centerX >= screenWidth / 2
-        val y = params.y.coerceIn(0, screenHeight - tabHeight)
+        val y = params.y.coerceIn(0, screenHeight - tabSize)
 
-        params.x = edgeX(onRightEdge, screenWidth, tabWidth, edgeOverlap)
+        params.x = edgeX(onRightEdge, screenWidth, tabSize)
         params.y = y
 
-        val maxY = (screenHeight - tabHeight).coerceAtLeast(1)
+        val maxY = (screenHeight - tabSize).coerceAtLeast(1)
         prefs().edit()
             .putBoolean(KEY_SIDE_TAB_EDGE, onRightEdge)
             .putFloat(KEY_SIDE_TAB_Y, y.toFloat() / maxY)
             .apply()
 
         sideTabView?.let { view ->
+            view.setEdge(onRightEdge)
             try {
                 windowManager.updateViewLayout(view, params)
             } catch (_: Exception) {
@@ -590,8 +588,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun edgeX(onRightEdge: Boolean, screenWidth: Int, tabWidth: Int, edgeOverlap: Int): Int {
-        return if (onRightEdge) screenWidth - tabWidth + edgeOverlap else -edgeOverlap
+    private fun edgeX(onRightEdge: Boolean, screenWidth: Int, tabSize: Int): Int {
+        // Parked flush against the edge; the edge-facing side stays flat.
+        return if (onRightEdge) screenWidth - tabSize else 0
     }
 
     private fun removeSideTab() {
@@ -639,6 +638,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB = "side_tab_enabled"
         const val KEY_SIDE_TAB_EDGE = "side_tab_edge"
         const val KEY_SIDE_TAB_Y = "side_tab_y"
+        const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
         const val KEY_POPUP_STYLE = "popup_style"
         const val POPUP_STYLE_FLOATING = "floating"
         const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"

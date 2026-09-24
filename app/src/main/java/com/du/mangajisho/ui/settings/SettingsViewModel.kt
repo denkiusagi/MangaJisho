@@ -112,16 +112,18 @@ class SettingsViewModel(
         }
     }
 
-    fun moveUp(storagePath: String) {
+    /** Live drag-reorder step; only moves the item in memory (no rebuild). */
+    fun reorder(fromIndex: Int, toIndex: Int) {
         viewModelScope.launch {
-            manager.moveUp(storagePath)
+            manager.reorder(fromIndex, toIndex)
             _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
         }
     }
 
-    fun moveDown(storagePath: String) {
+    /** Commits the order after a drag ends (persist + rebuild query). */
+    fun commitOrder() {
         viewModelScope.launch {
-            manager.moveDown(storagePath)
+            manager.commitOrder()
             _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
         }
     }

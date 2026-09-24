@@ -44,6 +44,9 @@ class MangaOcrEngine(
     private val inferenceMutex = Mutex()
     private var initialized = false
 
+    /** True once the TFLite models are loaded and ready to recognize text. */
+    val isReady: Boolean get() = initialized
+
     // Encoder buffers
     private lateinit var encoderModel: CompiledModel
     private lateinit var decoderModel: CompiledModel

@@ -3,7 +3,6 @@ package com.du.mangajisho.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
@@ -12,17 +11,18 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.TextView
+import com.du.mangajisho.R
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.PopupHistory
 import com.du.mangajisho.webview.RESULT_BASE_URL
 import kotlin.math.abs
 
 /**
- * Dictionary popup: a header (grabber on top, back button on the left, close X
- * on the right) that is draggable, the interactive OCR text field (see
- * [OcrSelectionView]) and a WebView rendering the Yomitan-style result HTML
+ * Dictionary popup: a compact header row (back arrow left, drag grabber
+ * centered, close X right — all on one vertical line) that is draggable, the
+ * interactive OCR text field (see [OcrSelectionView]) and a WebView rendering the Yomitan-style result HTML
  * (see ResultPageBuilder). Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by
  * the accessibility service, either as a floating window or a full-width bottom
  * sheet.
@@ -64,7 +64,7 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         setBackgroundColor(BACKGROUND_COLOR)
 
         val header = buildHeader()
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(HEADER_SIZE)))
 
         ocrSelectionView = OcrSelectionView(context).apply {
             // Qualify the outer property: unqualified `onAnchorChanged` here would
@@ -98,13 +98,34 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     /** The word-start character currently picked in the OCR field, or -1. */
     fun currentOcrAnchor(): Int = ocrSelectionView.currentAnchor()
 
+    /**
+     * Single compact header row: back arrow on the left, the drag grabber
+     * centered, close on the right — all centered on the same vertical line.
+     * The whole row is the drag handle for floating mode.
+     */
     private fun buildHeader(): View {
-        val container = LinearLayout(context).apply {
-            orientation = VERTICAL
+        val row = FrameLayout(context).apply {
             setBackgroundColor(HEADER_COLOR)
         }
 
-        // Grabber bar at the top.
+        val back = ImageView(context).apply {
+            setImageResource(R.drawable.ic_arrow_back_24)
+            setColorFilter(ICON_COLOR)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Back"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onBack?.invoke() }
+        }
+        row.addView(
+            back,
+            FrameLayout.LayoutParams(
+                dp(HEADER_SIZE),
+                dp(HEADER_SIZE),
+                Gravity.START or Gravity.CENTER_VERTICAL
+            )
+        )
+
         val grabber = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -112,70 +133,30 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                 setColor(GRABBER_COLOR)
             }
         }
-        container.addView(
+        row.addView(
             grabber,
-            LinearLayout.LayoutParams(dp(36), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(6)
-                bottomMargin = dp(6)
-            }
+            FrameLayout.LayoutParams(dp(36), dp(4), Gravity.CENTER)
         )
 
-        // Header row: back | title | close.
-        val row = FrameLayout(context)
-
-        val back = TextView(context).apply {
-            text = "←"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            gravity = Gravity.CENTER
+        val close = ImageView(context).apply {
+            setImageResource(R.drawable.ic_close_24)
+            setColorFilter(ICON_COLOR)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Close"
             isClickable = true
-            setOnClickListener { onBack?.invoke() }
-        }
-        row.addView(
-            back,
-            FrameLayout.LayoutParams(
-                dp(44),
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                Gravity.START or Gravity.CENTER_VERTICAL
-            )
-        )
-
-        val title = TextView(context).apply {
-            text = "MangaJisho"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(48), 0, dp(48), 0)
-        }
-        row.addView(
-            title,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        val close = TextView(context).apply {
-            text = "✕"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            isClickable = true
+            isFocusable = true
             setOnClickListener { onClose?.invoke() }
         }
         row.addView(
             close,
             FrameLayout.LayoutParams(
-                dp(44),
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(HEADER_SIZE),
+                dp(HEADER_SIZE),
                 Gravity.END or Gravity.CENTER_VERTICAL
             )
         )
 
-        container.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
-
-        container.setOnTouchListener { _, event ->
+        row.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
@@ -205,7 +186,7 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                 else -> false
             }
         }
-        return container
+        return row
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -267,8 +248,10 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     private fun dpF(value: Int): Float = value * resources.displayMetrics.density
 
     companion object {
-        private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
-        private const val HEADER_COLOR = 0xFF2D2D2D.toInt()
-        private const val GRABBER_COLOR = 0xFF5A5A5A.toInt()
+    private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
+    private const val HEADER_COLOR = 0xFF2D2D2D.toInt()
+    private const val GRABBER_COLOR = 0xFF5A5A5A.toInt()
+    private const val ICON_COLOR = 0xFFE8E6E3.toInt()
+    private const val HEADER_SIZE = 36
     }
 }

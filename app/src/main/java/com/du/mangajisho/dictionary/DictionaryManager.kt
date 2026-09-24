@@ -200,19 +200,22 @@ class DictionaryManager(
             }
             _importProgress.value = null
 
-            // Keep existing priority order for known dictionaries, append new ones.
+            // Keep existing priority order for known dictionaries, append new
+            // ones; then sink disabled entries to the bottom (enabled flags
+            // survive via importLocked, fresh imports default to enabled).
             val currentOrder = _dictionaries.value.map { it.storagePath }
             val present = imported.map { it.storagePath }.toSet()
             val orderedPaths = currentOrder.filter { it in present } +
                 imported.filter { it.storagePath !in currentOrder }.map { it.storagePath }
             val byPath = imported.associateBy { it.storagePath }
-            val finalList = orderedPaths.mapNotNull { byPath[it] }
+            val scanned = orderedPaths.mapNotNull { byPath[it] }
+            val merged = scanned.filter { it.enabled } + scanned.filterNot { it.enabled }
 
-            _dictionaries.value = finalList
+            _dictionaries.value = merged
             _importFailures.value = failures
             persistState()
             rebuildLocked()
-            finalList
+            merged
         }
     }
 
@@ -263,7 +266,11 @@ class DictionaryManager(
                 _importProgress.value = null
                 _importFailures.value = failures
 
-                _dictionaries.value = _dictionaries.value + imported
+                // Fresh imports are enabled: slot them at the end of the
+                // enabled block so disabled entries stay at the bottom.
+                val current = _dictionaries.value.toMutableList()
+                imported.forEach { current.add(firstDisabledIndex(current), it) }
+                _dictionaries.value = current
                 persistState()
                 rebuildLocked()
                 _dictionaries.value
@@ -275,49 +282,51 @@ class DictionaryManager(
         _importFailures.value = _importFailures.value.filterNot { it.fileName == fileName }
     }
 
-    /** Enable/disable a dictionary. Rebuilds the query immediately. */
+    /**
+     * Enable/disable a dictionary. Rebuilds the query immediately. Disabled
+     * dictionaries sink to the bottom of the list automatically; re-enabling
+     * lifts one back to the end of the enabled (priority) block.
+     */
     suspend fun setEnabled(storagePath: String, enabled: Boolean) = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureInitializedLocked()
-            _dictionaries.value = _dictionaries.value.map {
-                if (it.storagePath == storagePath) it.copy(enabled = enabled) else it
+            val list = _dictionaries.value.toMutableList()
+            val index = list.indexOfFirst { it.storagePath == storagePath }
+            if (index < 0 || list[index].enabled == enabled) return@withContext
+            val dict = list.removeAt(index).copy(enabled = enabled)
+            if (enabled) {
+                list.add(firstDisabledIndex(list), dict)
+            } else {
+                list.add(dict)
             }
+            _dictionaries.value = list
             persistState()
             rebuildLocked()
         }
     }
 
-    /** Move a dictionary up (higher priority). Rebuilds the query immediately. */
-    suspend fun moveUp(storagePath: String) = withContext(Dispatchers.Default) {
+    /**
+     * Moves the item at [fromIndex] to [toIndex] for live drag-reorder. Only
+     * updates the in-memory list — call [commitOrder] when the drag ends so a
+     * single persist + query rebuild happens per gesture instead of per step.
+     */
+    suspend fun reorder(fromIndex: Int, toIndex: Int) = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureInitializedLocked()
             val list = _dictionaries.value.toMutableList()
-            val index = list.indexOfFirst { it.storagePath == storagePath }
-            if (index > 0) {
-                val tmp = list[index]
-                list[index] = list[index - 1]
-                list[index - 1] = tmp
-                _dictionaries.value = list
-                persistState()
-                rebuildLocked()
-            }
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@withContext
+            val dict = list.removeAt(fromIndex)
+            list.add(toIndex, dict)
+            _dictionaries.value = list
         }
     }
 
-    /** Move a dictionary down (lower priority). Rebuilds the query immediately. */
-    suspend fun moveDown(storagePath: String) = withContext(Dispatchers.Default) {
+    /** Persists the current order and rebuilds the query (call after a drag). */
+    suspend fun commitOrder() = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureInitializedLocked()
-            val list = _dictionaries.value.toMutableList()
-            val index = list.indexOfFirst { it.storagePath == storagePath }
-            if (index in 0 until list.size - 1) {
-                val tmp = list[index]
-                list[index] = list[index + 1]
-                list[index + 1] = tmp
-                _dictionaries.value = list
-                persistState()
-                rebuildLocked()
-            }
+            persistState()
+            rebuildLocked()
         }
     }
 
@@ -647,7 +656,18 @@ class DictionaryManager(
         } catch (e: Exception) {
             emptyList()
         }
-        _dictionaries.value = restored
+        // Invariant: enabled dictionaries first (priority order), disabled
+        // ones at the bottom. Older persisted states may interleave them.
+        _dictionaries.value = restored.filter { it.enabled } + restored.filterNot { it.enabled }
+    }
+
+    /**
+     * Index where a newly enabled/imported dictionary belongs: just before the
+     * first disabled entry (end of the enabled priority block).
+     */
+    private fun firstDisabledIndex(list: List<ImportedDictionary>): Int {
+        val index = list.indexOfFirst { !it.enabled }
+        return if (index < 0) list.size else index
     }
 
     companion object {

@@ -444,19 +444,29 @@ private class TextSelectionBar(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val left = 0f
         val right = width.toFloat()
-        if (right <= left) return
+        if (right <= 0f) return
         val cy = dp(TRACK_Y_DP)
-        canvas.drawLine(left, cy, right, cy, trackPaint)
+
+        // Round stroke caps extend strokeWidth/2 past each endpoint, so a line
+        // ending exactly at 0/width was clipped flat at the edges. Inset the
+        // endpoints by the cap radius to keep the rounded ends visible.
+        val trackInset = trackPaint.strokeWidth / 2f
+        canvas.drawLine(
+            trackInset, cy,
+            (right - trackInset).coerceAtLeast(trackInset), cy,
+            trackPaint
+        )
 
         if (hasSelection && selEndX > selStartX) {
-            val s = selStartX.coerceIn(left, right)
-            val e = selEndX.coerceIn(left, right)
+            val inset = dp(HANDLE_RADIUS_DP)
+            val maxX = (right - inset).coerceAtLeast(inset)
+            val s = selStartX.coerceIn(inset, maxX)
+            val e = selEndX.coerceIn(inset, maxX)
             if (e > s) {
                 canvas.drawLine(s, cy, e, cy, selectionPaint)
-                canvas.drawCircle(s, cy, dp(3f), handlePaint)
-                canvas.drawCircle(e, cy, dp(3f), handlePaint)
+                canvas.drawCircle(s, cy, inset, handlePaint)
+                canvas.drawCircle(e, cy, inset, handlePaint)
             }
         }
     }
@@ -487,6 +497,7 @@ private class TextSelectionBar(context: Context) : View(context) {
 
     private companion object {
         const val TRACK_Y_DP = 9f
+        const val HANDLE_RADIUS_DP = 3f
         const val TRACK_COLOR = 0xFF3A3A3A.toInt()
         const val SELECT_COLOR = 0xFF60A5FA.toInt()
     }
