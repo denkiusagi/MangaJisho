@@ -3,13 +3,16 @@ package com.du.mangajisho.ui.search
 import android.annotation.SuppressLint
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,11 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -45,6 +52,13 @@ fun SearchScreen(
     val state by viewModel.uiState.collectAsState()
     val html = state.html
 
+    // Keep the dictionary page background in sync with the app theme so the
+    // WebView never pops a different color on first load.
+    val bgColor = MaterialTheme.colorScheme.background.toArgb()
+    LaunchedEffect(bgColor) {
+        viewModel.setBackgroundColor("#%06X".format(bgColor and 0xFFFFFF))
+    }
+
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text("Search", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
@@ -58,6 +72,21 @@ fun SearchScreen(
             singleLine = true
         )
         Spacer(Modifier.height(12.dp))
+
+        val progress = state.importProgress
+        if (progress != null && progress.total > 0) {
+            val percent = (((progress.completed + progress.fraction) / progress.total).coerceIn(0f, 1f) * 100).toInt()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.width(16.dp).height(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Importing dictionary \"${progress.currentZip}\"… $percent%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
 
         when {
             state.loadingDictionaries -> {
@@ -89,34 +118,54 @@ fun SearchScreen(
                 }
             }
 
-            state.query.isBlank() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "Type a word to search ${state.dictionaries.size} dictionary/dictionaries.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            state.searching -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
-
-            html.isNullOrBlank() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No results for \"${state.query}\"",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
             else -> {
-                ResultWebView(html)
+                // Mount the WebView up-front (blank, themed background) so the
+                // first result only loads data into an already-attached view.
+                // Attaching a fresh WebView to the window at the same moment it
+                // starts rendering its first page causes a whole-screen flicker.
+                // Loading / empty states are overlaid on top of the view.
+                // weight(1f) + clipToBounds guarantee the results area never
+                // overlaps the search box above it.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clipToBounds()
+                ) {
+                    ResultWebView(html)
+                    when {
+                        state.searching -> {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+
+                        state.query.isBlank() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Type a word to search ${state.dictionaries.size} dictionary/dictionaries.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        html.isNullOrBlank() -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "No results for \"${state.query}\"",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -124,18 +173,35 @@ fun SearchScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun ResultWebView(html: String, modifier: Modifier = Modifier) {
+fun ResultWebView(html: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val webView = remember {
         WebView(context).apply {
             webViewClient = WebViewClient()
             settings.javaScriptEnabled = false
             settings.textZoom = 100
+            // Start transparent so the freshly attached view is invisible until
+            // the themed background is applied and real content is loaded.
+            setBackgroundColor(0)
         }
     }
+    // Match the app theme background (ResultPageBuilder's --bg uses the same
+    // color) so the WebView's cleared canvas does not flash a different color
+    // while (re)loading the page.
+    val bgColor = MaterialTheme.colorScheme.background.toArgb()
+    val lastLoaded = remember { mutableStateOf<String?>(null) }
     AndroidView(
         factory = { webView },
-        update = { it.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) },
+        update = {
+            it.setBackgroundColor(bgColor)
+            val content = html ?: ""
+            if (lastLoaded.value != content) {
+                lastLoaded.value = content
+                if (content.isNotEmpty()) {
+                    it.loadDataWithBaseURL(null, content, "text/html", "utf-8", null)
+                }
+            }
+        },
         modifier = modifier.fillMaxSize()
     )
 }

@@ -7,6 +7,9 @@ import de.manhhao.hoshi.LookupResult
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +29,20 @@ data class ImportedDictionary(
 )
 
 enum class DictionaryKind { TERM, FREQUENCY, PITCH }
+
+/** Live progress of a `importFromZipDir` run, or null when idle. */
+data class DictionaryImportProgress(
+    val currentZip: String? = null,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val fraction: Float = 0f
+)
+
+/** A zip that could not be imported. */
+data class DictionaryImportFailure(
+    val fileName: String,
+    val reason: String
+)
 
 /**
  * Manages Yomitan dictionaries via hoshidicts.
@@ -55,8 +72,17 @@ class DictionaryManager(
 
     private val _dictionaries = MutableStateFlow<List<ImportedDictionary>>(emptyList())
 
+    private val _importProgress = MutableStateFlow<DictionaryImportProgress?>(null)
+    private val _importFailures = MutableStateFlow<List<DictionaryImportFailure>>(emptyList())
+
     /** Active dictionaries in priority order (index 0 = highest priority). */
     val dictionaries: StateFlow<List<ImportedDictionary>> = _dictionaries.asStateFlow()
+
+    /** Live import progress, or null when no import is running. */
+    val importProgress: StateFlow<DictionaryImportProgress?> = _importProgress.asStateFlow()
+
+    /** Zips that failed to import during the last scan. */
+    val importFailures: StateFlow<List<DictionaryImportFailure>> = _importFailures.asStateFlow()
 
     suspend fun ensureInitialized() = mutex.withLock {
         if (initialized) return
@@ -69,27 +95,56 @@ class DictionaryManager(
      * Scans [zipDir] for `*.zip` Yomitan dictionaries and imports any that are
      * new. Already-imported dictionaries (materialized output present) are
      * picked up from cache without re-importing. Rebuilds the query afterwards.
-     * Returns the imported dictionaries in priority order.
+     * Returns the imported dictionaries in priority order. Progress is reported
+     * through [importProgress]; failed zips through [importFailures].
      */
     suspend fun importFromZipDir(zipDir: File): List<ImportedDictionary> = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureInitializedLocked()
             if (!zipDir.isDirectory) {
                 _dictionaries.value = emptyList()
+                _importProgress.value = null
+                _importFailures.value = emptyList()
                 return@withContext emptyList()
             }
 
             restorePersistedState()
 
-            val imported = mutableListOf<ImportedDictionary>()
-            zipDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
+            val zips = zipDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
                 ?.sortedBy { it.name }
-                ?.forEach { zip ->
-                    val dict = importLocked(zip) ?: return@forEach
-                    if (imported.none { it.storagePath == dict.storagePath }) {
-                        imported.add(dict)
+                ?: emptyList()
+            val failures = mutableListOf<DictionaryImportFailure>()
+            _importFailures.value = emptyList()
+
+            val imported = mutableListOf<ImportedDictionary>()
+            zips.forEachIndexed { index, zip ->
+                _importProgress.value = DictionaryImportProgress(
+                    currentZip = zip.name,
+                    completed = index,
+                    total = zips.size
+                )
+                when (val outcome = importLocked(zip, index, zips.size)) {
+                    is ImportOutcome.Success -> {
+                        val dict = outcome.dictionary
+                        if (imported.none { it.storagePath == dict.storagePath }) {
+                            imported.add(dict)
+                        }
+                    }
+                    is ImportOutcome.Failed -> {
+                        failures.add(DictionaryImportFailure(zip.name, outcome.reason))
+                        // Failed zips are deleted so no data lingers and they are
+                        // not re-attempted on the next scan.
+                        runCatching { zip.delete() }
                     }
                 }
+                _importProgress.value = DictionaryImportProgress(
+                    currentZip = zip.name,
+                    completed = index + 1,
+                    total = zips.size,
+                    fraction = 1f
+                )
+            }
+            _importProgress.value = null
 
             // Keep existing priority order for known dictionaries, append new ones.
             val currentOrder = _dictionaries.value.map { it.storagePath }
@@ -100,10 +155,70 @@ class DictionaryManager(
             val finalList = orderedPaths.mapNotNull { byPath[it] }
 
             _dictionaries.value = finalList
+            _importFailures.value = failures
             persistState()
             rebuildLocked()
             finalList
         }
+    }
+
+    /**
+     * Imports [zips] (files just picked by the user) without re-scanning the
+     * whole [zipDir], so other dictionaries in the folder are not re-attempted.
+     * Each successfully imported dictionary is merged into the active list in
+     * priority order. Progress is reported through [importProgress]; failures
+     * through [importFailures]. Failed zips are deleted so no data lingers.
+     */
+    suspend fun importZipFiles(zipDir: File, zips: List<File>): List<ImportedDictionary> =
+        withContext(Dispatchers.Default) {
+            mutex.withLock {
+                ensureInitializedLocked()
+                restorePersistedState()
+
+                val failures = mutableListOf<DictionaryImportFailure>()
+                _importFailures.value = emptyList()
+
+                val imported = mutableListOf<ImportedDictionary>()
+                zips.forEachIndexed { index, zip ->
+                    _importProgress.value = DictionaryImportProgress(
+                        currentZip = zip.name,
+                        completed = index,
+                        total = zips.size
+                    )
+                    when (val outcome = importLocked(zip, index, zips.size)) {
+                        is ImportOutcome.Success -> {
+                            val dict = outcome.dictionary
+                            if (imported.none { it.storagePath == dict.storagePath } &&
+                                _dictionaries.value.none { it.storagePath == dict.storagePath }
+                            ) {
+                                imported.add(dict)
+                            }
+                        }
+                        is ImportOutcome.Failed -> {
+                            failures.add(DictionaryImportFailure(zip.name, outcome.reason))
+                            runCatching { zip.delete() }
+                        }
+                    }
+                    _importProgress.value = DictionaryImportProgress(
+                        currentZip = zip.name,
+                        completed = index + 1,
+                        total = zips.size,
+                        fraction = 1f
+                    )
+                }
+                _importProgress.value = null
+                _importFailures.value = failures
+
+                _dictionaries.value = _dictionaries.value + imported
+                persistState()
+                rebuildLocked()
+                _dictionaries.value
+            }
+        }
+
+    /** Removes a reported import failure for [fileName] from the UI. */
+    fun dismissImportFailure(fileName: String) {
+        _importFailures.value = _importFailures.value.filterNot { it.fileName == fileName }
     }
 
     /** Enable/disable a dictionary. Rebuilds the query immediately. */
@@ -152,6 +267,36 @@ class DictionaryManager(
         }
     }
 
+    /**
+     * Removes a dictionary completely: drops it from the active list, persists
+     * the new state, rebuilds the query, deletes the source zip from [zipDir],
+     * and deletes its materialized output under [storageDir] (hoshidicts data).
+     */
+    suspend fun removeDictionary(zipDir: File, storagePath: String) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            ensureInitializedLocked()
+            _dictionaries.value = _dictionaries.value.filterNot { it.storagePath == storagePath }
+            persistState()
+            rebuildLocked()
+
+            // Delete the source zip(s) that produced this dictionary so it is
+            // not re-imported on the next scan.
+            val removedNames = zipDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
+                ?.filter { storagePathFor(it) == storagePath }
+                ?.onEach { runCatching { it.delete() } }
+                ?.map { it.name }
+                ?.toSet() ?: emptySet()
+
+            // Delete hoshidicts' materialized output for this dictionary.
+            runCatching { File(storagePath).deleteRecursively() }
+
+            // Forget any recorded failure for the removed zip(s).
+            if (removedNames.isNotEmpty()) {
+                _importFailures.value = _importFailures.value.filterNot { it.fileName in removedNames }
+            }
+        }
+    }
+
     private suspend fun ensureInitializedLocked() {
         if (!initialized) {
             storageDir.mkdirs()
@@ -160,40 +305,76 @@ class DictionaryManager(
         }
     }
 
+    private sealed interface ImportOutcome {
+        data class Success(val dictionary: ImportedDictionary) : ImportOutcome
+        data class Failed(val reason: String) : ImportOutcome
+    }
+
     /**
      * Imports [zip] unless its materialized output already exists. The storage
      * path is deterministic: `storageDir / index.json title`. If `.hoshidicts_2`
      * (or index.json + blobs.bin + hash.table) is present there, the expensive
      * import is skipped and the cached dictionary is returned instead.
+     * Non-Yomitan or unreadable zips fail with a descriptive reason.
+     * Native progress (0..1) is reported through [DictionaryImportProgress.fraction].
      */
-    private fun importLocked(zip: File): ImportedDictionary? {
+    private suspend fun importLocked(zip: File, zipIndex: Int, total: Int): ImportOutcome {
         val expectedPath = storagePathFor(zip)
-        if (expectedPath != null && hasMaterializedOutput(expectedPath)) {
+        if (expectedPath == null) {
+            return ImportOutcome.Failed(
+                "Not a valid Yomitan dictionary (missing or invalid index.json)"
+            )
+        }
+        if (hasMaterializedOutput(expectedPath)) {
             val known = _dictionaries.value.firstOrNull { it.storagePath == expectedPath }
-            return ImportedDictionary(
-                name = known?.name ?: zip.nameWithoutExtension,
-                storagePath = expectedPath,
-                kind = known?.kind ?: classify(expectedPath),
-                termCount = known?.termCount ?: 0,
-                metaCount = known?.metaCount ?: 0,
-                enabled = known?.enabled ?: true
+            return ImportOutcome.Success(
+                ImportedDictionary(
+                    name = known?.name ?: zip.nameWithoutExtension,
+                    storagePath = expectedPath,
+                    kind = known?.kind ?: classify(expectedPath),
+                    termCount = known?.termCount ?: 0,
+                    metaCount = known?.metaCount ?: 0,
+                    enabled = known?.enabled ?: true
+                )
             )
         }
 
         val imp: ImportResult = try {
-            hoshi.importDictionary(zip.absolutePath, storageDir.absolutePath)
+            // Run the blocking native import off this coroutine, polling the
+            // native progress counter so the UI bar actually moves.
+            val job = coroutineScope {
+                val blocking = async(Dispatchers.IO) {
+                    hoshi.importDictionary(zip.absolutePath, storageDir.absolutePath)
+                }
+                while (blocking.isActive) {
+                    val frac = runCatching { hoshi.getImportProgress() }.getOrDefault(0.0)
+                    _importProgress.value = DictionaryImportProgress(
+                        currentZip = zip.name,
+                        completed = zipIndex,
+                        total = total,
+                        fraction = frac.toFloat()
+                    )
+                    delay(50)
+                }
+                blocking.await()
+            }
+            job
         } catch (e: Throwable) {
-            return null
+            return ImportOutcome.Failed("Import failed: ${e.message ?: "unknown error"}")
         }
-        if (!imp.success) return null
+        if (!imp.success) {
+            return ImportOutcome.Failed("Import failed (dictionary could not be parsed)")
+        }
 
         val kind = classify(imp.storagePath)
-        return ImportedDictionary(
-            name = zip.nameWithoutExtension,
-            storagePath = imp.storagePath,
-            kind = kind,
-            termCount = imp.termCount,
-            metaCount = imp.metaCount
+        return ImportOutcome.Success(
+            ImportedDictionary(
+                name = zip.nameWithoutExtension,
+                storagePath = imp.storagePath,
+                kind = kind,
+                termCount = imp.termCount,
+                metaCount = imp.metaCount
+            )
         )
     }
 

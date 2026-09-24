@@ -2,4 +2,6 @@
 <resources>
 
     <style name="Theme.MangaJisho" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.MangaJisho.Translucent" parent="android:Theme.Translucent.NoTitleBar" />
 </resources>

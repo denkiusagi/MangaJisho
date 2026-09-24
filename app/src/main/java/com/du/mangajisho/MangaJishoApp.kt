@@ -2,6 +2,7 @@ package com.du.mangajisho
 
 import android.app.Application
 import com.du.mangajisho.dictionary.DictionaryManager
+import com.du.mangajisho.ocr.MangaOcrEngine
 import java.io.File
 
 class MangaJishoApp : Application() {
@@ -10,6 +11,10 @@ class MangaJishoApp : Application() {
             storageDir = File(filesDir, "dictionaries"),
             prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         )
+    }
+
+    val ocrEngine: MangaOcrEngine by lazy {
+        MangaOcrEngine(this)
     }
 
     companion object {

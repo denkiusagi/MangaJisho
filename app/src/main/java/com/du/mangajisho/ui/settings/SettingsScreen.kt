@@ -18,16 +18,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -43,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.overlay.SideTabAccessibilityService
@@ -127,6 +135,47 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+        Text("Dictionary popup", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "How OCR results are shown.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+
+        var popupStyle by remember {
+            mutableStateOf(
+                prefs.getString(
+                    SideTabAccessibilityService.KEY_POPUP_STYLE,
+                    SideTabAccessibilityService.POPUP_STYLE_FLOATING
+                ) ?: SideTabAccessibilityService.POPUP_STYLE_FLOATING
+            )
+        }
+        PopupStyleOption(
+            label = "Floating window",
+            description = "Draggable popup near your selection",
+            selected = popupStyle == SideTabAccessibilityService.POPUP_STYLE_FLOATING,
+            onClick = {
+                popupStyle = SideTabAccessibilityService.POPUP_STYLE_FLOATING
+                prefs.edit()
+                    .putString(SideTabAccessibilityService.KEY_POPUP_STYLE, SideTabAccessibilityService.POPUP_STYLE_FLOATING)
+                    .apply()
+            }
+        )
+        PopupStyleOption(
+            label = "Bottom sheet",
+            description = "Full-width sheet at the bottom of the screen",
+            selected = popupStyle == SideTabAccessibilityService.POPUP_STYLE_BOTTOM_SHEET,
+            onClick = {
+                popupStyle = SideTabAccessibilityService.POPUP_STYLE_BOTTOM_SHEET
+                prefs.edit()
+                    .putString(SideTabAccessibilityService.KEY_POPUP_STYLE, SideTabAccessibilityService.POPUP_STYLE_BOTTOM_SHEET)
+                    .apply()
+            }
+        )
+
+        Spacer(Modifier.height(24.dp))
         Text("Dictionaries", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(4.dp))
         Text(
@@ -145,11 +194,12 @@ fun SettingsScreen(
 @Composable
 private fun DictionaryManagerSection(viewModel: SettingsViewModel) {
     val state by viewModel.uiState.collectAsState()
+    var pendingDelete by remember { mutableStateOf<ImportedDictionary?>(null) }
 
     val openZip = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let { viewModel.importZip(it) }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importZip(uris)
     }
 
     OutlinedButton(
@@ -160,18 +210,31 @@ private fun DictionaryManagerSection(viewModel: SettingsViewModel) {
     ) {
         Icon(Icons.Filled.Add, contentDescription = null)
         Spacer(Modifier.width(8.dp))
-        Text(if (state.importing) "Importing…" else "Load dictionary (.zip)")
+        Text(if (state.importing) "Importing…" else "Load dictionaries (.zip)")
     }
 
-    if (state.importing) {
+    val progress = state.importProgress
+    if (state.importing || (progress != null && progress.total > 0)) {
         Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.width(20.dp).height(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "Importing dictionary, this may take a moment…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Column {
+            val current = progress?.currentZip ?: "dictionary"
+            val fraction = if (progress != null && progress.total > 0) {
+                ((progress.completed + progress.fraction) / progress.total).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val percent = (fraction * 100).toInt()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Importing \"$current\"… $percent%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -183,6 +246,24 @@ private fun DictionaryManagerSection(viewModel: SettingsViewModel) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error
         )
+    }
+
+    if (state.importFailures.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Column {
+            Text(
+                "Some files could not be imported. Tap a row to dismiss.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            state.importFailures.forEach { failure ->
+                ImportFailureRow(
+                    failure = failure,
+                    onDismiss = { viewModel.dismissImportFailure(failure.fileName) }
+                )
+            }
+        }
     }
 
     Spacer(Modifier.height(12.dp))
@@ -214,10 +295,76 @@ private fun DictionaryManagerSection(viewModel: SettingsViewModel) {
                     isLast = dict == state.dictionaries.last(),
                     onToggle = { enabled -> viewModel.setEnabled(dict.storagePath, enabled) },
                     onMoveUp = { viewModel.moveUp(dict.storagePath) },
-                    onMoveDown = { viewModel.moveDown(dict.storagePath) }
+                    onMoveDown = { viewModel.moveDown(dict.storagePath) },
+                    onDelete = { pendingDelete = dict }
                 )
             }
         }
+    }
+
+    pendingDelete?.let { dict ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Remove ${dict.name}?") },
+            text = {
+                Text(
+                    "This will permanently delete the dictionary and all its data from the app. This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        viewModel.removeDictionary(dict.storagePath)
+                    }
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ImportFailureRow(
+    failure: DictionaryImportFailure,
+    onDismiss: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onDismiss)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                failure.fileName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            Text(
+                failure.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Icon(
+            Icons.Filled.Close,
+            contentDescription = "Dismiss",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -228,7 +375,8 @@ private fun DictionaryRow(
     isLast: Boolean,
     onToggle: (Boolean) -> Unit,
     onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit
+    onMoveDown: () -> Unit,
+    onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -256,6 +404,13 @@ private fun DictionaryRow(
         IconButton(onClick = onMoveDown, enabled = !isLast) {
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
         }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = "Remove ${dict.name}",
+                tint = MaterialTheme.colorScheme.error
+            )
+        }
         Switch(checked = dict.enabled, onCheckedChange = onToggle)
     }
 }
@@ -264,4 +419,40 @@ private fun kindLabel(kind: DictionaryKind): String = when (kind) {
     DictionaryKind.TERM -> "Terms"
     DictionaryKind.FREQUENCY -> "Frequency"
     DictionaryKind.PITCH -> "Pitch accent"
+}
+
+@Composable
+private fun PopupStyleOption(
+    label: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (selected) {
+            Icon(
+                Icons.Filled.CheckCircle,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
 }

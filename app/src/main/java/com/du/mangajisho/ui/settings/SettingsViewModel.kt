@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.dictionary.DictionaryImportFailure
+import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.dictionary.ImportedDictionary
 import java.io.File
@@ -20,8 +22,10 @@ import kotlinx.coroutines.withContext
 data class DictionarySettingsUiState(
     val loading: Boolean = false,
     val importing: Boolean = false,
+    val importProgress: DictionaryImportProgress? = null,
     val error: String? = null,
-    val dictionaries: List<ImportedDictionary> = emptyList()
+    val dictionaries: List<ImportedDictionary> = emptyList(),
+    val importFailures: List<DictionaryImportFailure> = emptyList()
 )
 
 class SettingsViewModel(
@@ -35,14 +39,23 @@ class SettingsViewModel(
 
     init {
         refresh()
+        viewModelScope.launch {
+            manager.importProgress.collect { progress ->
+                _uiState.value = _uiState.value.copy(importProgress = progress)
+            }
+        }
+        viewModelScope.launch {
+            manager.importFailures.collect { failures ->
+                _uiState.value = _uiState.value.copy(importFailures = failures)
+            }
+        }
     }
 
     fun refresh() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(loading = true, error = null)
             try {
-                val zipDir = zipDir()
-                val dicts = manager.importFromZipDir(zipDir)
+                val dicts = manager.importFromZipDir(zipDir())
                 _uiState.value = _uiState.value.copy(
                     loading = false,
                     dictionaries = dicts
@@ -56,21 +69,28 @@ class SettingsViewModel(
         }
     }
 
-    /** Copies the picked zip into the dictionaries dir and imports it. */
-    fun importZip(uri: Uri) {
+    /** Copies the picked zips into the dictionaries dir and imports them. */
+    fun importZip(uris: List<Uri>) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(importing = true, error = null)
             try {
-                val fileName = queryDisplayName(uri) ?: "dictionary.zip"
-                val safeName = fileName.ifBlank { "dictionary.zip" }
                 val dir = zipDir().apply { mkdirs() }
-                val dest = File(dir, safeName)
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    } ?: error("Could not read the selected file")
+                val dests = uris.map { uri ->
+                    val fileName = queryDisplayName(uri) ?: "dictionary.zip"
+                    val safeName = fileName.ifBlank { "dictionary.zip" }
+                    val dest = File(dir, safeName)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("Could not read the selected file")
+                    }
+                    dest
                 }
-                refresh()
+                val dicts = manager.importZipFiles(dir, dests)
+                _uiState.value = _uiState.value.copy(
+                    importing = false,
+                    dictionaries = dicts
+                )
             } catch (e: Throwable) {
                 _uiState.value = _uiState.value.copy(
                     importing = false,
@@ -78,6 +98,11 @@ class SettingsViewModel(
                 )
             }
         }
+    }
+
+    /** Dismisses a reported import failure for [fileName]. */
+    fun dismissImportFailure(fileName: String) {
+        manager.dismissImportFailure(fileName)
     }
 
     fun setEnabled(storagePath: String, enabled: Boolean) {
@@ -97,6 +122,13 @@ class SettingsViewModel(
     fun moveDown(storagePath: String) {
         viewModelScope.launch {
             manager.moveDown(storagePath)
+            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+        }
+    }
+
+    fun removeDictionary(storagePath: String) {
+        viewModelScope.launch {
+            manager.removeDictionary(zipDir(), storagePath)
             _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
         }
     }

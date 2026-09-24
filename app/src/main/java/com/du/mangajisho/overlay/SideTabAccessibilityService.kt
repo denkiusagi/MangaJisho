@@ -1,13 +1,31 @@
 package com.du.mangajisho.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.capture.CapturePermissionActivity
+import com.du.mangajisho.capture.ScreenCaptureService
+import com.du.mangajisho.dictionary.ResultPageBuilder
+import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 class SideTabAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
@@ -17,6 +35,16 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var dragBaseY: Int? = null
     private var selectionOverlayView: SelectionOverlayView? = null
     private var selectionOverlayParams: WindowManager.LayoutParams? = null
+    private var dictionaryPopupView: DictionaryPopupView? = null
+    private var dictionaryPopupParams: WindowManager.LayoutParams? = null
+    private var popupDragBaseX: Int? = null
+    private var popupDragBaseY: Int? = null
+
+    private var sideTabVisibleBeforeCapture = false
+    private var pendingRect: Rect? = null
+
+    private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val app get() = application as MangaJishoApp
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -34,6 +62,8 @@ class SideTabAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         removeSideTab()
         dismissSelectionOverlay()
+        dismissDictionaryPopup()
+        ocrScope.cancel()
         instance = null
         return super.onUnbind(intent)
     }
@@ -41,6 +71,8 @@ class SideTabAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         removeSideTab()
         dismissSelectionOverlay()
+        dismissDictionaryPopup()
+        ocrScope.cancel()
         instance = null
         super.onDestroy()
     }
@@ -70,12 +102,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             dismissSelectionOverlay()
         }
         view.onConfirm = { rect ->
-            Toast.makeText(
-                this@SideTabAccessibilityService,
-                "Selected ${rect.width()}x${rect.height()} at (${rect.left},${rect.top})",
-                Toast.LENGTH_SHORT
-            ).show()
-            dismissSelectionOverlay()
+            runOcrLookup(rect)
         }
 
         try {
@@ -85,6 +112,302 @@ class SideTabAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             // no-op: overlay window could not be created
         }
+    }
+
+    /**
+     * End-to-end on-screen OCR flow: hide our overlays so they aren't captured,
+     * grab a screen frame (accessibility screenshot on API 30+, MediaProjection
+     * fallback on older versions), crop to the selection, run OCR, look the text
+     * up in the dictionaries and show the result in the floating popup.
+     */
+    private fun runOcrLookup(rect: Rect) {
+        if (pendingRect != null) return
+        pendingRect = Rect(rect)
+        dismissSelectionOverlay()
+        hideForCapture()
+
+        ocrScope.launch {
+            try {
+                val frame = captureScreenFrame()
+                restoreSideTab()
+                if (frame == null) {
+                    toast("Could not capture the screen")
+                    return@launch
+                }
+
+                val anchor = pendingRect
+                val crop = anchor?.let { cropToRect(frame, it) }
+                if (crop == null) {
+                    frame.recycle()
+                    toast("Invalid selection")
+                    return@launch
+                }
+
+                val text = runCatching { app.ocrEngine.recognizeText(crop) }
+                    .getOrElse {
+                        Log.e(TAG, "OCR failed", it)
+                        frame.recycle()
+                        crop.recycle()
+                        toast("OCR failed: ${it.message ?: "unknown error"}")
+                        return@launch
+                    }
+                frame.recycle()
+                crop.recycle()
+
+                if (text.isBlank()) {
+                    toast("No text recognized")
+                    return@launch
+                }
+                Log.i(TAG, "OCR result: $text")
+
+                val html = buildResultsHtml(text)
+                showDictionaryPopup(text, html, anchor)
+            } catch (e: Throwable) {
+                Log.e(TAG, "OCR lookup failed", e)
+                toast("OCR lookup failed: ${e.message ?: "unknown error"}")
+                restoreSideTab()
+            } finally {
+                pendingRect = null
+            }
+        }
+    }
+
+    /**
+     * Captures the current screen. Prefers the accessibility screenshot API
+     * (Android 11+, no user prompt) and falls back to the MediaProjection-based
+     * capture service (which shows the one-time "share screen" consent) only on
+     * older devices or when the screenshot API is unavailable.
+     */
+    private suspend fun captureScreenFrame(): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Let the hidden overlay windows leave the display before grabbing.
+            delay(HIDE_SETTLE_MS)
+            val shot = runCatching { takeScreenshotCompat() }.getOrNull()
+            if (shot != null) return shot
+            Log.w(TAG, "Accessibility screenshot failed; falling back to MediaProjection")
+        }
+
+        if (!ScreenCaptureService.isReady) {
+            CapturePermissionActivity.launch(this@SideTabAccessibilityService)
+            val granted = ScreenCaptureService.awaitReady(PERMISSION_TIMEOUT_MS)
+            if (!granted) {
+                toast("Screen capture permission is required for OCR")
+                return null
+            }
+            // Let the consent dialog finish animating out before capturing.
+            delay(400)
+        }
+
+        ScreenCaptureService.markFrameBoundary()
+        return ScreenCaptureService.captureFrame()
+    }
+
+    // Only reachable on API 30+ (guarded by captureScreenFrame).
+    @SuppressLint("NewApi")
+    private suspend fun takeScreenshotCompat(): Bitmap? = suspendCancellableCoroutine { cont ->
+        takeScreenshot(
+            android.view.Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    val buffer = screenshot.hardwareBuffer
+                    try {
+                        cont.resume(hardwareBufferToBitmap(buffer, screenshot.colorSpace))
+                    } finally {
+                        buffer.close()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    Log.w(TAG, "takeScreenshot failed with code $errorCode")
+                    cont.resume(null)
+                }
+            }
+        )
+    }
+
+    @SuppressLint("NewApi")
+    private fun hardwareBufferToBitmap(buffer: android.hardware.HardwareBuffer, colorSpace: android.graphics.ColorSpace?): Bitmap? {
+        val wrapped = Bitmap.wrapHardwareBuffer(buffer, colorSpace) ?: return null
+        // Copy into a software bitmap so the hardware buffer can be freed and the
+        // result is usable by software-only rendering (Canvas/OCR).
+        return wrapped.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    /** Hides the side tab + popup so they never appear in the captured frame. */
+    private fun hideForCapture() {
+        sideTabVisibleBeforeCapture = sideTabView != null
+        removeSideTab()
+        dismissDictionaryPopup()
+    }
+
+    private fun restoreSideTab() {
+        if (sideTabVisibleBeforeCapture) {
+            showSideTab()
+        }
+    }
+
+    private fun cropToRect(frame: Bitmap, rect: Rect): Bitmap {
+        val w = frame.width
+        val h = frame.height
+        val left = rect.left.coerceIn(0, w - 1)
+        val top = rect.top.coerceIn(0, h - 1)
+        val right = rect.right.coerceIn(left + 1, w)
+        val bottom = rect.bottom.coerceIn(top + 1, h)
+        return Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
+    }
+
+    private suspend fun buildResultsHtml(text: String): String = withContext(Dispatchers.Default) {
+        val app = app
+        if (app.dictionaryManager.dictionaries.value.isEmpty()) {
+            app.dictionaryManager.importFromZipDir(
+                File(getExternalFilesDir(null), "dictionaries")
+            )
+        }
+        val results = app.dictionaryManager.lookup(text)
+        if (results.isEmpty()) {
+            return@withContext buildFallbackHtml(text)
+        }
+        val styles = app.dictionaryManager.getStyles()
+        ResultPageBuilder.build(
+            results,
+            styles,
+            darkMode = true,
+            backgroundColor = POPUP_BG
+        ) { dictName, path ->
+            app.dictionaryManager.getMediaFile(dictName, path)
+        }
+    }
+
+    /** Minimal page showing the OCR'd text when no dictionary matches. */
+    private fun buildFallbackHtml(text: String): String {
+        return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8"/>
+        <style>
+        html, body {
+            margin: 0; padding: 12px;
+            background: $POPUP_BG;
+            color: #e8e6e3;
+            font-family: -apple-system, 'Segoe UI', Roboto, 'Noto Sans JP', sans-serif;
+            font-size: 14px;
+        }
+        .mj-ocr {
+            font-size: 20px;
+            margin-bottom: 12px;
+            color: #b0b0b0;
+        }
+        </style>
+        </head>
+        <body>
+        <div class="mj-ocr">$text</div>
+        <div>No dictionary results for "$text".</div>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    private fun showDictionaryPopup(text: String, html: String, anchor: Rect?) {
+        dismissDictionaryPopup()
+
+        val style = popupStyle()
+        val screenW = screenWidth()
+        val screenH = screenHeight()
+
+        val popupWidth: Int
+        val popupHeight: Int
+        val startX: Int
+        val startY: Int
+
+        if (style == POPUP_STYLE_BOTTOM_SHEET) {
+            popupWidth = screenW
+            popupHeight = (screenH * 0.65f).toInt().coerceAtLeast(dpInt(320))
+            startX = 0
+            startY = screenH - popupHeight
+        } else {
+            popupWidth = (screenW * 0.72f).toInt().coerceAtLeast(dpInt(300))
+            popupHeight = (screenH * 0.6f).toInt().coerceAtLeast(dpInt(320))
+            startX = ((anchor?.right ?: (screenW - popupWidth) / 2) + dpInt(8))
+                .coerceIn(0, (screenW - popupWidth).coerceAtLeast(0))
+            startY = (anchor?.top ?: (screenH - popupHeight) / 2)
+                .coerceIn(0, (screenH - popupHeight).coerceAtLeast(0))
+        }
+
+        val params = WindowManager.LayoutParams(
+            popupWidth,
+            popupHeight,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = startX
+            y = startY
+        }
+
+        val bottomSheetBaseY = startY
+
+        val view = DictionaryPopupView(this)
+        view.setOcrText(text)
+        view.onClose = { dismissDictionaryPopup() }
+        view.onBack = {
+            // Cosmetic for now.
+        }
+        view.onDrag = { deltaX, deltaY ->
+            val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
+            val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
+            if (style == POPUP_STYLE_BOTTOM_SHEET) {
+                // Pull down only; never above the base position.
+                params.y = (baseY + deltaY).coerceIn(bottomSheetBaseY, screenH)
+            } else {
+                params.x = baseX + deltaX
+                params.y = baseY + deltaY
+            }
+            try {
+                windowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {
+            }
+        }
+        view.onDragEnd = {
+            if (style == POPUP_STYLE_BOTTOM_SHEET) {
+                val dragged = params.y - bottomSheetBaseY
+                if (dragged > popupHeight * 0.25f) {
+                    dismissDictionaryPopup()
+                } else {
+                    params.y = bottomSheetBaseY
+                    try {
+                        windowManager.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            popupDragBaseX = null
+            popupDragBaseY = null
+        }
+        view.loadHtml(html)
+
+        try {
+            windowManager.addView(view, params)
+            dictionaryPopupView = view
+            dictionaryPopupParams = params
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add dictionary popup", e)
+        }
+    }
+
+    private fun dismissDictionaryPopup() {
+        dictionaryPopupView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+            view.destroy()
+        }
+        dictionaryPopupView = null
+        dictionaryPopupParams = null
     }
 
     private fun dismissSelectionOverlay() {
@@ -218,11 +541,28 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun dpInt(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun popupStyle(): String =
+        prefs().getString(KEY_POPUP_STYLE, POPUP_STYLE_FLOATING) ?: POPUP_STYLE_FLOATING
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
     companion object {
         const val PREFS_NAME = "mangajisho_prefs"
         const val KEY_SIDE_TAB = "side_tab_enabled"
         const val KEY_SIDE_TAB_EDGE = "side_tab_edge"
         const val KEY_SIDE_TAB_Y = "side_tab_y"
+        const val KEY_POPUP_STYLE = "popup_style"
+        const val POPUP_STYLE_FLOATING = "floating"
+        const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"
+
+        private const val POPUP_BG = "#1E1E1E"
+        private const val PERMISSION_TIMEOUT_MS = 20_000L
+        private const val HIDE_SETTLE_MS = 150L
+        private const val TAG = "SideTabAccessibilityService"
 
         var instance: SideTabAccessibilityService? = null
             private set

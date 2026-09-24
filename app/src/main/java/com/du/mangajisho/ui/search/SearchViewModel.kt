@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.dictionary.ResultPageBuilder
@@ -24,7 +25,8 @@ data class SearchUiState(
     val query: String = "",
     val results: List<LookupResult> = emptyList(),
     val html: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val importProgress: DictionaryImportProgress? = null
 )
 
 class SearchViewModel(
@@ -36,13 +38,29 @@ class SearchViewModel(
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
+    // Matches the app theme's background so the dictionary page blends in with
+    // the rest of the UI instead of flashing a different color on load.
+    private var backgroundColor: String = "#141218"
+
     private var searchJob: Job? = null
 
     init {
         loadDictionaries()
+        // Keep the search page in sync with imports made from the Settings tab.
+        viewModelScope.launch {
+            manager.dictionaries.collect { dicts ->
+                _uiState.value = _uiState.value.copy(dictionaries = dicts)
+                if (dicts.isNotEmpty()) search(_uiState.value.query)
+            }
+        }
+        viewModelScope.launch {
+            manager.importProgress.collect { progress ->
+                _uiState.value = _uiState.value.copy(importProgress = progress)
+            }
+        }
     }
 
-    fun loadDictionaries() {
+fun loadDictionaries() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(loadingDictionaries = true, error = null)
             try {
@@ -67,6 +85,17 @@ class SearchViewModel(
         search(query)
     }
 
+    fun setBackgroundColor(color: String) {
+        if (backgroundColor == color) return
+        backgroundColor = color
+        val state = _uiState.value
+        if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+            viewModelScope.launch {
+                _uiState.value = _uiState.value.copy(html = buildHtml(state.results))
+            }
+        }
+    }
+
     private fun search(query: String) {
         searchJob?.cancel()
         val trimmed = query.trim()
@@ -77,20 +106,24 @@ class SearchViewModel(
         searchJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(searching = true)
             val results = manager.lookup(trimmed)
-            val darkMode = (context.resources.configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-            val html = withContext(Dispatchers.Default) {
-                val styles = manager.getStyles()
-                ResultPageBuilder.build(results, styles, darkMode) { dictName, path ->
-                    manager.getMediaFile(dictName, path)
-                }
-            }
+            val html = buildHtml(results)
             _uiState.value = _uiState.value.copy(
                 searching = false,
                 results = results,
                 html = html
             )
+        }
+    }
+
+    private suspend fun buildHtml(results: List<LookupResult>): String {
+        val darkMode = (context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        return withContext(Dispatchers.Default) {
+            val styles = manager.getStyles()
+            ResultPageBuilder.build(results, styles, darkMode, backgroundColor) { dictName, path ->
+                manager.getMediaFile(dictName, path)
+            }
         }
     }
 

@@ -48,7 +48,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.hoshidicts)
+    implementation(libs.litert)
+    implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
@@ -56,4 +57,41 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+// Workaround for LiteRT 2.2.0 AAR packaging bug: both `litert` and `litert-api`
+// AARs declare `package="com.google.ai.edge.litert"`, which trips the manifest
+// merger's duplicate-namespace check. Rename the namespace in the `litert-api`
+// manifest to `com.google.ai.edge.litert.api` before the manifest is merged
+// (same fix yomihon applies). Remove once a fixed LiteRT ships.
+tasks.matching { it.name.startsWith("process") && it.name.contains("Manifest") }.configureEach {
+    doFirst {
+        inputs.files.files.forEach { file ->
+            if (file.isDirectory) {
+                file.walkTopDown().filter {
+                    it.name == "AndroidManifest.xml" && it.path.contains("litert-api")
+                }.forEach { xmlFile ->
+                    val text = xmlFile.readText()
+                    if (text.contains("package=\"com.google.ai.edge.litert\"")) {
+                        xmlFile.writeText(
+                            text.replace(
+                                "package=\"com.google.ai.edge.litert\"",
+                                "package=\"com.google.ai.edge.litert.api\""
+                            )
+                        )
+                    }
+                }
+            } else if (file.name == "AndroidManifest.xml" && file.path.contains("litert-api")) {
+                val text = file.readText()
+                if (text.contains("package=\"com.google.ai.edge.litert\"")) {
+                    file.writeText(
+                        text.replace(
+                            "package=\"com.google.ai.edge.litert\"",
+                            "package=\"com.google.ai.edge.litert.api\""
+                        )
+                    )
+                }
+            }
+        }
+    }
 }

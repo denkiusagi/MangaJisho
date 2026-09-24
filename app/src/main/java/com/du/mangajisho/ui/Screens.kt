@@ -20,7 +20,7 @@ fun OcrScreen(modifier: Modifier = Modifier) {
     ) {
         Text("OCR", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Screen area selection + manga OCR coming soon.",
+            "Screen OCR is live: enable the side tab in Settings, tap it, drag a box over Japanese text, and confirm.\n\nCamera mode is coming soon.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

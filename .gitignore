@@ -12,6 +12,7 @@ captures/
 .cxx/
 *.keystore
 !debug.keystore
+*.jks
 
 # Logs
 *.log
@@ -36,3 +37,8 @@ Thumbs.db
 
 # Kotlin
 .kotlin/
+
+# Yomitan reference source (shallow clone for visual-1:1 rendering research).
+# Not part of the app build; re-clone with:
+#   git clone --depth 1 https://github.com/yomidevs/yomitan.git references/yomitan
+references/yomitan/
