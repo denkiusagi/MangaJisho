@@ -42,3 +42,7 @@ Thumbs.db
 # Not part of the app build; re-clone with:
 #   git clone --depth 1 https://github.com/yomidevs/yomitan.git references/yomitan
 references/yomitan/
+
+# Temporary extracted dictionary data (e.g. unzipped term_bank files from
+# dictionary inspection/testing). Never commit these.
+temp_yomitan_check/
