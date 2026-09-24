@@ -46,3 +46,11 @@ references/yomitan/
 # Temporary extracted dictionary data (e.g. unzipped term_bank files from
 # dictionary inspection/testing). Never commit these.
 temp_yomitan_check/
+
+# Dictionaries and dictionary exports. These are large (multi-GB) and are
+# user-supplied at runtime into the app's external files dir; never commit.
+dictionaries/
+yomitan-dictionaries-*.json
+
+# opencode session transcripts / exports.
+session-*.md
