@@ -102,6 +102,14 @@ internal class PopupHistory {
         current = html
     }
 
+    /**
+     * Replaces the current page without pushing the old one — for in-place
+     * updates (e.g. refining a lookup as the OCR text selection changes).
+     */
+    fun replaceCurrent(html: String) {
+        current = html
+    }
+
     /** Pops back to the previous page, or null when the stack is empty. */
     fun goBack(): String? {
         if (stack.isEmpty()) return null

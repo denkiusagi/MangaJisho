@@ -23,7 +23,7 @@ object JapaneseText {
             codePoint in 0xF900..0xFAFF || // CJK compatibility ideographs
             codePoint in 0x2F800..0x2FA1F // CJK compatibility supplement
 
-    private fun isCodePointJapanese(codePoint: Int): Boolean {
+    fun isCodePointJapanese(codePoint: Int): Boolean {
         if (isCodePointKana(codePoint) || isCodePointKanji(codePoint)) return true
         // Halfwidth katakana, kana punctuation, CJK punctuation, fullwidth forms.
         return codePoint in 0xFF66..0xFF9F ||
@@ -31,6 +31,22 @@ object JapaneseText {
             codePoint in 0xFF61..0xFF65 ||
             codePoint in 0x3000..0x303F ||
             codePoint in 0xFF00..0xFFEF
+    }
+
+    /**
+     * Index of the first character that can start a dictionary word, mirroring
+     * how Yomitan ignores leading non-Japanese when `removeNonJapaneseCharacters`
+     * is on. Used to seed the popup's lookup anchor so OCR strings that begin
+     * with punctuation/quotes still match. Falls back to 0.
+     */
+    fun firstJapaneseIndex(text: String): Int {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (isCodePointJapanese(cp)) return i
+            i += Character.charCount(cp)
+        }
+        return 0
     }
 
     /** Guess `ja` / `en` for a text, mirroring Yomitan's getLanguageFromText. */

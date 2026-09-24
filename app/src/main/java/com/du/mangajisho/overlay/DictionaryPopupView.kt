@@ -4,10 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -23,14 +21,18 @@ import kotlin.math.abs
 
 /**
  * Dictionary popup: a header (grabber on top, back button on the left, close X
- * on the right) that is draggable, the raw OCR result text for testing, and a
- * WebView rendering the Yomitan-style result HTML (see ResultPageBuilder).
- * Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by the accessibility service,
- * either as a floating window or a full-width bottom sheet.
+ * on the right) that is draggable, the interactive OCR text field (see
+ * [OcrSelectionView]) and a WebView rendering the Yomitan-style result HTML
+ * (see ResultPageBuilder). Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by
+ * the accessibility service, either as a floating window or a full-width bottom
+ * sheet.
  *
- * Tapping an internal "see also" link loads that term's results into the same
- * view and pushes the current page onto a local back-stack; the top-left back
- * button pops the stack (local back behavior, no JavaScript involved).
+ * The OCR field lets the user choose where a word begins (tap a character or
+ * drag the underline bar) or fix the text (long-press to edit); the host runs
+ * the lookup, finds the word end and highlights the matched span. Tapping an
+ * internal "see also" link loads that term's results into the same view and
+ * pushes the current page onto a local back-stack; the top-left back button
+ * pops the stack (local back behavior, no JavaScript involved).
  */
 class DictionaryPopupView(context: Context) : LinearLayout(context) {
 
@@ -42,8 +44,14 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     /** Fired when an internal dictionary link is tapped; host loads the term. */
     var onLookupTerm: ((String) -> Unit)? = null
 
+    /** Fired when the user picks a new word start; host looks the remainder up. */
+    var onAnchorChanged: ((anchorIndex: Int, remainder: String) -> Unit)? = null
+
+    /** Fired after the user saves an edit; host re-anchors and re-looks-up. */
+    var onTextEdited: ((String) -> Unit)? = null
+
     private val webView: WebView
-    private val ocrTextView: TextView
+    private val ocrSelectionView: OcrSelectionView
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val history = PopupHistory()
 
@@ -58,30 +66,37 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         val header = buildHeader()
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        ocrTextView = buildOcrTextView()
-        addView(ocrTextView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        ocrSelectionView = OcrSelectionView(context).apply {
+            // Qualify the outer property: unqualified `onAnchorChanged` here would
+            // resolve to this OcrSelectionView's own property and recurse forever.
+            onAnchorChanged = { index, remainder ->
+                this@DictionaryPopupView.onAnchorChanged?.invoke(index, remainder)
+            }
+            onTextEdited = { text ->
+                this@DictionaryPopupView.onTextEdited?.invoke(text)
+            }
+        }
+        addView(
+            ocrSelectionView,
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(OcrSelectionView.HEIGHT_DP))
+        )
 
         webView = buildWebView()
         addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    /** Shows the exact OCR output at the top of the window (for testing). */
+    /** Fills the interactive OCR text field (clears any highlight). */
     fun setOcrText(text: String) {
-        ocrTextView.text = "OCR: $text"
-        ocrTextView.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+        ocrSelectionView.setText(text)
     }
 
-    private fun buildOcrTextView(): TextView = TextView(context).apply {
-        typeface = Typeface.MONOSPACE
-        textSize = 13f
-        setTextColor(Color.WHITE)
-        setBackgroundColor(OCR_BG_COLOR)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        setTextIsSelectable(true)
-        movementMethod = ScrollingMovementMethod()
-        setMaxHeight(dp(160))
-        visibility = View.GONE
+    /** Highlights the engine-matched word span for the given start character. */
+    fun showOcrWord(anchorIndex: Int, matchedLength: Int) {
+        ocrSelectionView.showWord(anchorIndex, matchedLength)
     }
+
+    /** The word-start character currently picked in the OCR field, or -1. */
+    fun currentOcrAnchor(): Int = ocrSelectionView.currentAnchor()
 
     private fun buildHeader(): View {
         val container = LinearLayout(context).apply {
@@ -216,6 +231,16 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         webView.loadDataWithBaseURL(RESULT_BASE_URL, html, "text/html", "utf-8", null)
     }
 
+    /**
+     * Replaces the currently shown page without touching the back-stack — used
+     * for OCR selection changes, which refine the current lookup rather than
+     * navigating to a new page.
+     */
+    fun replaceHtml(html: String) {
+        history.replaceCurrent(html)
+        webView.loadDataWithBaseURL(RESULT_BASE_URL, html, "text/html", "utf-8", null)
+    }
+
     /** Pops the local back-stack; false when there is no previous page. */
     fun goBack(): Boolean {
         val previous = history.goBack() ?: return false
@@ -244,7 +269,6 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     companion object {
         private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
         private const val HEADER_COLOR = 0xFF2D2D2D.toInt()
-        private const val OCR_BG_COLOR = 0xFF262626.toInt()
         private const val GRABBER_COLOR = 0xFF5A5A5A.toInt()
     }
 }

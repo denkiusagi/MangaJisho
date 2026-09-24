@@ -15,11 +15,13 @@ import android.widget.Toast
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
+import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
 import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -39,6 +41,7 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var dictionaryPopupParams: WindowManager.LayoutParams? = null
     private var popupDragBaseX: Int? = null
     private var popupDragBaseY: Int? = null
+    private var selectionLookupJob: Job? = null
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
@@ -160,8 +163,12 @@ class SideTabAccessibilityService : AccessibilityService() {
                 }
                 Log.i(TAG, "OCR result: $text")
 
-                val html = buildResultsHtml(text)
-                showDictionaryPopup(text, html, anchor)
+                // Start the lookup at the first character that can begin a word:
+                // hoshidicts only matches prefixes of the string it is given, so
+                // leading punctuation/quotes would otherwise block every match.
+                val start = JapaneseText.firstJapaneseIndex(text)
+                val page = buildResultsHtml(text.substring(start))
+                showDictionaryPopup(text, page, start, anchor)
             } catch (e: Throwable) {
                 Log.e(TAG, "OCR lookup failed", e)
                 toast("OCR lookup failed: ${e.message ?: "unknown error"}")
@@ -257,7 +264,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         return Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
     }
 
-    private suspend fun buildResultsHtml(text: String): String = withContext(Dispatchers.Default) {
+    /**
+     * A rendered result page plus the length (in characters) of the longest
+     * matched word at the start of the looked-up text. hoshidicts returns
+     * results sorted longest-match-first, so the first result's `matched` is
+     * the span the popup highlights — Yomitan's `originalTextLength`.
+     */
+    private data class LookupPage(val html: String, val matchedLength: Int)
+
+    private suspend fun buildResultsHtml(text: String): LookupPage = withContext(Dispatchers.Default) {
         val app = app
         if (app.dictionaryManager.dictionaries.value.isEmpty()) {
             app.dictionaryManager.importFromZipDir(
@@ -266,10 +281,10 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
         val results = app.dictionaryManager.lookup(text)
         if (results.isEmpty()) {
-            return@withContext buildFallbackHtml(text)
+            return@withContext LookupPage(buildFallbackHtml(text), 0)
         }
         val styles = app.dictionaryManager.getStyles()
-        ResultPageBuilder.build(
+        val html = ResultPageBuilder.build(
             results,
             styles,
             app.dictionaryManager::getTag,
@@ -279,6 +294,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         ) { dictName, path ->
             app.dictionaryManager.getMediaFile(dictName, path)
         }
+        LookupPage(html, results.first().matched.length)
     }
 
     /** Minimal page showing the OCR'd text when no dictionary matches. */
@@ -311,7 +327,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         """.trimIndent()
     }
 
-    private fun showDictionaryPopup(text: String, html: String, anchor: Rect?) {
+    private fun showDictionaryPopup(
+        text: String,
+        page: LookupPage,
+        initialAnchor: Int,
+        anchor: Rect?
+    ) {
         dismissDictionaryPopup()
 
         val style = popupStyle()
@@ -354,6 +375,9 @@ class SideTabAccessibilityService : AccessibilityService() {
 
         val view = DictionaryPopupView(this)
         view.setOcrText(text)
+        view.showOcrWord(initialAnchor, page.matchedLength)
+        view.onAnchorChanged = { index, remainder -> scheduleWordLookup(index, remainder) }
+        view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
         view.onClose = { dismissDictionaryPopup() }
         view.onBack = {
             // Local back: previous result page, or dismiss when at the first.
@@ -395,7 +419,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             popupDragBaseX = null
             popupDragBaseY = null
         }
-        view.loadHtml(html)
+        view.loadHtml(page.html)
 
         try {
             windowManager.addView(view, params)
@@ -407,6 +431,39 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Looks a word up from the start character the user picked on the OCR field.
+     * The engine returns the matched span, which [DictionaryPopupView] then
+     * highlights (Yomitan behaviour: the user chooses the start, the dictionary
+     * chooses the end). Debounced so dragging the picker stays smooth; the
+     * result replaces the current page (it is not pushed onto the back-stack).
+     */
+    private fun scheduleWordLookup(anchorIndex: Int, remainder: String) {
+        if (remainder.isBlank()) return
+        selectionLookupJob?.cancel()
+        selectionLookupJob = ocrScope.launch {
+            delay(SELECTION_DEBOUNCE_MS)
+            try {
+                val view = dictionaryPopupView ?: return@launch
+                val page = buildResultsHtml(remainder)
+                // Ignore a result whose anchor is no longer the picked one
+                // (-1 means the text was just edited and is awaiting an anchor).
+                val current = view.currentOcrAnchor()
+                if (current >= 0 && current != anchorIndex) return@launch
+                view.replaceHtml(page.html)
+                view.showOcrWord(anchorIndex, page.matchedLength)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Word lookup failed", e)
+            }
+        }
+    }
+
+    /** After an edit: re-anchor at the first word-worthy character and look up. */
+    private fun scheduleEditedLookup(text: String) {
+        val start = JapaneseText.firstJapaneseIndex(text)
+        scheduleWordLookup(start, text.substring(start))
+    }
+
+    /**
      * Follows an internal dictionary link ("see also") inside the open popup:
      * looks the term up and pushes the new result page onto the popup's local
      * back-stack (the top-left back button pops it).
@@ -415,15 +472,18 @@ class SideTabAccessibilityService : AccessibilityService() {
         val view = dictionaryPopupView ?: return
         ocrScope.launch {
             try {
-                val html = buildResultsHtml(term)
-                view.loadHtml(html)
+                val page = buildResultsHtml(term)
+                view.loadHtml(page.html)
             } catch (e: Throwable) {
                 Log.e(TAG, "Popup lookup failed", e)
             }
         }
     }
 
-    private fun dismissDictionaryPopup() {        dictionaryPopupView?.let { view ->
+    private fun dismissDictionaryPopup() {
+        selectionLookupJob?.cancel()
+        selectionLookupJob = null
+        dictionaryPopupView?.let { view ->
             try {
                 windowManager.removeView(view)
             } catch (_: Exception) {
@@ -586,6 +646,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         private const val POPUP_BG = "#1E1E1E"
         private const val PERMISSION_TIMEOUT_MS = 20_000L
         private const val HIDE_SETTLE_MS = 150L
+        private const val SELECTION_DEBOUNCE_MS = 220L
         private const val TAG = "SideTabAccessibilityService"
 
         var instance: SideTabAccessibilityService? = null
