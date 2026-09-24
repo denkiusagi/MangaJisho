@@ -5,133 +5,445 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Converts Yomitan glossary entries (plain strings or `structured-content`
- * JSON) into HTML that matches Yomitan's generated DOM, so the dictionary's
- * own `styles.css` (which selects on `data-sc-content` / `data-sc-class`)
- * applies exactly as it does in Yomitan.
+ * Converts Yomitan glossary entries (plain strings, `{type:"image"}` or
+ * `{type:"structured-content"}` JSON) into HTML that matches Yomitan's
+ * `StructuredContentGenerator` DOM 1:1:
  *
- * `mediaLoader` resolves `img` tag media paths (via hoshidicts `getMediaFile`)
- * to bytes so images can be inlined as base64 data URIs.
+ * - every structured element gets class `gloss-sc-<tag>` and its `data` object
+ *   is mapped to `data-sc-*` attributes (`content` -> `data-sc-content`,
+ *   `class` -> `data-sc-class`, anything else -> `data-sc-<key>`), which is
+ *   what dictionary `styles.css` files (e.g. Jitendex) select on;
+ * - only Yomitan's style allowlist is applied as inline style;
+ * - `table` is wrapped in `div.gloss-sc-table-container`, `th`/`td` honor
+ *   `colSpan`/`rowSpan`, `details`/`summary` honor `title`/`open`;
+ * - `a` becomes `a.gloss-link > span.gloss-link-text` (+ external-link icon);
+ * - `img` becomes Yomitan's `a.gloss-image-link` structure with the media file
+ *   inlined as base64 (resolved via [mediaLoader], i.e. hoshidicts
+ *   `getMediaFile`), since there is no extension backend to serve blobs.
+ *
+ * `mediaLoader` resolves `img` tag media paths to bytes or null.
  */
 object GlossaryHtmlRenderer {
 
+    /** A single glossary array element: String text or JSONObject entry. */
+    fun parseItems(glossaryJson: String): List<Any?> {
+        try {
+            val arr = JSONArray(glossaryJson)
+            return (0 until arr.length()).map { arr.opt(it) }
+        } catch (e: Exception) {
+            return listOf(glossaryJson)
+        }
+    }
+
+    /**
+     * Renders one glossary array element into the inner HTML of a
+     * `.gloss-content` node, mirroring Yomitan's `_createTermDefinitionEntry`.
+     * Returns null for entries Yomitan would drop (unknown tags, bad shapes).
+     */
+    suspend fun renderGlossContent(
+        dictName: String,
+        item: Any?,
+        mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
+    ): String? {
+        return when (item) {
+            null -> null
+            is String -> renderText(item)
+            is JSONObject -> {
+                when (item.optString("type")) {
+                    "text" -> renderText(item.optString("content", ""))
+                    "image" -> renderImageEntry(dictName, item, mediaLoader)
+                    "structured-content" -> renderStructuredContent(dictName, item.opt("content"), mediaLoader)
+                    else -> {
+                        // Bare structured element without a type wrapper.
+                        if (item.has("tag")) renderNode(dictName, item, mediaLoader, null) else null
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Legacy helper: renders a whole glossary array into stacked divs. */
     suspend fun renderGlossaryArray(
         dictName: String,
         glossaryJson: String,
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
     ): String {
         val sb = StringBuilder()
-        try {
-            val arr = JSONArray(glossaryJson)
-            for (i in 0 until arr.length()) {
-                val item = arr.opt(i)
-                if (item is String) {
-                    sb.append("<div class=\"glossary-item\">").append(escape(item)).append("</div>")
-                } else if (item is JSONObject) {
-                    sb.append(renderStructured(item, dictName, mediaLoader))
-                }
-            }
-        } catch (e: Exception) {
-            sb.append(escape(glossaryJson))
+        for (item in parseItems(glossaryJson)) {
+            val html = renderGlossContent(dictName, item, mediaLoader) ?: continue
+            sb.append("<div class=\"glossary-item\">").append(html).append("</div>")
         }
         return sb.toString()
     }
 
-    private suspend fun renderStructured(
-        obj: JSONObject,
+    /** Best-effort `lang` for a `.gloss-content` node (Yomitan detects per text). */
+    fun detectGlossLanguage(item: Any?): String? {
+        val text = firstText(item) ?: return null
+        return JapaneseText.detectLanguage(text)
+    }
+
+    private fun firstText(item: Any?): String? = when (item) {
+        is String -> item.takeIf { it.isNotEmpty() }
+        is JSONObject -> {
+            val content = if (item.has("tag")) item.opt("content") else item.opt("content")
+            firstText(content) ?: item.optString("description").takeIf { it.isNotEmpty() }
+        }
+        is JSONArray -> {
+            var found: String? = null
+            for (i in 0 until item.length()) {
+                found = firstText(item.opt(i))
+                if (found != null) break
+            }
+            found
+        }
+        else -> null
+    }
+
+    // ---- Text ----
+
+    /** Mirrors `_setMultilineTextContent`: newlines become <br> (copiable). */
+    private fun renderText(text: String): String {
+        if (text.isEmpty()) return ""
+        val sb = StringBuilder()
+        val parts = text.split('\n')
+        parts.forEachIndexed { index, part ->
+            if (index > 0) sb.append("<br>")
+            sb.append(escape(part))
+        }
+        return sb.toString()
+    }
+
+    // ---- Images (mirrors createDefinitionImage) ----
+
+    private suspend fun renderImageEntry(
         dictName: String,
+        obj: JSONObject,
         mediaLoader: suspend (String, String) -> ByteArray?
     ): String {
-        val type = obj.optString("type")
-        val content = obj.opt("content")
-        if (type == "structured-content") {
-            return renderContent(content, dictName, mediaLoader)
+        val sb = StringBuilder()
+        sb.append(renderDefinitionImage(dictName, obj, mediaLoader))
+        val description = obj.optString("description")
+        if (description.isNotEmpty()) {
+            sb.append(" <span class=\"gloss-image-description\">")
+            sb.append(renderText(description))
+            sb.append("</span>")
         }
-        return renderContent(content, dictName, mediaLoader)
+        return sb.toString()
+    }
+
+    suspend fun renderDefinitionImage(
+        dictName: String,
+        data: JSONObject,
+        mediaLoader: suspend (String, String) -> ByteArray?
+    ): String {
+        val path = data.optString("path")
+        val width = data.optDouble("width", 100.0)
+        val height = data.optDouble("height", 100.0)
+        val preferredWidth = if (data.has("preferredWidth")) data.optDouble("preferredWidth") else Double.NaN
+        val preferredHeight = if (data.has("preferredHeight")) data.optDouble("preferredHeight") else Double.NaN
+        val title = data.optString("title")
+        val pixelated = data.optBoolean("pixelated", false)
+        val imageRendering = data.optString("imageRendering").ifEmpty {
+            if (pixelated) "pixelated" else "auto"
+        }
+        val appearance = data.optString("appearance", "auto")
+        val background = data.opt("background")?.let { it as? Boolean } ?: true
+        val collapsed = data.opt("collapsed")?.let { it as? Boolean } ?: false
+        val collapsible = data.opt("collapsible")?.let { it as? Boolean } ?: true
+        val verticalAlign = data.optString("verticalAlign").ifEmpty { null }
+        val border = data.optString("border").ifEmpty { null }
+        val borderRadius = data.optString("borderRadius").ifEmpty { null }
+        val sizeUnits = data.optString("sizeUnits").ifEmpty { null }
+
+        val hasPreferredWidth = !preferredWidth.isNaN()
+        val hasPreferredHeight = !preferredHeight.isNaN()
+        val invAspectRatio = if (hasPreferredWidth && hasPreferredHeight) {
+            preferredHeight / preferredWidth
+        } else {
+            height / width
+        }
+        val usedWidth = if (hasPreferredWidth) {
+            preferredWidth
+        } else if (hasPreferredHeight) {
+            preferredHeight / invAspectRatio
+        } else {
+            width
+        }
+
+        val bytes = path.ifEmpty { null }?.let { mediaLoader(dictName, it) }
+        val loaded = bytes != null
+        val src = if (loaded) {
+            "data:${mimeFor(path)};base64," +
+                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        } else {
+            null
+        }
+
+        val sb = StringBuilder()
+        sb.append("<a class=\"gloss-image-link\" target=\"_blank\" rel=\"noreferrer noopener\"")
+        if (src != null) sb.append(" href=\"").append(src).append("\"")
+        sb.append(" data-path=\"").append(escape(path)).append("\"")
+        sb.append(" data-dictionary=\"").append(escape(dictName)).append("\"")
+        sb.append(" data-image-load-state=\"").append(if (loaded) "loaded" else "load-error").append("\"")
+        sb.append(" data-has-aspect-ratio=\"true\"")
+        sb.append(" data-image-rendering=\"").append(escape(imageRendering)).append("\"")
+        sb.append(" data-appearance=\"").append(escape(appearance)).append("\"")
+        sb.append(" data-background=\"").append(background).append("\"")
+        sb.append(" data-collapsed=\"").append(collapsed).append("\"")
+        sb.append(" data-collapsible=\"").append(collapsible).append("\"")
+        if (verticalAlign != null) sb.append(" data-vertical-align=\"").append(escape(verticalAlign)).append("\"")
+        if (sizeUnits != null && (hasPreferredWidth || hasPreferredHeight)) {
+            sb.append(" data-size-units=\"").append(escape(sizeUnits)).append("\"")
+        }
+        sb.append(">")
+        sb.append("<span class=\"gloss-image-container\" style=\"width:${trimNum(usedWidth)}em")
+        if (border != null) sb.append(";border:").append(escape(border))
+        if (borderRadius != null) sb.append(";border-radius:").append(escape(borderRadius))
+        sb.append("\"")
+        if (title.isNotEmpty()) sb.append(" title=\"").append(escape(title)).append("\"")
+        sb.append(">")
+        sb.append("<span class=\"gloss-image-sizer\" style=\"padding-top:${trimNum(invAspectRatio * 100)}%\"></span>")
+        sb.append("<span class=\"gloss-image-background\"></span>")
+        sb.append("<span class=\"gloss-image-container-overlay\"></span>")
+        if (src != null) {
+            sb.append("<img class=\"gloss-image\" src=\"").append(src).append("\"")
+            sb.append(" style=\"width:100%;height:100%\"")
+            sb.append(" width=\"").append(trimNum(usedWidth)).append("\"")
+            sb.append(" height=\"").append(trimNum(usedWidth * invAspectRatio)).append("\"")
+            sb.append("/>")
+        }
+        sb.append("</span>")
+        sb.append("<span class=\"gloss-image-link-text\">Image</span>")
+        sb.append("</a>")
+        return sb.toString()
+    }
+
+    // ---- Structured content (mirrors StructuredContentGenerator) ----
+
+    private suspend fun renderStructuredContent(
+        dictName: String,
+        content: Any?,
+        mediaLoader: suspend (String, String) -> ByteArray?
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<span class=\"structured-content\">")
+        sb.append(renderContent(content, dictName, mediaLoader, null))
+        sb.append("</span>")
+        return sb.toString()
     }
 
     private suspend fun renderContent(
         content: Any?,
         dictName: String,
-        mediaLoader: suspend (String, String) -> ByteArray?
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        language: String?
     ): String {
         return when (content) {
             null -> ""
-            is String -> escape(content)
+            is String -> if (content.isEmpty()) "" else escape(content)
             is JSONArray -> {
                 val sb = StringBuilder()
                 for (i in 0 until content.length()) {
                     val item = content.opt(i)
                     when (item) {
                         is String -> sb.append(escape(item))
-                        is JSONObject -> sb.append(renderNode(item, dictName, mediaLoader))
+                        is JSONObject -> renderNode(dictName, item, mediaLoader, language)?.let { sb.append(it) }
                     }
                 }
                 sb.toString()
             }
-            is JSONObject -> renderNode(content, dictName, mediaLoader)
+            is JSONObject -> renderNode(dictName, content, mediaLoader, language) ?: ""
             else -> ""
         }
     }
 
+    /**
+     * Mirrors `_createStructuredContentGenericElement`: unknown tags return
+     * null (dropped), exactly like Yomitan.
+     */
     private suspend fun renderNode(
-        node: JSONObject,
         dictName: String,
-        mediaLoader: suspend (String, String) -> ByteArray?
+        node: JSONObject,
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        language: String?
+    ): String? {
+        val tag = node.optString("tag").ifEmpty { return null }
+        if (tag == "br") return "<br>"
+        return when (tag) {
+            "ruby", "rt", "rp" ->
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
+            "table" -> {
+                val table = renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
+                    ?: return null
+                "<div class=\"gloss-sc-table-container\">$table</div>"
+            }
+            "thead", "tbody", "tfoot", "tr" ->
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
+            "th", "td" -> renderTableCell(dictName, node, mediaLoader, language)
+            "div", "span", "ol", "ul", "li", "details", "summary" ->
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = true)
+            "img" -> renderDefinitionImage(dictName, node, mediaLoader)
+            "a" -> renderLinkElement(dictName, node, mediaLoader, language)
+            else -> null
+        }
+    }
+
+    private suspend fun renderSimpleElement(
+        dictName: String,
+        node: JSONObject,
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        language: String?,
+        withStyle: Boolean
     ): String {
-        val tag = node.optString("tag").ifEmpty { return "" }
-        if (tag == "br") return "<br/>"
-
+        val tag = node.optString("tag")
         val sb = StringBuilder()
-        sb.append("<").append(tag)
-
-        // data -> attributes (content -> data-sc-content, class -> data-sc-class, others -> data-<key>)
-        node.optJSONObject("data")?.let { data ->
-            data.keys().forEach { key ->
-                val value = data.optString(key)
-                if (value.isNotEmpty()) {
-                    when (key) {
-                        "content" -> sb.append(" data-sc-content=\"").append(escape(value)).append("\"")
-                        "class" -> sb.append(" data-sc-class=\"").append(escape(value)).append("\"")
-                        else -> sb.append(" data-").append(key).append("=\"").append(escape(value)).append("\"")
-                    }
-                }
+        sb.append("<").append(tag).append(" class=\"gloss-sc-").append(tag).append("\"")
+        appendDataset(sb, node.optJSONObject("data"))
+        var lang = language
+        val nodeLang = node.optString("lang")
+        if (nodeLang.isNotEmpty()) {
+            sb.append(" lang=\"").append(escape(nodeLang)).append("\"")
+            lang = nodeLang
+        }
+        if (withStyle) {
+            node.optJSONObject("style")?.let { style ->
+                val css = buildStyle(style)
+                if (css.isNotEmpty()) sb.append(" style=\"").append(css).append("\"")
             }
+            val title = node.optString("title")
+            if (title.isNotEmpty()) sb.append(" title=\"").append(escape(title)).append("\"")
+            if (node.optBoolean("open", false)) sb.append(" open=\"\"")
         }
-
-        // style object (camelCase CSS props) -> inline style
-        node.optJSONObject("style")?.let { style ->
-            val css = style.keys().asSequence()
-                .filter { !style.optString(it).isNullOrEmpty() }
-                .joinToString(";") { key ->
-                    "${kebab(key)}:${style.optString(key)}"
-                }
-            if (css.isNotEmpty()) sb.append(" style=\"").append(css).append("\"")
-        }
-
-        // plain attributes
-        for (attr in listOf("title", "lang", "href", "alt", "width", "height")) {
-            val v = node.optString(attr)
-            if (v.isNotEmpty()) sb.append(" ").append(attr).append("=\"").append(escape(v)).append("\"")
-        }
-
-        // images: inline base64 via mediaLoader
-        if (tag == "img") {
-            val path = node.optString("path")
-            val bytes = path.ifEmpty { null }?.let { mediaLoader(dictName, it) }
-            if (bytes != null) {
-                val mime = mimeFor(path)
-                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                sb.append(" src=\"data:").append(mime).append(";base64,").append(b64).append("\"")
-            }
-            sb.append("/>")
-            return sb.toString()
-        }
-
         sb.append(">")
-        sb.append(renderContent(node.opt("content"), dictName, mediaLoader))
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
         sb.append("</").append(tag).append(">")
         return sb.toString()
+    }
+
+    private suspend fun renderTableCell(
+        dictName: String,
+        node: JSONObject,
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        language: String?
+    ): String {
+        val tag = node.optString("tag")
+        val sb = StringBuilder()
+        sb.append("<").append(tag).append(" class=\"gloss-sc-").append(tag).append("\"")
+        appendDataset(sb, node.optJSONObject("data"))
+        var lang = language
+        val nodeLang = node.optString("lang")
+        if (nodeLang.isNotEmpty()) {
+            sb.append(" lang=\"").append(escape(nodeLang)).append("\"")
+            lang = nodeLang
+        }
+        if (node.has("colSpan")) sb.append(" colspan=\"").append(node.optInt("colSpan")).append("\"")
+        if (node.has("rowSpan")) sb.append(" rowspan=\"").append(node.optInt("rowSpan")).append("\"")
+        node.optJSONObject("style")?.let { style ->
+            val css = buildStyle(style)
+            if (css.isNotEmpty()) sb.append(" style=\"").append(css).append("\"")
+        }
+        val title = node.optString("title")
+        if (title.isNotEmpty()) sb.append(" title=\"").append(escape(title)).append("\"")
+        if (node.optBoolean("open", false)) sb.append(" open=\"\"")
+        sb.append(">")
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
+        sb.append("</").append(tag).append(">")
+        return sb.toString()
+    }
+
+    private suspend fun renderLinkElement(
+        dictName: String,
+        node: JSONObject,
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        language: String?
+    ): String {
+        val href = node.optString("href")
+        val internal = href.startsWith("?")
+        var lang = language
+        val nodeLang = node.optString("lang")
+        if (nodeLang.isNotEmpty()) lang = nodeLang
+        val sb = StringBuilder()
+        sb.append("<a class=\"gloss-link\" data-external=\"").append(!internal).append("\"")
+        if (href.isNotEmpty()) sb.append(" href=\"").append(escape(href)).append("\"")
+        if (nodeLang.isNotEmpty()) sb.append(" lang=\"").append(escape(nodeLang)).append("\"")
+        sb.append(">")
+        sb.append("<span class=\"gloss-link-text\">")
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
+        sb.append("</span>")
+        if (!internal) {
+            sb.append("<span class=\"gloss-link-external-icon icon\" data-icon=\"external-link\"></span>")
+        }
+        sb.append("</a>")
+        return sb.toString()
+    }
+
+    /**
+     * Mirrors `_setElementDataset`: every `data` key becomes `data-sc-*`
+     * (`content` -> `data-sc-content`, `class` -> `data-sc-class`,
+     * anything else -> `data-sc-<key>`).
+     */
+    private fun appendDataset(sb: StringBuilder, data: JSONObject?) {
+        if (data == null) return
+        // Sorted for deterministic output (attribute order is insignificant).
+        data.keys().asSequence().sorted().forEach { key ->
+            val value = data.optString(key)
+            if (value.isNotEmpty()) {
+                val attr = "data-" + kebab("sc" + key.replaceFirstChar { it.uppercaseChar() })
+                sb.append(" ").append(attr).append("=\"").append(escape(value)).append("\"")
+            }
+        }
+    }
+
+    /**
+     * Mirrors `_setStructuredContentElementStyle`: only Yomitan's allowlisted
+     * properties are applied; numeric margins become `em`.
+     */
+    private fun buildStyle(style: JSONObject): String {
+        val out = mutableListOf<String>()
+        fun str(key: String, prop: String = kebab(key)) {
+            val v = style.optString(key)
+            if (v.isNotEmpty()) out.add("$prop:$v")
+        }
+        fun numOrStr(key: String, prop: String = kebab(key)) {
+            if (!style.has(key) || style.isNull(key)) return
+            // Numeric values (e.g. marginTop: 1) become em, matching Yomitan.
+            val raw = style.opt(key)
+            if (raw is Number) {
+                out.add("$prop:${trimNum(raw.toDouble())}em")
+            } else {
+                val v = style.optString(key)
+                if (v.isNotEmpty()) out.add("$prop:$v")
+            }
+        }
+        str("fontStyle"); str("fontWeight"); str("fontSize"); str("color")
+        str("background"); str("backgroundColor"); str("verticalAlign"); str("textAlign")
+        str("textEmphasis"); str("textShadow")
+        if (style.has("textDecorationLine") && !style.isNull("textDecorationLine")) {
+            val v = style.opt("textDecorationLine")
+            val text = if (v is JSONArray) {
+                (0 until v.length()).map { v.optString(it) }.joinToString(" ")
+            } else {
+                v.toString()
+            }
+            if (text.isNotEmpty()) out.add("text-decoration:$text")
+        }
+        str("textDecorationStyle"); str("textDecorationColor")
+        str("borderColor"); str("borderStyle"); str("borderRadius"); str("borderWidth")
+        str("clipPath")
+        str("margin")
+        numOrStr("marginTop"); numOrStr("marginLeft"); numOrStr("marginRight"); numOrStr("marginBottom")
+        str("padding"); str("paddingTop"); str("paddingLeft"); str("paddingRight"); str("paddingBottom")
+        str("wordBreak"); str("whiteSpace"); str("cursor"); str("listStyleType")
+        return out.joinToString(";")
+    }
+
+    private fun trimNum(value: Double): String {
+        return if (value == kotlin.math.floor(value) && !value.isInfinite()) {
+            value.toLong().toString()
+        } else {
+            value.toString()
+        }
     }
 
     private fun kebab(camel: String): String {
@@ -159,7 +471,7 @@ object GlossaryHtmlRenderer {
         }
     }
 
-    private fun escape(s: String): String = buildString {
+    fun escape(s: String): String = buildString {
         for (c in s) {
             when (c) {
                 '&' -> append("&amp;")

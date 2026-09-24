@@ -272,6 +272,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         ResultPageBuilder.build(
             results,
             styles,
+            app.dictionaryManager::getTag,
+            app.dictionaryManager::getDictionaryMeta,
             darkMode = true,
             backgroundColor = POPUP_BG
         ) { dictName, path ->

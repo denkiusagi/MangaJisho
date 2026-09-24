@@ -51,6 +51,9 @@ dependencies {
     implementation(libs.litert)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
+    // Real org.json for JVM unit tests (shadows android.jar's stub so the
+    // dictionary HTML renderers can be tested against real dictionary data).
+    testImplementation(libs.json)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

@@ -54,3 +54,5 @@ yomitan-dictionaries-*.json
 
 # opencode session transcripts / exports.
 session-*.md
+
+screenshots/

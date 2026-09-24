@@ -121,7 +121,14 @@ fun loadDictionaries() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         return withContext(Dispatchers.Default) {
             val styles = manager.getStyles()
-            ResultPageBuilder.build(results, styles, darkMode, backgroundColor) { dictName, path ->
+            ResultPageBuilder.build(
+                results,
+                styles,
+                manager::getTag,
+                manager::getDictionaryMeta,
+                darkMode,
+                backgroundColor
+            ) { dictName, path ->
                 manager.getMediaFile(dictName, path)
             }
         }

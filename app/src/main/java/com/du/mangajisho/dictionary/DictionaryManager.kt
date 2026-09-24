@@ -30,6 +30,24 @@ data class ImportedDictionary(
 
 enum class DictionaryKind { TERM, FREQUENCY, PITCH }
 
+/**
+ * Tag metadata from a dictionary's `tag_bank_*.json` files:
+ * `[name, category, order, notes, score]`.
+ *
+ * hoshidicts drops tag banks at import (only the tag *names* referenced by
+ * term entries survive in [de.manhhao.hoshi.GlossaryEntry]), so the manager
+ * parses them app-side straight from the source zips. This mirrors Yomitan,
+ * which resolves every definition/headword tag against the tag bank for its
+ * display name, category (tag color), notes (tooltip) and sort order.
+ */
+data class DictionaryTagInfo(
+    val name: String,
+    val category: String,
+    val order: Int,
+    val notes: String,
+    val score: Int
+)
+
 /** Live progress of a `importFromZipDir` run, or null when idle. */
 data class DictionaryImportProgress(
     val currentZip: String? = null,
@@ -78,11 +96,47 @@ class DictionaryManager(
     /** Active dictionaries in priority order (index 0 = highest priority). */
     val dictionaries: StateFlow<List<ImportedDictionary>> = _dictionaries.asStateFlow()
 
+    /**
+     * Tag metadata by dictionary title, then tag name. Replaced atomically
+     * whenever tags are (re)loaded so readers never need the mutex.
+     */
+    @Volatile
+    private var tagSnapshot: Map<String, Map<String, DictionaryTagInfo>> = emptyMap()
+
     /** Live import progress, or null when no import is running. */
     val importProgress: StateFlow<DictionaryImportProgress?> = _importProgress.asStateFlow()
 
     /** Zips that failed to import during the last scan. */
     val importFailures: StateFlow<List<DictionaryImportFailure>> = _importFailures.asStateFlow()
+
+    /** Resolves a tag name against a dictionary's tag bank (null when unknown). */
+    fun getTag(dictName: String, tagName: String): DictionaryTagInfo? =
+        tagSnapshot[dictName]?.get(tagName)
+
+    /** All tag metadata for a dictionary, or null when its tag bank wasn't loaded. */
+    fun getTags(dictName: String): Map<String, DictionaryTagInfo>? = tagSnapshot[dictName]
+
+    /**
+     * Lines for a dictionary tag's tooltip, mirroring Yomitan's
+     * `dictionaryTag.content` (title, revision, author, description, URL).
+     * Read from the imported `index.json` under the storage dir.
+     */
+    fun getDictionaryMeta(title: String): List<String> {
+        return try {
+            val file = File(File(storageDir, title), "index.json")
+            if (!file.isFile) return listOf(title)
+            val o = JSONObject(file.readText())
+            buildList {
+                add(o.optString("title", title).ifBlank { title })
+                o.optString("revision").takeIf { it.isNotBlank() }?.let { add("rev.$it") }
+                o.optString("author").takeIf { it.isNotBlank() }?.let { add("Author: $it") }
+                o.optString("description").takeIf { it.isNotBlank() }?.let { add("Description: $it") }
+                o.optString("url").takeIf { it.isNotBlank() }?.let { add("URL: $it") }
+            }
+        } catch (e: Exception) {
+            listOf(title)
+        }
+    }
 
     suspend fun ensureInitialized() = mutex.withLock {
         if (initialized) return
@@ -289,6 +343,7 @@ class DictionaryManager(
 
             // Delete hoshidicts' materialized output for this dictionary.
             runCatching { File(storagePath).deleteRecursively() }
+            forgetTags(File(storagePath).name)
 
             // Forget any recorded failure for the removed zip(s).
             if (removedNames.isNotEmpty()) {
@@ -319,12 +374,16 @@ class DictionaryManager(
      * Native progress (0..1) is reported through [DictionaryImportProgress.fraction].
      */
     private suspend fun importLocked(zip: File, zipIndex: Int, total: Int): ImportOutcome {
-        val expectedPath = storagePathFor(zip)
-        if (expectedPath == null) {
+        val title = readIndexTitle(zip)
+        if (title == null) {
             return ImportOutcome.Failed(
                 "Not a valid Yomitan dictionary (missing or invalid index.json)"
             )
         }
+        val expectedPath = File(storageDir, title).normalize().absolutePath
+        // Tag banks are tiny; (re)load them on every scan so the renderer can
+        // resolve definition/headword tags exactly like Yomitan does.
+        loadTagBanks(zip, title)
         if (hasMaterializedOutput(expectedPath)) {
             val known = _dictionaries.value.firstOrNull { it.storagePath == expectedPath }
             return ImportOutcome.Success(
@@ -380,15 +439,66 @@ class DictionaryManager(
 
     /** Deterministic storage path for a zip: `storageDir/<index.json title>`. */
     private fun storagePathFor(zip: File): String? {
+        val title = readIndexTitle(zip) ?: return null
+        return File(storageDir, title).normalize().absolutePath
+    }
+
+    /** Reads the dictionary title from a zip's `index.json` (null when invalid). */
+    private fun readIndexTitle(zip: File): String? {
         return try {
             ZipFile(zip).use { zf ->
+                // Some dictionaries nest banks under a subfolder; index.json is at root.
                 val entry = zf.getEntry("index.json") ?: return null
                 val content = zf.getInputStream(entry).bufferedReader().use { it.readText() }
-                val title = JSONObject(content).optString("title").takeIf { it.isNotBlank() } ?: return null
-                File(storageDir, title).normalize().absolutePath
+                JSONObject(content).optString("title").takeIf { it.isNotBlank() }
             }
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /**
+     * Parses a zip's `tag_bank_*.json` files into [tagSnapshot] under [title].
+     * Entry format is Yomitan's `[name, category, order, notes, score]`.
+     */
+    private fun loadTagBanks(zip: File, title: String) {
+        try {
+            ZipFile(zip).use { zf ->
+                val banks = zf.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .filter {
+                        val base = it.name.substringAfterLast('/')
+                        base.startsWith("tag_bank_") && base.endsWith(".json")
+                    }
+                    .toList()
+                if (banks.isEmpty()) return
+                val tags = HashMap<String, DictionaryTagInfo>()
+                for (bank in banks) {
+                    val content = zf.getInputStream(bank).bufferedReader().use { it.readText() }
+                    val arr = JSONArray(content)
+                    for (i in 0 until arr.length()) {
+                        val entry = arr.optJSONArray(i) ?: continue
+                        val name = entry.optString(0).takeIf { it.isNotEmpty() } ?: continue
+                        tags[name] = DictionaryTagInfo(
+                            name = name,
+                            category = entry.optString(1),
+                            order = entry.optInt(2),
+                            notes = entry.optString(3),
+                            score = entry.optInt(4)
+                        )
+                    }
+                }
+                tagSnapshot = tagSnapshot + (title to tags)
+            }
+        } catch (e: Exception) {
+            // Tag metadata is best-effort; unknown tags render with defaults.
+        }
+    }
+
+    /** Drops cached tag metadata for a removed dictionary title. */
+    private fun forgetTags(title: String) {
+        if (tagSnapshot.containsKey(title)) {
+            tagSnapshot = tagSnapshot - title
         }
     }
 
