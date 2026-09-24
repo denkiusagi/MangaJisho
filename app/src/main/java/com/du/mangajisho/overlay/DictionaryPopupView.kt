@@ -2,19 +2,23 @@ package com.du.mangajisho.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.du.mangajisho.webview.DictionaryWebViewClient
+import com.du.mangajisho.webview.PopupHistory
+import com.du.mangajisho.webview.RESULT_BASE_URL
 import kotlin.math.abs
 
 /**
@@ -23,6 +27,10 @@ import kotlin.math.abs
  * WebView rendering the Yomitan-style result HTML (see ResultPageBuilder).
  * Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by the accessibility service,
  * either as a floating window or a full-width bottom sheet.
+ *
+ * Tapping an internal "see also" link loads that term's results into the same
+ * view and pushes the current page onto a local back-stack; the top-left back
+ * button pops the stack (local back behavior, no JavaScript involved).
  */
 class DictionaryPopupView(context: Context) : LinearLayout(context) {
 
@@ -31,9 +39,13 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
 
+    /** Fired when an internal dictionary link is tapped; host loads the term. */
+    var onLookupTerm: ((String) -> Unit)? = null
+
     private val webView: WebView
     private val ocrTextView: TextView
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val history = PopupHistory()
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -183,17 +195,36 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildWebView(): WebView = WebView(context).apply {
-        webViewClient = WebViewClient()
+        webViewClient = DictionaryWebViewClient(
+            onInternalLookup = { onLookupTerm?.invoke(it) },
+            onExternalLink = { url ->
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        )
         settings.javaScriptEnabled = false
         settings.textZoom = 100
         setBackgroundColor(BACKGROUND_COLOR)
     }
 
     fun loadHtml(html: String) {
-        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+        history.show(html)
+        webView.loadDataWithBaseURL(RESULT_BASE_URL, html, "text/html", "utf-8", null)
+    }
+
+    /** Pops the local back-stack; false when there is no previous page. */
+    fun goBack(): Boolean {
+        val previous = history.goBack() ?: return false
+        webView.loadDataWithBaseURL(RESULT_BASE_URL, previous, "text/html", "utf-8", null)
+        return true
     }
 
     fun clear() {
+        history.clear()
         webView.loadUrl("about:blank")
     }
 

@@ -1,8 +1,9 @@
 package com.du.mangajisho.ui.search
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -33,6 +37,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.du.mangajisho.webview.DictionaryWebViewClient
+import com.du.mangajisho.webview.RESULT_BASE_URL
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -68,7 +74,15 @@ fun SearchScreen(
             onValueChange = viewModel::onQueryChange,
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Look up a word…") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            leadingIcon = {
+                if (state.canGoBack) {
+                    IconButton(onClick = viewModel::onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                } else {
+                    Icon(Icons.Filled.Search, contentDescription = null)
+                }
+            },
             singleLine = true
         )
         Spacer(Modifier.height(12.dp))
@@ -132,7 +146,7 @@ fun SearchScreen(
                         .weight(1f)
                         .clipToBounds()
                 ) {
-                    ResultWebView(html)
+                    ResultWebView(html, onLookupTerm = viewModel::onLinkLookup)
                     when {
                         state.searching -> {
                             Box(
@@ -146,7 +160,12 @@ fun SearchScreen(
                         }
 
                         state.query.isBlank() -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
                                     "Type a word to search ${state.dictionaries.size} dictionary/dictionaries.",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -156,7 +175,12 @@ fun SearchScreen(
                         }
 
                         html.isNullOrBlank() -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
                                     "No results for \"${state.query}\"",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -173,11 +197,23 @@ fun SearchScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun ResultWebView(html: String?, modifier: Modifier = Modifier) {
+fun ResultWebView(
+    html: String?,
+    onLookupTerm: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
+    val latestLookup = rememberUpdatedState(onLookupTerm)
     val webView = remember {
         WebView(context).apply {
-            webViewClient = WebViewClient()
+            webViewClient = DictionaryWebViewClient(
+                onInternalLookup = { latestLookup.value(it) },
+                onExternalLink = { url ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                }
+            )
             settings.javaScriptEnabled = false
             settings.textZoom = 100
             // Start transparent so the freshly attached view is invisible until
@@ -196,9 +232,16 @@ fun ResultWebView(html: String?, modifier: Modifier = Modifier) {
             it.setBackgroundColor(bgColor)
             val content = html ?: ""
             if (lastLoaded.value != content) {
+                val hadContent = !lastLoaded.value.isNullOrEmpty()
                 lastLoaded.value = content
                 if (content.isNotEmpty()) {
-                    it.loadDataWithBaseURL(null, content, "text/html", "utf-8", null)
+                    // RESULT_BASE_URL gives the document a real origin so
+                    // relative ?query= links resolve and reach the client.
+                    it.loadDataWithBaseURL(RESULT_BASE_URL, content, "text/html", "utf-8", null)
+                } else if (hadContent) {
+                    // Cleared query / no results: drop the previous page so old
+                    // results don't linger behind the empty-state message.
+                    it.loadUrl("about:blank")
                 }
             }
         },

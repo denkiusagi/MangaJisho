@@ -356,7 +356,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.setOcrText(text)
         view.onClose = { dismissDictionaryPopup() }
         view.onBack = {
-            // Cosmetic for now.
+            // Local back: previous result page, or dismiss when at the first.
+            if (dictionaryPopupView?.goBack() != true) {
+                dismissDictionaryPopup()
+            }
+        }
+        view.onLookupTerm = { term ->
+            navigatePopupTo(term)
         }
         view.onDrag = { deltaX, deltaY ->
             val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
@@ -400,8 +406,24 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun dismissDictionaryPopup() {
-        dictionaryPopupView?.let { view ->
+    /**
+     * Follows an internal dictionary link ("see also") inside the open popup:
+     * looks the term up and pushes the new result page onto the popup's local
+     * back-stack (the top-left back button pops it).
+     */
+    private fun navigatePopupTo(term: String) {
+        val view = dictionaryPopupView ?: return
+        ocrScope.launch {
+            try {
+                val html = buildResultsHtml(term)
+                view.loadHtml(html)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Popup lookup failed", e)
+            }
+        }
+    }
+
+    private fun dismissDictionaryPopup() {        dictionaryPopupView?.let { view ->
             try {
                 windowManager.removeView(view)
             } catch (_: Exception) {

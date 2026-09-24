@@ -4,6 +4,8 @@ import com.du.mangajisho.dictionary.DictionaryTagInfo
 import com.du.mangajisho.dictionary.GlossaryHtmlRenderer
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import com.du.mangajisho.webview.PopupHistory
+import com.du.mangajisho.webview.extractYomitanQuery
 import de.manhhao.hoshi.Frequency
 import de.manhhao.hoshi.FrequencyEntry
 import de.manhhao.hoshi.GlossaryEntry
@@ -328,8 +330,65 @@ class DictionaryDisplayTest {
         )
     }
 
-    private fun findDictionaryZip(): File? {
-        val candidates = listOf(
+    @Test
+    fun internalLinksResolveToQueryTerms() {
+        // The exact "see also" shape Jitendex emits (see structured-content).
+        assertEquals(
+            "湾外",
+            extractYomitanQuery("?query=%E6%B9%BE%E5%A4%96&wildcards=off&primary_reading=%E3%82%8F%E3%82%93%E3%81%8C%E3%81%84")
+        )
+        assertEquals("日本", extractYomitanQuery("?query=%E6%97%A5%E6%9C%AC"))
+        // Absolute Yomitan search URLs count as internal too.
+        assertEquals(
+            "日本",
+            extractYomitanQuery("https://example.test/search.html?query=%E6%97%A5%E6%9C%AC")
+        )
+        // External attribution links are not internal, even with params.
+        assertEquals(
+            null,
+            extractYomitanQuery("https://www.edrdg.org/jmwsgi/entr.py?svc=jmdict&q=2828118")
+        )
+        assertEquals(null, extractYomitanQuery("https://tatoeba.org/en/sentences/show/1"))
+        assertEquals(null, extractYomitanQuery("https://example.test/?query=%E6%97%A5%E6%9C%AC"))
+        assertEquals(null, extractYomitanQuery("?wildcards=off"))
+        assertEquals(null, extractYomitanQuery(""))
+    }
+
+    @Test
+    fun internalLinkKeepsSearchHref() {
+        val html = render(
+            """[{"type": "structured-content", "content":
+              {"tag": "a", "href": "?query=%E6%97%A5%E6%9C%AC", "content": "日本"}}]"""
+        )
+        assertTrue(
+            html.contains(
+                "<a class=\"gloss-link\" data-external=\"false\" " +
+                    "href=\"?query=%E6%97%A5%E6%9C%AC\">" +
+                    "<span class=\"gloss-link-text\">日本</span></a>"
+            )
+        )
+    }
+
+    @Test
+    fun popupHistoryStacksPages() {
+        val history = PopupHistory()
+        assertFalse(history.canGoBack())
+        assertEquals(null, history.goBack())
+        history.show("a")
+        assertFalse(history.canGoBack())
+        history.show("b")
+        assertTrue(history.canGoBack())
+        assertEquals("a", history.goBack())
+        assertFalse(history.canGoBack())
+        assertEquals(null, history.goBack())
+        history.show("c")
+        history.show("d")
+        history.clear()
+        assertFalse(history.canGoBack())
+        assertEquals(null, history.goBack())
+    }
+
+    private fun findDictionaryZip(): File? {        val candidates = listOf(
             File("../dictionaries/jitendex-yomitan.zip"),
             File("dictionaries/jitendex-yomitan.zip")
         )

@@ -26,7 +26,8 @@ data class SearchUiState(
     val results: List<LookupResult> = emptyList(),
     val html: String? = null,
     val error: String? = null,
-    val importProgress: DictionaryImportProgress? = null
+    val importProgress: DictionaryImportProgress? = null,
+    val canGoBack: Boolean = false
 )
 
 class SearchViewModel(
@@ -43,6 +44,9 @@ class SearchViewModel(
     private var backgroundColor: String = "#141218"
 
     private var searchJob: Job? = null
+
+    /** Previous queries from followed dictionary links (for the back button). */
+    private val queryHistory = ArrayDeque<String>()
 
     init {
         loadDictionaries()
@@ -81,8 +85,39 @@ fun loadDictionaries() {
     }
 
     fun onQueryChange(query: String) {
-        _uiState.value = _uiState.value.copy(query = query)
+        // Typing starts a fresh search: discard any "see also" link history so
+        // a typed query is never stacked on top of link navigation.
+        queryHistory.clear()
+        _uiState.value = _uiState.value.copy(query = query, canGoBack = false)
         search(query)
+    }
+
+    /**
+     * Follows an internal dictionary link ("see also"): remembers the current
+     * query for the back button (unless it's blank or identical) and searches
+     * the linked term. Typing in the field ([onQueryChange]) never touches the
+     * history, so back always returns to real previous lookups.
+     */
+    fun onLinkLookup(term: String) {
+        val current = _uiState.value.query
+        if (term.trim() == current.trim()) {
+            if (current.isNotBlank()) search(current)
+            return
+        }
+        if (current.isNotBlank()) {
+            queryHistory.addLast(current)
+            if (queryHistory.size > MAX_HISTORY) queryHistory.removeFirst()
+        }
+        _uiState.value = _uiState.value.copy(query = term, canGoBack = queryHistory.isNotEmpty())
+        search(term)
+    }
+
+    /** Pops the link-follow history; false when there is nothing to go back to. */
+    fun onBack(): Boolean {
+        val previous = queryHistory.removeLastOrNull() ?: return false
+        _uiState.value = _uiState.value.copy(query = previous, canGoBack = queryHistory.isNotEmpty())
+        search(previous)
+        return true
     }
 
     fun setBackgroundColor(color: String) {
@@ -132,6 +167,10 @@ fun loadDictionaries() {
                 manager.getMediaFile(dictName, path)
             }
         }
+    }
+
+    companion object {
+        private const val MAX_HISTORY = 50
     }
 
     override fun onCleared() {
