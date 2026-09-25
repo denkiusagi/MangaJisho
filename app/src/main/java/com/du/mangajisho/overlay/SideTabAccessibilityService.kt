@@ -375,6 +375,9 @@ class SideTabAccessibilityService : AccessibilityService() {
 
         val view = DictionaryPopupView(this)
         view.setOcrText(text)
+        view.setSelectionBarVisible(
+            prefs().getBoolean(KEY_POPUP_SHOW_BAR, true)
+        )
         view.showOcrWord(initialAnchor, page.matchedLength)
         view.onAnchorChanged = { index, remainder -> scheduleWordLookup(index, remainder) }
         view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
@@ -640,6 +643,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_Y = "side_tab_y"
         const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
         const val KEY_POPUP_STYLE = "popup_style"
+        const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
         const val POPUP_STYLE_FLOATING = "floating"
         const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"
 

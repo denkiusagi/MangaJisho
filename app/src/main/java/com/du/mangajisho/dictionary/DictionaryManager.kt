@@ -306,11 +306,10 @@ class DictionaryManager(
     }
 
     /**
-     * Moves the item at [fromIndex] to [toIndex] for live drag-reorder. Only
-     * updates the in-memory list — call [commitOrder] when the drag ends so a
-     * single persist + query rebuild happens per gesture instead of per step.
+     * Moves the item at [fromIndex] to [toIndex] (drag-reorder): a single
+     * persist + query rebuild per gesture.
      */
-    suspend fun reorder(fromIndex: Int, toIndex: Int) = withContext(Dispatchers.Default) {
+    suspend fun move(fromIndex: Int, toIndex: Int) = withContext(Dispatchers.Default) {
         mutex.withLock {
             ensureInitializedLocked()
             val list = _dictionaries.value.toMutableList()
@@ -318,13 +317,6 @@ class DictionaryManager(
             val dict = list.removeAt(fromIndex)
             list.add(toIndex, dict)
             _dictionaries.value = list
-        }
-    }
-
-    /** Persists the current order and rebuilds the query (call after a drag). */
-    suspend fun commitOrder() = withContext(Dispatchers.Default) {
-        mutex.withLock {
-            ensureInitializedLocked()
             persistState()
             rebuildLocked()
         }

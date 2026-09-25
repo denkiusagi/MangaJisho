@@ -2,11 +2,17 @@ package com.du.mangajisho.ui.settings
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,19 +21,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Layers
@@ -54,27 +63,34 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -85,6 +101,7 @@ import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.overlay.SideTabView
+import com.du.mangajisho.ui.ScreenHeader
 import kotlin.math.roundToInt
 
 private enum class SettingsCategory(
@@ -125,6 +142,11 @@ fun SettingsScreen(
 ) {
     // Stored as a name string: rememberSaveable has no built-in saver for enums.
     var openCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    // System back inside a sub-screen returns to the Settings root instead
+    // of leaving the app.
+    BackHandler(enabled = openCategory != null) {
+        openCategory = null
+    }
     val category = openCategory?.let { name ->
         runCatching { SettingsCategory.valueOf(name) }.getOrNull()
     }
@@ -145,71 +167,79 @@ fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsRoot(
     modifier: Modifier = Modifier,
     onOpen: (SettingsCategory) -> Unit
 ) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = { TopAppBar(title = { Text("Settings") }) }
+        modifier = modifier.fillMaxSize()
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
+                )
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(bottom = 12.dp)
         ) {
-            SettingsCategory.entries.forEach { category ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onOpen(category) }
-                ) {
-                    ListItem(
-                        headlineContent = { Text(category.title) },
-                        supportingContent = { Text(category.subtitle) },
-                        leadingContent = {
-                            Icon(category.icon, contentDescription = null)
-                        },
-                        trailingContent = {
-                            Icon(
-                                Icons.Filled.KeyboardArrowRight,
-                                contentDescription = null
-                            )
-                        }
-                    )
+            ScreenHeader(title = "Settings")
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsCategory.entries.forEach { category ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onOpen(category) }
+                    ) {
+                        ListItem(
+                            headlineContent = { Text(category.title) },
+                            supportingContent = { Text(category.subtitle) },
+                            leadingContent = {
+                                Icon(category.icon, contentDescription = null)
+                            },
+                            trailingContent = {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowRight,
+                                    contentDescription = null
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
-    content: @Composable (PaddingValues) -> Unit
+    content: @Composable () -> Unit
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
-                }
-            )
-        },
-        content = content
-    )
+    Scaffold { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
+                )
+        ) {
+            ScreenHeader(title = title, onBack = onBack)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                content()
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -238,25 +268,37 @@ private fun DictionariesScreen(
     var draggedPath by remember { mutableStateOf<String?>(null) }
     val dragging = draggedPath != null
 
-    val enabled = remember(state.dictionaries) {
+    val enabledProps = remember(state.dictionaries) {
         state.dictionaries.filter { it.enabled }
     }
     val disabled = remember(state.dictionaries) {
         state.dictionaries.filterNot { it.enabled }
     }
+    // Working order for drag-sort. Swaps during a drag apply here
+    // synchronously (same frame, no async round-trip), so the dragged row
+    // never desyncs from the finger; resynced from props whenever idle. A
+    // single manager move is dispatched on drop.
+    val localOrder = remember { mutableStateListOf<ImportedDictionary>() }
+    if (draggedPath == null) {
+        val propPaths = enabledProps.map { it.storagePath }
+        if (localOrder.map { it.storagePath } != propPaths) {
+            localOrder.clear()
+            localOrder.addAll(enabledProps)
+        }
+    }
     // First index of the enabled (priority) block. The manager keeps disabled
     // entries sunk at the bottom, so this is normally 0.
-    val baseIndex = remember(state.dictionaries) {
-        state.dictionaries.indexOfFirst { it.enabled }.coerceAtLeast(0)
-    }
+    val listState = rememberLazyListState()
+    // Fresh list snapshot for drop-time index math (props may be stale inside
+    // an active gesture).
+    val latestDictionaries by rememberUpdatedState(state.dictionaries)
 
-    SettingsScaffold(title = "Dictionaries", onBack = onBack) { innerPadding ->
+    SettingsScaffold(title = "Dictionaries", onBack = onBack) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             userScrollEnabled = !dragging
         ) {
             item(key = "import") {
@@ -371,33 +413,46 @@ private fun DictionariesScreen(
                     )
                 }
             } else {
-                if (enabled.isNotEmpty()) {
+                if (localOrder.isNotEmpty()) {
                     item(key = "enabled-header") {
                         SectionHeader(
                             title = "Priority (top = highest)",
-                            subtitle = "Long-press the handle and drag to reorder"
+                            subtitle = "Drag the dotted handle to reorder"
                         )
                     }
-                    items(enabled, key = { it.storagePath }) { dict ->
-                        // Absolute index in the full list, refreshed from the
-                        // latest state on every recomposition.
-                        val absoluteIndex = state.dictionaries.indexOfFirst { item ->
-                            item.storagePath == dict.storagePath
-                        }
+                    items(localOrder, key = { it.storagePath }) { dict ->
                         val isDragged = dict.storagePath == draggedPath
                         DraggableDictionaryRow(
                             dict = dict,
-                            absoluteIndex = absoluteIndex,
-                            indexRange = baseIndex..(baseIndex + enabled.size - 1),
+                            localOrder = localOrder,
+                            listState = listState,
                             isDragged = isDragged,
-                            onReorder = viewModel::reorder,
-                            onDragStateChanged = { path -> draggedPath = path },
-                            onCommit = viewModel::commitOrder,
+                            onGrabStateChanged = { path -> draggedPath = path },
+                            onSwap = { fromPos, toPos ->
+                                localOrder.add(toPos, localOrder.removeAt(fromPos))
+                            },
+                            onDrop = {
+                                val dicts = latestDictionaries
+                                val propPaths = dicts.filter { it.enabled }
+                                    .map { it.storagePath }.toSet()
+                                if (localOrder.map { it.storagePath }.toSet() == propPaths) {
+                                    val from = dicts.indexOfFirst { item ->
+                                        item.storagePath == dict.storagePath
+                                    }
+                                    val newFull = localOrder.map { it.storagePath } +
+                                        dicts.filterNot { it.enabled }.map { it.storagePath }
+                                    val to = newFull.indexOf(dict.storagePath)
+                                    if (from >= 0 && to >= 0 && from != to) {
+                                        viewModel.moveDictionary(from, to)
+                                    }
+                                }
+                                draggedPath = null
+                            },
                             onToggle = { viewModel.setEnabled(dict.storagePath, it) },
                             onDelete = { pendingDelete = dict },
                             // The dragged row follows the finger via a manual
                             // offset: give it no placement animation, or it
-                            // jumps on every swap. Siblings keep animating.
+                            // jumps. Siblings keep animating.
                             modifier = if (isDragged) Modifier else Modifier.animateItem()
                         )
                     }
@@ -474,100 +529,142 @@ private fun SectionHeader(title: String, subtitle: String) {
 }
 
 /**
- * An enabled dictionary row with a long-press drag handle. Dragging past half
- * an item height swaps with the neighbour (clamped to the enabled block);
- * the new order is committed (and the query rebuilt) once the finger lifts.
+ * An enabled dictionary row with a dotted drag grip. The grip can be grabbed
+ * directly (no long-press): the row follows the finger while siblings animate
+ * around it. Swaps apply to the screen's working order synchronously and use
+ * the live layout (real item centers, so spacing/padding can't throw the math
+ * off); at most one swap happens per drag event. A single manager move is
+ * dispatched on release; the leftover offset then decays while the row
+ * settles into its slot.
  */
 @Composable
 private fun DraggableDictionaryRow(
     dict: ImportedDictionary,
-    absoluteIndex: Int,
-    indexRange: IntRange,
+    localOrder: List<ImportedDictionary>,
+    listState: LazyListState,
     isDragged: Boolean,
-    onReorder: (from: Int, to: Int) -> Unit,
-    onDragStateChanged: (String?) -> Unit,
-    onCommit: () -> Unit,
+    onGrabStateChanged: (String?) -> Unit,
+    onSwap: (fromPos: Int, toPos: Int) -> Unit,
+    onDrop: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var dragOffset by remember(dict.storagePath) { mutableFloatStateOf(0f) }
-    var rowHeightPx by remember(dict.storagePath) { mutableIntStateOf(0) }
-    // Where the dragged row is assumed to be. Drag events arrive faster than
-    // recomposition, so track swaps locally instead of waiting for the state
-    // to round-trip; resynced from props whenever a drag starts.
-    var assumedIndex by remember(dict.storagePath) { mutableIntStateOf(absoluteIndex) }
-    val latestAbsolute by rememberUpdatedState(absoluteIndex)
-    val latestReorder by rememberUpdatedState(onReorder)
-    val latestCommit by rememberUpdatedState(onCommit)
-    val latestDragState by rememberUpdatedState(onDragStateChanged)
+    val scope = rememberCoroutineScope()
+    var decayJob by remember(dict.storagePath) { mutableStateOf<Job?>(null) }
+    val latestOrder by rememberUpdatedState(localOrder)
+    val latestList by rememberUpdatedState(listState)
+    val latestSwap by rememberUpdatedState(onSwap)
+    val latestDrop by rememberUpdatedState(onDrop)
+    val latestGrab by rememberUpdatedState(onGrabStateChanged)
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .onSizeChanged { rowHeightPx = it.height }
             .graphicsLayer {
-                if (isDragged) {
+                if (dragOffset != 0f) {
                     translationY = dragOffset
                     shadowElevation = 12.dp.toPx()
                 }
             }
-            .zIndex(if (isDragged) 1f else 0f)
+            .zIndex(if (isDragged || dragOffset != 0f) 1f else 0f)
     ) {
         DictionaryRowContent(
             dict = dict,
             dragHandle = {
-                Icon(
-                    Icons.Filled.DragHandle,
-                    contentDescription = "Drag to reorder",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.pointerInput(dict.storagePath) {
-                        detectDragGesturesAfterLongPress(
+                        detectDragGestures(
                             onDragStart = {
-                                assumedIndex = latestAbsolute
+                                decayJob?.cancel()
                                 dragOffset = 0f
-                                latestDragState(dict.storagePath)
+                                latestGrab(dict.storagePath)
                             },
                             onDragEnd = {
-                                dragOffset = 0f
-                                latestDragState(null)
-                                latestCommit()
+                                latestDrop()
+                                decayJob = scope.launch {
+                                    animate(dragOffset, 0f, animationSpec = tween(180)) { value, _ ->
+                                        dragOffset = value
+                                    }
+                                }
                             },
                             onDragCancel = {
+                                decayJob?.cancel()
                                 dragOffset = 0f
-                                latestDragState(null)
+                                latestGrab(null)
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                // absoluteIndex is stale inside an active
-                                // gesture; read the prop fresh via closure is
-                                // impossible, so rely on assumedIndex.
                                 var newOffset = dragOffset + dragAmount.y
-                                var shift = 0
-                                val step = rowHeightPx.coerceAtLeast(1)
-                                while (newOffset > step / 2f && assumedIndex + shift < indexRange.last) {
-                                    newOffset -= step
-                                    shift++
-                                }
-                                while (newOffset < -step / 2f && assumedIndex + shift > indexRange.first) {
-                                    newOffset += step
-                                    shift--
-                                }
-                                if (shift != 0) {
-                                    latestReorder(assumedIndex, assumedIndex + shift)
-                                    assumedIndex += shift
+                                val order = latestOrder
+                                val myPos = order.indexOfFirst { it.storagePath == dict.storagePath }
+                                if (myPos >= 0 && newOffset != 0f) {
+                                    val dir = if (newOffset > 0) 1 else -1
+                                    val neighborPos = myPos + dir
+                                    if (neighborPos in order.indices) {
+                                        val infos = latestList.layoutInfo.visibleItemsInfo
+                                        val mine = infos.find { it.key == dict.storagePath }
+                                        val neighbor = infos.find {
+                                            it.key == order[neighborPos].storagePath
+                                        }
+                                        if (mine != null && neighbor != null) {
+                                            val myCenter = mine.offset + mine.size / 2f
+                                            val neighborCenter = neighbor.offset + neighbor.size / 2f
+                                            val fingerCenter = myCenter + newOffset
+                                            val crossed = if (dir > 0) {
+                                                fingerCenter >= (myCenter + neighborCenter) / 2f
+                                            } else {
+                                                fingerCenter <= (myCenter + neighborCenter) / 2f
+                                            }
+                                            if (crossed) {
+                                                latestSwap(myPos, neighborPos)
+                                                // Keep the row visually glued
+                                                // to the finger across the
+                                                // slot change (exact distance
+                                                // from the live layout).
+                                                newOffset -= (neighborCenter - myCenter)
+                                            }
+                                        }
+                                    }
                                 }
                                 dragOffset = newOffset
                             }
                         )
                     }
-                )
+                ) {
+                    DragGrip()
+                }
             },
             onToggle = onToggle,
             onDelete = onDelete
         )
     }
 }
+
+/** Dotted 2×4 grip affordance for the drag handle. */
+@Composable
+private fun DragGrip(modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.size(width = 40.dp, height = 32.dp)) {
+        val dotRadius = 1.6.dp.toPx()
+        val stepX = 7.dp.toPx()
+        val stepY = 7.dp.toPx()
+        val originX = (size.width - stepX) / 2f
+        val originY = (size.height - stepY * 3) / 2f
+        for (column in 0..1) {
+            for (row in 0..3) {
+                drawCircle(
+                    color = color,
+                    radius = dotRadius,
+                    center = Offset(originX + column * stepX, originY + row * stepY)
+                )
+            }
+        }
+    }
+}
+
 
 @Composable
 private fun DictionaryRowContent(
@@ -576,32 +673,112 @@ private fun DictionaryRowContent(
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
-    ListItem(
-        headlineContent = {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (dragHandle != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(end = 4.dp)
+            ) {
+                dragHandle()
+            }
+        }
+        CompactSwitch(
+            checked = dict.enabled,
+            onCheckedChange = onToggle
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 dict.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = if (dict.enabled) {
                     MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             )
-        },
-        supportingContent = { Text(kindLabel(dict.kind)) },
-        leadingContent = dragHandle,
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = "Remove ${dict.name}",
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-                Switch(checked = dict.enabled, onCheckedChange = onToggle)
-            }
+            Text(
+                kindLabel(dict.kind),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = "Remove ${dict.name}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Compact toggle (40×24dp) with M3 switch semantics: filled primary track
+ * when on, outlined tonal track when off, sliding thumb, press ripple.
+ */
+@Composable
+private fun CompactSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+        label = "track"
     )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        label = "thumb"
+    )
+    val thumbCenterX by animateDpAsState(
+        targetValue = if (checked) 28.dp else 12.dp,
+        label = "thumb"
+    )
+    val borderColor = MaterialTheme.colorScheme.outline
+    Canvas(
+        modifier
+            .size(width = 40.dp, height = 24.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+    ) {
+        val corner = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(color = trackColor, cornerRadius = corner)
+        if (!checked) {
+            drawRoundRect(
+                color = borderColor,
+                style = Stroke(width = 1.dp.toPx()),
+                cornerRadius = corner
+            )
+        }
+        drawCircle(
+            color = thumbColor,
+            radius = 8.dp.toPx(),
+            center = Offset(thumbCenterX.toPx(), size.height / 2f)
+        )
+    }
 }
 
 private fun kindLabel(kind: DictionaryKind): String = when (kind) {
@@ -672,6 +849,9 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
             ) ?: SideTabAccessibilityService.POPUP_STYLE_FLOATING
         )
     }
+    var showSelectionBar by remember {
+        mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, true))
+    }
     val options = listOf(
         SideTabAccessibilityService.POPUP_STYLE_FLOATING to Pair(
             "Floating window",
@@ -683,14 +863,13 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
         )
     )
 
-    SettingsScaffold(title = "Popup dictionary", onBack = onBack) { innerPadding ->
+    SettingsScaffold(title = "Popup dictionary", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -730,6 +909,25 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     )
                 }
             }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                ListItem(
+                    headlineContent = { Text("Selection bar") },
+                    supportingContent = {
+                        Text("Underline bar under the recognised text for picking the word start")
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = showSelectionBar,
+                            onCheckedChange = { enabled ->
+                                showSelectionBar = enabled
+                                prefs.edit()
+                                    .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, enabled)
+                                    .apply()
+                            }
+                        )
+                    }
+                )
+            }
         }
     }
 }
@@ -746,14 +944,13 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
         (context.applicationContext as MangaJishoApp).ocrEngine.isReady
     }
 
-    SettingsScaffold(title = "OCR", onBack = onBack) { innerPadding ->
+    SettingsScaffold(title = "OCR", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -839,14 +1036,13 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    SettingsScaffold(title = "OCR overlay", onBack = onBack) { innerPadding ->
+    SettingsScaffold(title = "OCR overlay", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 ListItem(
@@ -979,3 +1175,5 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
         }
     }
 }
+
+

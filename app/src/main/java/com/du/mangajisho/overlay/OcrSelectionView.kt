@@ -17,9 +17,11 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.du.mangajisho.R
 
 /**
  * Interactive OCR text field for the dictionary popup, modelled on how Yomitan
@@ -116,7 +118,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         addView(box, boxLayoutParams())
 
         editContainer = buildEditContainer()
-        addView(editContainer, boxLayoutParams())
+        addView(editContainer, editLayoutParams())
         editContainer.visibility = View.GONE
 
         val gesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -141,6 +143,11 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
 
     /** The character index currently picked as the word start, or -1. */
     fun currentAnchor(): Int = anchorIndex
+
+    /** Shows or hides the underline picker bar under the text. */
+    fun setSelectionBarVisible(visible: Boolean) {
+        bar.visibility = if (visible) View.VISIBLE else View.GONE
+    }
 
     /** Replaces the displayed text, clears the highlight and scrolls to start. */
     fun setText(text: String) {
@@ -268,15 +275,45 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
 
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+        // Utility group on the left…
         actions.addView(
-            actionButton("\u2715") { cancelEdit() },
-            LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT)
+            iconActionButton(
+                R.drawable.ic_backspace_24,
+                ICON_TINT,
+                "Clear text"
+            ) { editText.setText("") },
+            actionButtonParams()
         )
         actions.addView(
-            actionButton("\u2713") { commitEdit() },
-            LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT)
+            iconActionButton(
+                R.drawable.ic_content_copy_24,
+                ICON_TINT,
+                "Copy text"
+            ) { copyEditText() },
+            actionButtonParams()
+        )
+        // …dismiss/confirm group on the right.
+        actions.addView(
+            View(context),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        )
+        actions.addView(
+            iconActionButton(
+                R.drawable.ic_close_24,
+                ICON_TINT,
+                "Cancel edit"
+            ) { cancelEdit() },
+            actionButtonParams()
+        )
+        actions.addView(
+            iconActionButton(
+                R.drawable.ic_check_24,
+                CONFIRM_TINT,
+                "Confirm edit"
+            ) { commitEdit() },
+            actionButtonParams()
         )
 
         return LinearLayout(context).apply {
@@ -300,15 +337,47 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         }
     }
 
-    private fun actionButton(label: String, onClick: () -> Unit): TextView =
-        TextView(context).apply {
-            text = label
-            setTextColor(ACCENT_COLOR)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            isClickable = true
-            setOnClickListener { onClick() }
+    private fun actionButtonParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            dp(ACTION_SIZE_DP),
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL
         }
+
+    /** Circular tonal icon button for the edit-mode action row. */
+    private fun iconActionButton(
+        drawableRes: Int,
+        tint: Int,
+        description: String,
+        onClick: () -> Unit
+    ): ImageView = ImageView(context).apply {
+        setImageResource(drawableRes)
+        setColorFilter(tint)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        contentDescription = description
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(ACTION_BG_COLOR)
+        }
+        // Inset the background from the touch bounds so the circle reads
+        // smaller than the row while keeping a generous touch target.
+        setPadding(dp(ACTION_PAD_DP), dp(ACTION_PAD_DP), dp(ACTION_PAD_DP), dp(ACTION_PAD_DP))
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun copyEditText() {
+        val text = editText.text.toString()
+        if (text.isEmpty()) return
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        manager.setPrimaryClip(
+            android.content.ClipData.newPlainText("ocr", text)
+        )
+        android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     private fun enterEditMode() {
         if (editing) return
@@ -362,6 +431,18 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
             bottomMargin = dp(BOX_MARGIN)
         }
 
+    /**
+     * Edit-mode container params: slimmer vertical margins so the taller
+     * action row (40dp touch targets) still fits the host's fixed height.
+     */
+    private fun editLayoutParams(): LayoutParams =
+        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            leftMargin = dp(BOX_MARGIN)
+            rightMargin = dp(BOX_MARGIN)
+            topMargin = dp(EDIT_MARGIN_V)
+            bottomMargin = dp(EDIT_MARGIN_V)
+        }
+
     private fun boxBackground(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpF(BOX_CORNER_DP)
@@ -377,12 +458,18 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         /** Total height of the view; the host adds it at this height. */
         const val HEIGHT_DP = 84
 
+        /** Height when the picker bar is hidden (text row + box margins). */
+        const val HEIGHT_NO_BAR_DP = 56
+
         private const val BOX_MARGIN = 6
+        private const val EDIT_MARGIN_V = 2
         private const val BOX_PAD_H = 12
         private const val TEXT_ROW_DP = 44
         private const val BAR_ROW_DP = 28
-        private const val EDIT_TEXT_ROW_DP = 44
-        private const val EDIT_ACTION_ROW_DP = 28
+        private const val EDIT_TEXT_ROW_DP = 40
+        private const val EDIT_ACTION_ROW_DP = 40
+        private const val ACTION_SIZE_DP = 40
+        private const val ACTION_PAD_DP = 10
         private const val BOX_CORNER_DP = 10
         private const val BOX_STROKE_DP = 1
 
@@ -395,6 +482,9 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         private const val HIGHLIGHT_COLOR = 0x883B82F6.toInt()
         private const val TRACK_COLOR = 0xFF3A3A3A.toInt()
         private const val SELECT_COLOR = 0xFF60A5FA.toInt()
+        private const val ACTION_BG_COLOR = 0xFF333333.toInt()
+        private const val ICON_TINT = 0xFFEAEAEA.toInt()
+        private const val CONFIRM_TINT = 0xFF4CAF50.toInt()
     }
 }
 

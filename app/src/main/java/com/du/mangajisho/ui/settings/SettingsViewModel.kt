@@ -112,18 +112,10 @@ class SettingsViewModel(
         }
     }
 
-    /** Live drag-reorder step; only moves the item in memory (no rebuild). */
-    fun reorder(fromIndex: Int, toIndex: Int) {
+    /** Drag-reorder: single atomic move + rebuild per gesture. */
+    fun moveDictionary(fromIndex: Int, toIndex: Int) {
         viewModelScope.launch {
-            manager.reorder(fromIndex, toIndex)
-            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
-        }
-    }
-
-    /** Commits the order after a drag ends (persist + rebuild query). */
-    fun commitOrder() {
-        viewModelScope.launch {
-            manager.commitOrder()
+            manager.move(fromIndex, toIndex)
             _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
         }
     }

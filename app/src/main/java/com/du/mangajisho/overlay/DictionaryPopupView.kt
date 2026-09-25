@@ -99,6 +99,21 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     fun currentOcrAnchor(): Int = ocrSelectionView.currentAnchor()
 
     /**
+     * Shows or hides the underline picker bar under the OCR text, shrinking
+     * the field to the text row when hidden.
+     */
+    fun setSelectionBarVisible(visible: Boolean) {
+        ocrSelectionView.setSelectionBarVisible(visible)
+        val params = ocrSelectionView.layoutParams
+        if (params != null) {
+            params.height = dp(
+                if (visible) OcrSelectionView.HEIGHT_DP else OcrSelectionView.HEIGHT_NO_BAR_DP
+            )
+            ocrSelectionView.layoutParams = params
+        }
+    }
+
+    /**
      * Single compact header row: back arrow on the left, the drag grabber
      * centered, close on the right — all centered on the same vertical line.
      * The whole row is the drag handle for floating mode.
