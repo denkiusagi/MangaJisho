@@ -3,6 +3,7 @@ package com.du.mangajisho.ui.settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -38,6 +40,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -116,6 +119,10 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
 
     fun update(next: AnkiSettings) = manager.updateSettings(next)
 
+    // Decks/models always refresh when this page opens and whenever the
+    // backend switches (each backend has its own deck/model space).
+    LaunchedEffect(settings.backend) { refreshLists() }
+
     SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
         Column(
             modifier = Modifier
@@ -145,7 +152,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         Text("Backend", style = MaterialTheme.typography.titleSmall)
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             val options = listOf(
-                                AnkiBackendKind.AUTO to "Auto",
                                 AnkiBackendKind.ANKIDROID to "AnkiDroid",
                                 AnkiBackendKind.ANKICONNECT to "AnkiConnect"
                             )
@@ -223,7 +229,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("Card formats", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "One add button per format (max 5). A format needs a deck and a model before its button appears.",
+                                "One add button per format (max 5). Pick a deck and a model — the model's fields appear below for you to fill in.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -488,6 +494,24 @@ private fun CardFormatEditor(
     onDelete: () -> Unit,
     showDelete: Boolean
 ) {
+    // The model's field list drives the editors below: one row per model
+    // field (template preserved by name). Fetch it whenever the model changes.
+    LaunchedEffect(format.model) {
+        if (format.model.isNotBlank()) onLoadFields()
+    }
+    // Reconcile once the field list arrives (no-op when already in sync, so
+    // this never loops).
+    LaunchedEffect(modelFields) {
+        if (modelFields != null && modelFields.isNotEmpty() &&
+            format.fields.keys.toList() != modelFields
+        ) {
+            val next = LinkedHashMap<String, AnkiField>()
+            modelFields.forEach { name ->
+                next[name] = format.fields[name] ?: AnkiField("")
+            }
+            onChange(format.copy(fields = next))
+        }
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -524,52 +548,182 @@ private fun CardFormatEditor(
                 onValueChange = { onChange(format.copy(model = it)) }
             )
             if (modelFields != null && modelFields.isNotEmpty()) {
-                Text(
-                    "Model fields: ${modelFields.joinToString(", ")}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else if (format.model.isNotBlank()) {
-                OutlinedButton(onClick = onLoadFields) {
-                    Text("Load model fields")
-                }
-            }
-            format.fields.forEach { (fieldName, field) ->
-                FieldEditor(
-                    fieldName = fieldName,
-                    field = field,
-                    onChange = { next ->
-                        onChange(format.copy(fields = format.fields + (fieldName to next)))
-                    },
-                    onRename = { nextName ->
-                        if (nextName.isNotBlank() && !format.fields.containsKey(nextName)) {
-                            val reordered = LinkedHashMap<String, AnkiField>()
-                            format.fields.forEach { (k, v) ->
-                                if (k == fieldName) reordered[nextName] = v else reordered[k] = v
-                            }
-                            onChange(format.copy(fields = reordered))
+                modelFields.forEach { fieldName ->
+                    ModelFieldEditor(
+                        fieldName = fieldName,
+                        field = format.fields[fieldName] ?: AnkiField(""),
+                        onChange = { next ->
+                            onChange(format.copy(fields = format.fields + (fieldName to next)))
                         }
-                    },
-                    onDelete = {
-                        onChange(format.copy(fields = format.fields - fieldName))
-                    }
-                )
-            }
-            OutlinedButton(
-                onClick = {
-                    val base = "Field ${format.fields.size + 1}"
-                    var name = base
-                    var n = 2
-                    while (format.fields.containsKey(name)) {
-                        name = "$base $n"
-                        n++
-                    }
-                    onChange(format.copy(fields = format.fields + (name to AnkiField("{expression}"))))
+                    )
                 }
+            } else {
+                // Model fields unknown (still loading or fetch failed): let the
+                // user retry, or edit fields manually so they are never stuck.
+                if (format.model.isNotBlank()) {
+                    OutlinedButton(onClick = onLoadFields) {
+                        Text("Load model fields")
+                    }
+                }
+                format.fields.forEach { (fieldName, field) ->
+                    FieldEditor(
+                        fieldName = fieldName,
+                        field = field,
+                        onChange = { next ->
+                            onChange(format.copy(fields = format.fields + (fieldName to next)))
+                        },
+                        onRename = { nextName ->
+                            if (nextName.isNotBlank() && !format.fields.containsKey(nextName)) {
+                                val reordered = LinkedHashMap<String, AnkiField>()
+                                format.fields.forEach { (k, v) ->
+                                    if (k == fieldName) reordered[nextName] = v else reordered[k] = v
+                                }
+                                onChange(format.copy(fields = reordered))
+                            }
+                        },
+                        onDelete = {
+                            onChange(format.copy(fields = format.fields - fieldName))
+                        }
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val base = "Field ${format.fields.size + 1}"
+                        var name = base
+                        var n = 2
+                        while (format.fields.containsKey(name)) {
+                            name = "$base $n"
+                            n++
+                        }
+                        onChange(format.copy(fields = format.fields + (name to AnkiField("{expression}"))))
+                    }
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add field")
+                }
+            }
+        }
+    }
+}
+
+/** Markers the field templates accept (mirrors `AnkiFieldRenderer`). */
+private val ANKI_MARKERS = listOf(
+    "expression",
+    "reading",
+    "furigana",
+    "furigana-plain",
+    "dictionary",
+    "dictionary-alias",
+    "glossary",
+    "glossary-brief",
+    "glossary-no-dictionary",
+    "glossary-plain",
+    "glossary-first",
+    "tags",
+    "part-of-speech",
+    "conjugation",
+    "sentence",
+    "sentence-furigana",
+    "cloze-body",
+    "cloze-prefix",
+    "cloze-suffix",
+    "search-query",
+    "document-title",
+    "url",
+    "url-plain",
+    "frequencies",
+    "frequency-harmonic-rank",
+    "frequency-average-rank",
+    "pitch-accents",
+    "pitch-accent-graphs",
+    "pitch-accent-positions",
+    "pitch-accent-categories"
+)
+
+/**
+ * One model field row: fixed field name, a template input with a `+` marker
+ * picker (appends `{marker}`), and the overwrite-mode dropdown underneath.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelFieldEditor(
+    fieldName: String,
+    field: AnkiField,
+    onChange: (AnkiField) -> Unit
+) {
+    var pickerExpanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            fieldName,
+            style = MaterialTheme.typography.titleSmall
+        )
+        OutlinedTextField(
+            value = field.value,
+            onValueChange = { onChange(field.copy(value = it)) },
+            label = { Text("Send to $fieldName") },
+            placeholder = { Text("{expression}") },
+            minLines = 1,
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = {
+                Box {
+                    IconButton(onClick = { pickerExpanded = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "Insert marker")
+                    }
+                    DropdownMenu(
+                        expanded = pickerExpanded,
+                        onDismissRequest = { pickerExpanded = false }
+                    ) {
+                        ANKI_MARKERS.forEach { marker ->
+                            DropdownMenuItem(
+                                text = { Text("{$marker}") },
+                                onClick = {
+                                    val current = field.value
+                                    onChange(
+                                        field.copy(
+                                            value = if (current.isBlank()) {
+                                                "{$marker}"
+                                            } else {
+                                                "${current.trimEnd()} {$marker}"
+                                            }
+                                        )
+                                    )
+                                    pickerExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        )
+        var modesExpanded by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = modesExpanded,
+            onExpandedChange = { modesExpanded = it }
+        ) {
+            OutlinedTextField(
+                value = "On duplicate: ${field.overwriteMode.name.lowercase()}",
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+            )
+            ExposedDropdownMenu(
+                expanded = modesExpanded,
+                onDismissRequest = { modesExpanded = false }
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Add field")
+                OverwriteMode.values().forEach { mode ->
+                    DropdownMenuItem(
+                        text = { Text(mode.name.lowercase()) },
+                        onClick = {
+                            onChange(field.copy(overwriteMode = mode))
+                            modesExpanded = false
+                        }
+                    )
+                }
             }
         }
     }

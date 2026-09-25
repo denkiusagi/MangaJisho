@@ -25,20 +25,13 @@ object BackendSelector {
         ),
         droidBackend: AnkiDroidBackend = AnkiDroidBackend(ContentResolverDroidProvider(context))
     ): Selection {
-        // AUTO prefers AnkiDroid when its provider is present, and falls back
-        // to AnkiConnect otherwise (explicit override always wins).
-        val droidAvailable = droidBackend.isAvailable()
+        // No auto mode: AnkiDroid is the default backend, AnkiConnect the
+        // explicit alternative. The setting always names one of the two.
         return when (settings.backend) {
             AnkiBackendKind.ANKIDROID ->
-                Selection(droidBackend, AnkiBackendKind.ANKIDROID, "explicit override")
+                Selection(droidBackend, AnkiBackendKind.ANKIDROID, "AnkiDroid selected")
             AnkiBackendKind.ANKICONNECT ->
-                Selection(connectBackend, AnkiBackendKind.ANKICONNECT, "explicit override")
-            AnkiBackendKind.AUTO ->
-                if (droidAvailable) {
-                    Selection(droidBackend, AnkiBackendKind.ANKIDROID, "AnkiDroid installed")
-                } else {
-                    Selection(connectBackend, AnkiBackendKind.ANKICONNECT, "AnkiDroid not installed")
-                }
+                Selection(connectBackend, AnkiBackendKind.ANKICONNECT, "AnkiConnect selected")
         }
     }
 }

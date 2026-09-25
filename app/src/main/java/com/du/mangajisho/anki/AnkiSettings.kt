@@ -11,7 +11,7 @@ import org.json.JSONObject
  */
 data class AnkiSettings(
     val enable: Boolean = false,
-    val backend: AnkiBackendKind = AnkiBackendKind.AUTO,
+    val backend: AnkiBackendKind = AnkiBackendKind.ANKIDROID,
     val server: String = "http://127.0.0.1:8765",
     val apiKey: String = "",
     val tags: List<String> = listOf("mangajisho"),
@@ -142,7 +142,7 @@ data class AnkiSettings(
             }
             return AnkiSettings(
                 enable = o.optBoolean("enable", false),
-                backend = enumOf(o.optString("backend", "AUTO"), AnkiBackendKind.AUTO, AnkiBackendKind.values()),
+                backend = enumOf(o.optString("backend", "ANKIDROID"), AnkiBackendKind.ANKIDROID, AnkiBackendKind.values()),
                 server = o.optString("server", "http://127.0.0.1:8765"),
                 apiKey = o.optString("apiKey", ""),
                 tags = tags.ifEmpty { listOf("mangajisho") },

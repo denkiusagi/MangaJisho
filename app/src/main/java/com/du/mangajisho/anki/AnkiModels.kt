@@ -21,7 +21,7 @@ enum class DisplayTagsAndFlags { NEVER, ALWAYS, NON_STANDARD, CUSTOM }
 
 enum class NoteGuiMode { BROWSE, EDIT }
 
-enum class AnkiBackendKind { AUTO, ANKIDROID, ANKICONNECT }
+enum class AnkiBackendKind { ANKIDROID, ANKICONNECT }
 
 data class AnkiField(
     val value: String = "",
