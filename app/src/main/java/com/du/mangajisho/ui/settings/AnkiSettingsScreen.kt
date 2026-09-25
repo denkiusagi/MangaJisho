@@ -3,6 +3,10 @@ package com.du.mangajisho.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,6 +62,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -72,6 +82,7 @@ import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.NoteGuiMode
 import com.du.mangajisho.anki.OverwriteMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -127,10 +138,23 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     // Card setup lives behind its own sub-screen so the Anki menu stays short.
     var showCardSetup by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showCardSetup) { showCardSetup = false }
+    var showTemplates by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showTemplates) { showTemplates = false }
 
     // Decks/models always refresh when this page opens and whenever the
     // backend switches (each backend has its own deck/model space).
     LaunchedEffect(settings.backend) { refreshLists() }
+
+    if (showTemplates) {
+        TemplateScreen(
+            settings = settings,
+            defaultSource = manager.fieldTemplateSource(),
+            onValidate = manager::validateTemplate,
+            onUpdate = ::update,
+            onBack = { showTemplates = false }
+        )
+        return
+    }
 
     if (showCardSetup) {
         CardSetupScreen(
@@ -255,6 +279,31 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         Text(
                             "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
                                 "decks, models, fields and overwrite rules"
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            Icons.Filled.KeyboardArrowRight,
+                            contentDescription = null
+                        )
+                    }
+                )
+            }
+
+            // Field templates (sub-screen) -------------------------------------------
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { showTemplates = true }
+            ) {
+                ListItem(
+                    headlineContent = { Text("Field templates") },
+                    supportingContent = {
+                        Text(
+                            if (settings.fieldTemplate.isBlank()) {
+                                "Yomitan default Handlebars source"
+                            } else {
+                                "Custom Handlebars source"
+                            }
                         )
                     },
                     trailingContent = {
@@ -452,6 +501,174 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
 }
 
 /**
+ * Field template sub-screen (Settings → Anki → Field templates): view/edit
+ * the Handlebars source that renders every `{marker}` (Yomitan-compatible —
+ * custom configs drop in here), with validation and reset to the default.
+ */
+@Composable
+private fun TemplateScreen(
+    settings: AnkiSettings,
+    defaultSource: String,
+    onValidate: (String) -> String?,
+    onUpdate: (AnkiSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    val effectiveSaved = settings.fieldTemplate.ifBlank { defaultSource }
+    var text by remember { mutableStateOf(effectiveSaved) }
+    var validation by remember { mutableStateOf<String?>(null) }
+    var validatedOk by remember { mutableStateOf(false) }
+    val dirty = text != effectiveSaved
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Loading a source file replaces the editor text (save explicitly after).
+    val openDocument = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val loaded = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                if (loaded != null) {
+                    text = loaded
+                    validatedOk = false
+                    validation = null
+                } else {
+                    validation = "Could not read the selected file"
+                    validatedOk = false
+                }
+            }
+        }
+    }
+
+    // Code editing lives in its own subview; this screen keeps status plus
+    // all the controls (edit entry-point, load-from-file, validate, save,
+    // reset).
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showEditor) { showEditor = false }
+
+    if (showEditor) {
+        SettingsScaffoldLocal(title = "Edit template", onBack = { showEditor = false }) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = {
+                    text = it
+                    validatedOk = false
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                label = { Text("Handlebars source") }
+            )
+        }
+        return
+    }
+
+    SettingsScaffoldLocal(title = "Field templates", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "Handlebars source",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        "Each {marker} in a card field renders the same-named inline partial " +
+                            "against the dictionary entry (Yomitan format). The " +
+                            "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
+                            "when missing. Unknown markers render as {name-render-error}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
+                            " · ${text.lines().size} lines",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(onClick = { showEditor = true }) {
+                    Text("Edit code")
+                }
+                OutlinedButton(
+                    onClick = { openDocument.launch(arrayOf("text/plain", "*/*")) }
+                ) {
+                    Text("Load from file")
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        validation = onValidate(text)
+                        validatedOk = validation == null
+                    }
+                ) {
+                    Text("Validate")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onUpdate(settings.copy(fieldTemplate = text))
+                        validation = null
+                        validatedOk = false
+                    },
+                    enabled = dirty
+                ) {
+                    Text("Save")
+                }
+                OutlinedButton(
+                    onClick = {
+                        text = defaultSource
+                        validation = null
+                        validatedOk = false
+                        onUpdate(settings.copy(fieldTemplate = ""))
+                    }
+                ) {
+                    Text("Reset to default")
+                }
+            }
+            when {
+                validatedOk -> Text(
+                    "Template compiles.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                validation != null -> Text(
+                    "Error: $validation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (dirty) {
+                Text(
+                    "Unsaved changes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+/**
  * Card setup sub-screen (Settings → Anki → Card setup): universal overwrite
  * rule plus one horizontal tab per card format (max 5, `+` tab to add).
  */
@@ -634,6 +851,161 @@ private fun OverwriteModeDropdown(
     }
 }
 
+/**
+ * Button-style picker shown at the start of each card format: 7 small
+ * Material-3 "+" options (one glyph, only the container differs) so every
+ * choice looks like it belongs to the same UI. The button color in results
+ * follows the card state (new / duplicate / overwrite), not the theme.
+ */
+@Composable
+private fun ButtonStylePicker(
+    selected: AddNoteIcon,
+    onSelect: (AddNoteIcon) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Button style", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "The + button shown on dictionary entries (color follows the card state)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            AddNoteIcon.values().forEach { style ->
+                ButtonStyleOption(
+                    style = style,
+                    selected = style == selected,
+                    onClick = { onSelect(style) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ButtonStyleOption(
+    style: AddNoteIcon,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (selected) scheme.primaryContainer
+                    else scheme.surfaceVariant.copy(alpha = 0.45f)
+                )
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            AnkiPlusPreview(style)
+        }
+        Text(
+            buttonStyleLabel(style),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) scheme.primary else scheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Miniature of the WebView button: same plus, same container language, same
+ * colors. These mirror the `.mj-anki-button` defaults in
+ * `ResultPageBuilder` (`--mj-anki-color: #5cb85c`, `--mj-anki-container:
+ * rgba(92, 184, 92, 0.16)` — the "add" state, which is what entries show by
+ * default); keep both sides in sync when either changes.
+ */
+private val AnkiPreviewGreen = Color(0xFF5CB85C)
+private val AnkiPreviewGreenContainer = Color(0x295CB85C)
+
+@Composable
+private fun AnkiPlusPreview(style: AddNoteIcon) {
+    val box = Modifier.size(26.dp)
+    val glyph = @Composable { tint: Color ->
+        Icon(
+            Icons.Filled.Add,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(15.dp)
+        )
+    }
+    when (style) {
+        AddNoteIcon.FILLED -> Box(
+            modifier = box
+                .clip(CircleShape)
+                .background(AnkiPreviewGreen),
+            contentAlignment = Alignment.Center
+        ) { glyph(Color.White) }
+        AddNoteIcon.TONAL -> Box(
+            modifier = box
+                .clip(CircleShape)
+                .background(AnkiPreviewGreenContainer),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+        AddNoteIcon.OUTLINED -> Box(
+            modifier = box
+                .clip(CircleShape)
+                .border(1.5.dp, AnkiPreviewGreen, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+        AddNoteIcon.DIAMOND -> Box(
+            modifier = box,
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(45f)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(AnkiPreviewGreenContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = AnkiPreviewGreen,
+                    modifier = Modifier.size(11.dp).rotate(-45f)
+                )
+            }
+        }
+        AddNoteIcon.ROUNDED -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(7.dp))
+                .background(AnkiPreviewGreenContainer),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+        AddNoteIcon.SQUARE -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(0.dp))
+                .background(AnkiPreviewGreenContainer),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+        AddNoteIcon.MINIMAL -> Box(
+            modifier = box,
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+    }
+}
+
+private fun buttonStyleLabel(style: AddNoteIcon): String = when (style) {
+    AddNoteIcon.FILLED -> "Filled"
+    AddNoteIcon.TONAL -> "Tonal"
+    AddNoteIcon.OUTLINED -> "Outlined"
+    AddNoteIcon.DIAMOND -> "Diamond"
+    AddNoteIcon.ROUNDED -> "Rounded"
+    AddNoteIcon.SQUARE -> "Square"
+    AddNoteIcon.MINIMAL -> "Minimal"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CardFormatEditor(
@@ -670,6 +1042,10 @@ private fun CardFormatEditor(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            ButtonStylePicker(
+                selected = format.icon,
+                onSelect = { onChange(format.copy(icon = it)) }
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = format.name,
@@ -762,7 +1138,7 @@ private fun CardFormatEditor(
     }
 }
 
-/** Markers the field templates accept (mirrors `AnkiFieldRenderer`). */
+/** Markers the field templates accept (Yomitan's standard term set). */
 private val ANKI_MARKERS = listOf(
     "expression",
     "reading",
@@ -774,13 +1150,18 @@ private val ANKI_MARKERS = listOf(
     "glossary-brief",
     "glossary-no-dictionary",
     "glossary-plain",
+    "glossary-plain-no-dictionary",
     "glossary-first",
+    "glossary-first-brief",
+    "glossary-first-no-dictionary",
     "tags",
     "part-of-speech",
     "conjugation",
     "sentence",
     "sentence-furigana",
+    "sentence-furigana-plain",
     "cloze-body",
+    "cloze-body-kana",
     "cloze-prefix",
     "cloze-suffix",
     "search-query",
@@ -789,11 +1170,20 @@ private val ANKI_MARKERS = listOf(
     "url-plain",
     "frequencies",
     "frequency-harmonic-rank",
+    "frequency-harmonic-occurrence",
     "frequency-average-rank",
+    "frequency-average-occurrence",
     "pitch-accents",
     "pitch-accent-graphs",
+    "pitch-accent-graphs-jj",
     "pitch-accent-positions",
-    "pitch-accent-categories"
+    "pitch-accent-categories",
+    "phonetic-transcriptions",
+    "audio",
+    "screenshot",
+    "clipboard-image",
+    "clipboard-text",
+    "popup-selection-text"
 )
 
 /**

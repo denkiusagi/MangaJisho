@@ -29,6 +29,12 @@ data class AnkiSettings(
     val screenshotQuality: Int = 92,
     val useUniversalOverwrite: Boolean = false,
     val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
+    /**
+     * Custom Handlebars field-template source. Blank = use the bundled
+     * Yomitan default. Rendered per marker via the `{{> (lookup . "marker")}}`
+     * dispatch line (appended automatically when missing).
+     */
+    val fieldTemplate: String = "",
     val cardFormats: List<AnkiCardFormat> = defaultCardFormats()
 ) {
     /**
@@ -62,6 +68,7 @@ data class AnkiSettings(
         o.put("screenshotQuality", screenshotQuality)
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
+        o.put("fieldTemplate", fieldTemplate)
         val formats = JSONArray()
         cardFormats.forEach { f ->
             val fo = JSONObject()
@@ -149,7 +156,7 @@ data class AnkiSettings(
                             deck = fo.optString("deck", ""),
                             model = fo.optString("model", ""),
                             fields = fields,
-                            icon = enumOf(fo.optString("icon", "BIG_CIRCLE"), AddNoteIcon.BIG_CIRCLE, AddNoteIcon.values())
+                            icon = AddNoteIcon.fromPersistedName(fo.optString("icon", null))
                         )
                     )
                 }
@@ -178,6 +185,7 @@ data class AnkiSettings(
                     OverwriteMode.OVERWRITE,
                     OverwriteMode.values()
                 ),
+                fieldTemplate = o.optString("fieldTemplate", ""),
                 cardFormats = formats.ifEmpty { defaultCardFormats() }.take(5)
             )
         }

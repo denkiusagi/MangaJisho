@@ -1,12 +1,23 @@
 package com.du.mangajisho.anki
 
 import com.du.mangajisho.anki.backend.getRootDeckName
+import com.du.mangajisho.anki.template.AnkiTemplateEngine
+import com.du.mangajisho.anki.template.DictionaryMediaRequirement
+import com.du.mangajisho.anki.template.buildTemplateData
+import com.du.mangajisho.dictionary.DictionaryTagInfo
 import de.manhhao.hoshi.LookupResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Builds an [AnkiNote] from a lookup entry + card format — port of Yomitan's
- * `anki-note-builder.js` `createNote` (two-pass shape, Phase 1 collects
- * `dictionaryMedia` only; screenshot/clipboard/audio land in Phase 2/3).
+ * `anki-note-builder.js` `createNote`: each card-format field value is
+ * rendered through the Handlebars engine ([AnkiTemplateEngine]) against
+ * Yomitan-shaped data ([buildTemplateData]).
+ *
+ * Dictionary media is pre-resolved (Phase 1 collects `dictionaryMedia` only;
+ * screenshot/clipboard/audio land in Phase 2/3) so rendering itself is
+ * synchronous and pure.
  */
 object AnkiNoteBuilder {
 
@@ -26,13 +37,18 @@ object AnkiNoteBuilder {
         context: AnkiNoteContext,
         extraTags: List<String>,
         dictionaryCss: Map<String, String> = emptyMap(),
-        mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null }
+        tagResolver: (dictName: String, tagName: String) -> DictionaryTagInfo? = { _, _ -> null },
+        mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null },
+        templateSource: String,
+        engine: AnkiTemplateEngine = AnkiTemplateEngine()
     ): BuildResult {
-        val data = buildTermNoteData(entry, context, dictionaryCss, mediaLoader)
+        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader)
         val errors = mutableListOf<String>()
         val fields = LinkedHashMap<String, String>()
-        format.fields.forEach { (fieldName, field) ->
-            fields[fieldName] = AnkiFieldRenderer.render(field.value, data, errors)
+        withContext(Dispatchers.Default) {
+            format.fields.forEach { (fieldName, field) ->
+                fields[fieldName] = engine.renderField(field.value, templateSource, build, errors)
+            }
         }
         val note = AnkiNote(
             fields = fields,
@@ -40,7 +56,7 @@ object AnkiNoteBuilder {
             deckName = format.deck,
             modelName = format.model
         )
-        return BuildResult(note, errors, NoteRequirements(collectDictionaryMedia(entry)))
+        return BuildResult(note, errors, NoteRequirements(build.requirements))
     }
 
     /**

@@ -133,6 +133,24 @@ object JapaneseText {
         return result.toString()
     }
 
+    /** Mirrors `convertHiraganaToKatakana` (hiragana range shifted to katakana). */
+    fun convertHiraganaToKatakana(text: String): String {
+        val result = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charLen = Character.charCount(cp)
+            var ch = text.substring(i, i + charLen)
+            if (cp in HIRAGANA_CONVERSION_MIN..HIRAGANA_CONVERSION_MAX) {
+                val offset = KATAKANA_CONVERSION_MIN - HIRAGANA_CONVERSION_MIN
+                ch = String(Character.toChars(cp + offset))
+            }
+            result.append(ch)
+            i += charLen
+        }
+        return result.toString()
+    }
+
     // ---- Furigana distribution (mirrors distributeFurigana) ----
 
     private data class FuriganaGroup(val isKana: Boolean, var text: String, var textNormalized: String?)
@@ -271,5 +289,44 @@ object JapaneseText {
         0 -> moraIndex > 0
         1 -> moraIndex < 1
         else -> moraIndex > 0 && moraIndex < position
+    }
+
+    /** Number of morae in a text (mirrors `getKanaMoraCount`). */
+    fun getKanaMoraCount(text: String): Int = getKanaMorae(text).size
+
+    /**
+     * Pitch category name for a reading + downstep position (mirrors
+     * `getPitchCategory` in `japanese.js`): heiban/atamadaka/nakadaka/odaka,
+     * or kifuku for verbs/adjectives (null when indeterminable).
+     */
+    fun getPitchCategory(text: String, position: Int, isVerbOrAdjective: Boolean): String? {
+        if (position == 0) return "heiban"
+        if (isVerbOrAdjective) return if (position > 0) "kifuku" else null
+        if (position == 1) return "atamadaka"
+        if (position > 1) {
+            return if (position >= getKanaMoraCount(text)) "odaka" else "nakadaka"
+        }
+        return null
+    }
+
+    /**
+     * Whether word classes describe a verb/adjective that is not a
+     * suru-verb-used-as-noun (mirrors `isNonNounVerbOrAdjective`).
+     */
+    fun isNonNounVerbOrAdjective(wordClasses: List<String>): Boolean {
+        var isVerbOrAdjective = false
+        var isSuruVerb = false
+        var isNoun = false
+        for (wordClass in wordClasses) {
+            when (wordClass) {
+                "v1", "v5", "vk", "vz", "adj-i" -> isVerbOrAdjective = true
+                "vs" -> {
+                    isVerbOrAdjective = true
+                    isSuruVerb = true
+                }
+                "n" -> isNoun = true
+            }
+        }
+        return isVerbOrAdjective && !(isSuruVerb && isNoun)
     }
 }

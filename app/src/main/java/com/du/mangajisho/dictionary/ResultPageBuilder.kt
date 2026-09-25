@@ -922,33 +922,117 @@ object ResultPageBuilder {
             font-weight: 600;
         }
 
-        /* ---- Anki add buttons (additive; only matches emitted containers) ---- */
-        .mj-anki-actions {
-            display: inline;
-            margin-left: 0.5em;
-            white-space: nowrap;
+        /* ---- Anki add buttons (additive; only matches emitted containers) ----
+           Yomitan position: `.actions` floats top-right of the entry header
+           (see `ext/templates-display.html` + `display.css`). The buttons
+           themselves are one small Material-3 "+" family: a shared plus
+           glyph whose container varies per `data-icon` (FILLED circle,
+           TONAL circle, OUTLINED circle, DIAMOND rotated square, ROUNDED
+           square, SQUARE sharp square, MINIMAL bare plus).
+           `data-mode` picks the Yomitan duplicate-state color. The row is
+           dropped so the 22px buttons center vertically on the headword
+           expression (Yomitan pins its smaller buttons to the header top). */
+        .entry-header .actions {
+            display: flex;
+            flex-flow: row nowrap;
+            float: right;
+            margin: -0.25em;
+            margin-top: calc((var(--headword-font-size) * var(--line-height) - 22px) / 2);
+            position: relative;
+            z-index: 1;
+        }
+        .entry-header .actions::after {
+            clear: both;
+            content: '';
+            display: block;
+        }
+        .note-actions-container {
+            display: flex;
+            flex-flow: row nowrap;
+            align-items: start;
+            gap: 4px;
+        }
+        .action-button-container {
+            display: flex;
+            position: relative;
         }
         .mj-anki-button {
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
             text-decoration: none;
-            font-size: 1.1em;
-            line-height: 1;
-            margin-right: 0.35em;
             cursor: pointer;
-        }
-        .mj-anki-button[data-mode=add],
-        .mj-anki-button[data-mode=unknown] {
-            color: #5cb85c;
+            --mj-anki-color: #5cb85c;
+            --mj-anki-container: rgba(92, 184, 92, 0.16);
         }
         .mj-anki-button[data-mode=add-duplicate] {
-            color: #aa66cc;
+            --mj-anki-color: #aa66cc;
+            --mj-anki-container: rgba(170, 102, 204, 0.16);
         }
         .mj-anki-button[data-mode=overwrite] {
-            color: #f0ad4e;
+            --mj-anki-color: #f0ad4e;
+            --mj-anki-container: rgba(240, 173, 78, 0.18);
         }
         .mj-anki-button[data-mode=disabled] {
-            color: #8a8a91;
+            --mj-anki-color: #8a8a91;
+            --mj-anki-container: rgba(138, 138, 145, 0.16);
             cursor: default;
+        }
+        .mj-anki-plus {
+            width: 12px;
+            height: 12px;
+            display: block;
+        }
+        .mj-anki-button[data-icon=FILLED] {
+            background-color: var(--mj-anki-color);
+            border-radius: 50%;
+            color: #ffffff;
+        }
+        .mj-anki-button[data-icon=TONAL] {
+            background-color: var(--mj-anki-container);
+            border-radius: 50%;
+            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=OUTLINED] {
+            border: 1.5px solid var(--mj-anki-color);
+            border-radius: 50%;
+            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=DIAMOND] {
+            width: 16px;
+            height: 16px;
+            margin: 3px 4px;
+            background-color: var(--mj-anki-container);
+            color: var(--mj-anki-color);
+            border-radius: 3px;
+            transform: rotate(45deg);
+        }
+        .mj-anki-button[data-icon=DIAMOND] .mj-anki-plus {
+            width: 10px;
+            height: 10px;
+            transform: rotate(-45deg);
+        }
+        .mj-anki-button[data-icon=ROUNDED] {
+            background-color: var(--mj-anki-container);
+            border-radius: 6px;
+            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=SQUARE] {
+            background-color: var(--mj-anki-container);
+            border-radius: 0;
+            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=MINIMAL] {
+            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=MINIMAL] .mj-anki-plus {
+            width: 14px;
+            height: 14px;
+        }
+        span.mj-anki-button {
+            opacity: 0.45;
         }
 
         ${scopedCss}
@@ -1055,15 +1139,16 @@ object ResultPageBuilder {
         sb.append(">")
 
         sb.append("<div class=\"entry-header\">")
-        sb.append(buildHeadword(result, tagResolver))
-        // Additive-only: Anki buttons live inside the entry header, after the
-        // headword. Skipped entirely when no context is passed (default).
+        // Additive-only: Anki buttons float top-right of the entry header,
+        // like Yomitan's `.actions` (first child, before the headword).
+        // Skipped entirely when no context is passed (default).
         if (anki?.enabled == true) {
             val buttons = runCatching { anki.buttonsForEntry(index) }.getOrDefault(emptyList())
             if (buttons.isNotEmpty()) {
                 sb.append(com.du.mangajisho.anki.AnkiButtonRenderer.renderContainer(index, buttons))
             }
         }
+        sb.append(buildHeadword(result, tagResolver))
         sb.append("</div>")
 
         sb.append("<div class=\"entry-body\">")

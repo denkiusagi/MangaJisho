@@ -48,6 +48,12 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
+    // handlebars.java minus nashorn-core: the Nashorn JS-helper engine can't
+    // dex on minSdk 26 (const-method-handle needs API 28+), and this app never
+    // uses JS helpers (all 29 helpers are JVM implementations).
+    implementation(libs.handlebars) {
+        exclude(group = "org.openjdk.nashorn", module = "nashorn-core")
+    }
     implementation(libs.litert)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)

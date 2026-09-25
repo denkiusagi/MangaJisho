@@ -1,20 +1,33 @@
 package com.du.mangajisho.anki
 
 /**
- * Emits Yomitan's `action-button-container` HTML for one dictionary entry:
- * one add button per enabled card format. Rendered only when the host passes
- * an [AnkiRenderContext] into `ResultPageBuilder.build` — when null, the page
- * HTML is byte-identical to before (non-destructive integration).
+ * Emits Yomitan-positioned `actions` HTML for one dictionary entry: one
+ * small Material-3 "+" button per enabled card format, floated top-right of
+ * the entry header exactly where Yomitan puts its
+ * `.actions > .note-actions-container > .action-button-container` buttons
+ * (see `references/yomitan/ext/templates-display.html`).
+ *
+ * Rendered only when the host passes an [AnkiRenderContext] into
+ * `ResultPageBuilder.build` — when null, the page HTML is byte-identical to
+ * before (non-destructive integration).
  *
  * Buttons are plain `<a href="mangajisho-anki://add?...">` links (no JS):
  * [DictionaryWebViewClient] intercepts them via [parseAnkiAction].
- * Colors mirror Yomitan's duplicate states: green (add), purple
- * (add-duplicate), orange (overwrite), grayscale (disabled/unknown).
+ * All seven [AddNoteIcon] styles share one plus glyph (inline SVG,
+ * `currentColor`); only the container differs. Colors mirror Yomitan's
+ * duplicate states: green (add), purple (add-duplicate), orange
+ * (overwrite), grayscale (disabled/unknown).
  */
 object AnkiButtonRenderer {
 
     const val SCHEME = "mangajisho-anki"
     const val HOST_ADD = "add"
+
+    /** Shared plus glyph: 2.4px rounded strokes on a 16px grid. */
+    private const val PLUS_SVG =
+        "<svg class=\"mj-anki-plus\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">" +
+            "<path d=\"M8 2.5v11M2.5 8h11\" fill=\"none\" stroke=\"currentColor\"" +
+            " stroke-width=\"2.4\" stroke-linecap=\"round\"/></svg>"
 
     data class Button(
         val formatIndex: Int,
@@ -47,11 +60,15 @@ object AnkiButtonRenderer {
     fun renderContainer(entryIndex: Int, buttons: List<Button>): String {
         if (buttons.isEmpty()) return ""
         val sb = StringBuilder()
-        sb.append("<span class=\"mj-anki-actions\" data-entry=\"").append(entryIndex).append("\">")
+        sb.append("<div class=\"actions\"><div class=\"note-actions-container\" data-entry=\"")
+            .append(entryIndex).append("\">")
         buttons.forEach { button ->
+            sb.append("<div class=\"action-button-container\" data-card-format-index=\"")
+                .append(button.formatIndex).append("\">")
             sb.append(renderButton(entryIndex, button))
+            sb.append("</div>")
         }
-        sb.append("</span>")
+        sb.append("</div></div>")
         return sb.toString()
     }
 
@@ -63,18 +80,14 @@ object AnkiButtonRenderer {
             ButtonMode.DISABLED -> "disabled"
             ButtonMode.UNKNOWN -> "unknown"
         }
-        val glyph = when (button.icon) {
-            AddNoteIcon.BIG_CIRCLE -> "&#x2B24;"
-            AddNoteIcon.SMALL_CIRCLE -> "&#x2022;"
-            AddNoteIcon.BIG_SQUARE -> "&#x25A0;"
-            AddNoteIcon.BIG_DIAMOND -> "&#x25C6;"
-        }
         val title = "Add to Anki (${escapeAttr(button.formatName)})"
+        val attrs = "class=\"mj-anki-button\" data-mode=\"$modeAttr\"" +
+            " data-icon=\"${button.icon.name}\" title=\"$title\""
         return if (button.state.disabled || button.state.mode == ButtonMode.DISABLED) {
-            "<span class=\"mj-anki-button\" data-mode=\"$modeAttr\" data-icon=\"${button.icon.name}\" title=\"$title\">$glyph</span>"
+            "<span $attrs>$PLUS_SVG</span>"
         } else {
             val href = "$SCHEME://$HOST_ADD?entry=$entryIndex&format=${button.formatIndex}"
-            "<a class=\"mj-anki-button\" data-mode=\"$modeAttr\" data-icon=\"${button.icon.name}\" title=\"$title\" href=\"$href\">$glyph</a>"
+            "<a $attrs href=\"$href\">$PLUS_SVG</a>"
         }
     }
 

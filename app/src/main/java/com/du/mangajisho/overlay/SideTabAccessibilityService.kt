@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
@@ -46,6 +48,8 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var popupDragBaseX: Int? = null
     private var popupDragBaseY: Int? = null
     private var selectionLookupJob: Job? = null
+    private var toastView: ToastOverlayView? = null
+    private var toastParams: WindowManager.LayoutParams? = null
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
@@ -59,6 +63,7 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var popupQuery: String = ""
 
     private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val app get() = application as MangaJishoApp
 
     override fun onServiceConnected() {
@@ -78,6 +83,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         removeSideTab()
         dismissSelectionOverlay()
         dismissDictionaryPopup()
+        dismissToast()
         ocrScope.cancel()
         instance = null
         return super.onUnbind(intent)
@@ -87,6 +93,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         removeSideTab()
         dismissSelectionOverlay()
         dismissDictionaryPopup()
+        dismissToast()
         ocrScope.cancel()
         instance = null
         super.onDestroy()
@@ -689,8 +696,51 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun popupStyle(): String =
         prefs().getString(KEY_POPUP_STYLE, POPUP_STYLE_FLOATING) ?: POPUP_STYLE_FLOATING
 
+    /**
+     * Service feedback via our own always-on-top chip. System toasts are
+     * suppressed once the app is backgrounded — exactly when the overlay is
+     * in use (e.g. the Anki add confirmation from the popup) — so they never
+     * reach the screen there. Falls back to a system toast if the window
+     * itself fails.
+     */
     private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        mainHandler.post {
+            try {
+                val existing = toastView
+                if (existing == null) {
+                    val created = ToastOverlayView(this)
+                    toastParams = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        y = dpInt(ToastOverlayView.BOTTOM_OFFSET_DP)
+                    }
+                    toastView = created
+                    windowManager.addView(created, toastParams)
+                    created.show(message)
+                } else {
+                    existing.show(message)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Toast overlay failed", e)
+                runCatching { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    private fun dismissToast() {
+        try {
+            toastView?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
+        toastView = null
+        toastParams = null
     }
 
     companion object {

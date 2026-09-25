@@ -2,28 +2,17 @@ package com.du.mangajisho
 
 import com.du.mangajisho.anki.AnkiButtonRenderer
 import com.du.mangajisho.anki.AnkiDuplicateChecker
-import com.du.mangajisho.anki.AnkiFieldRenderer
 import com.du.mangajisho.anki.AnkiNote
 import com.du.mangajisho.anki.AnkiNoteBuilder
-import com.du.mangajisho.anki.AnkiNoteContext
-import com.du.mangajisho.anki.AnkiPitch
 import com.du.mangajisho.anki.ButtonMode
 import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.OverwriteMode
-import com.du.mangajisho.anki.TermNoteData
 import com.du.mangajisho.anki.backend.AnkiConnectBackend
 import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.buildDuplicateQuery
 import com.du.mangajisho.anki.backend.escapeQuery
 import com.du.mangajisho.anki.backend.getRootDeckName
-import com.du.mangajisho.anki.buildTermNoteData
-import de.manhhao.hoshi.Frequency
-import de.manhhao.hoshi.FrequencyEntry
-import de.manhhao.hoshi.GlossaryEntry
-import de.manhhao.hoshi.LookupResult
-import de.manhhao.hoshi.PitchEntry
-import de.manhhao.hoshi.TermResult
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -34,125 +23,7 @@ import org.junit.Test
 
 class AnkiPhase1Test {
 
-    private fun noteData(): TermNoteData = TermNoteData(
-        expression = "食べる",
-        reading = "たべる",
-        furiganaHtml = "<ruby>食<rt>た</rt></ruby>べる",
-        furiganaPlain = "食べる[たべる]",
-        dictionary = "Jitendex",
-        dictionaryAlias = "Jitendex",
-        glossaryHtml = "<div>to eat</div>",
-        glossaryBriefHtml = "<div>to eat</div>",
-        glossaryNoDictionaryHtml = "<div>to eat</div>",
-        glossaryPlainHtml = "(Jitendex)<br>to eat",
-        glossaryFirstHtml = "<div>to eat</div>",
-        glossaryFirstBriefHtml = "<div>to eat</div>",
-        glossaryFirstNoDictionaryHtml = "<div>to eat</div>",
-        singleGlossary = mapOf("jitendex" to "<div>to eat</div>"),
-        frequenciesHtml = "<ul><li>JPDB: 123</li></ul>",
-        frequencyNumbers = listOf("123"),
-        singleFrequencies = mapOf("jpdb" to "123"),
-        frequencyHarmonicRank = 123,
-        frequencyHarmonicOccurrence = 123,
-        frequencyAverageRank = 123,
-        frequencyAverageOccurrence = 123,
-        pitches = listOf(AnkiPitch("NHK", "たべる", listOf(2))),
-        tags = "v1",
-        partOfSpeech = "Ichidan verb",
-        conjugation = "past",
-        clozePrefix = "",
-        clozeBody = "ご飯を食べる",
-        clozeBodyKana = "ご飯を食べる",
-        clozeSuffix = "",
-        sentence = "ご飯を食べる",
-        searchQuery = "ご飯を食べる",
-        documentTitle = "MangaJisho",
-        url = "",
-        glossaryScopedStyles = ""
-    )
-
-    private fun render(template: String): Pair<String, List<String>> {
-        val errors = mutableListOf<String>()
-        return AnkiFieldRenderer.render(template, noteData(), errors) to errors
-    }
-
-    // ---- Marker substitution ----
-
-    @Test
-    fun coreMarkersRender() {
-        assertEquals("食べる", render("{expression}").first)
-        assertEquals("たべる", render("{reading}").first)
-        assertEquals("<ruby>食<rt>た</rt></ruby>べる", render("{furigana}").first)
-        assertEquals("Jitendex", render("{dictionary}").first)
-        assertEquals("Jitendex", render("{dictionary-alias}").first)
-        assertEquals("<div>to eat</div>", render("{glossary}").first)
-        assertEquals("(Jitendex)<br>to eat", render("{glossary-plain}").first)
-        assertEquals("to eat", render("{glossary-plain-no-dictionary}").first)
-        assertEquals("<div>to eat</div>", render("{glossary-first}").first)
-        assertEquals("v1", render("{tags}").first)
-        assertEquals("Ichidan verb", render("{part-of-speech}").first)
-        assertEquals("past", render("{conjugation}").first)
-        assertEquals("ご飯を食べる", render("{sentence}").first)
-        assertEquals("ご飯を食べる", render("{cloze-body}").first)
-        assertEquals("ご飯を食べる", render("{search-query}").first)
-        assertEquals("MangaJisho", render("{document-title}").first)
-        assertEquals("", render("{url}").first)
-        assertEquals("<ul><li>JPDB: 123</li></ul>", render("{frequencies}").first)
-        assertEquals("123", render("{frequency-harmonic-rank}").first)
-        assertEquals("123", render("{frequency-average-occurrence}").first)
-    }
-
-    @Test
-    fun unknownMarkerBecomesRenderError() {
-        val (out, errors) = render("a {nope} b")
-        assertEquals("a {nope-render-error} b", out)
-        assertEquals(listOf("nope"), errors)
-    }
-
-    @Test
-    fun phase2MediaMarkersRenderEmptyWithoutError() {
-        listOf("audio", "screenshot", "clipboard-image", "clipboard-text", "popup-selection-text")
-            .forEach { marker ->
-                val (out, errors) = render("{$marker}")
-                assertEquals("", out)
-                assertTrue(errors.isEmpty())
-            }
-    }
-
-    @Test
-    fun dynamicSingleDictionaryMarkers() {
-        assertEquals("<div>to eat</div>", render("{single-glossary-jitendex}").first)
-        assertEquals("", render("{single-glossary-unknown-dict}").first)
-        assertEquals("123", render("{single-frequency-jpdb}").first)
-        assertEquals("123", render("{single-frequency-number-jpdb}").first)
-    }
-
-    @Test
-    fun missingFrequencyRankUsesYomitanSentinels() {
-        val data = noteData().copy(
-            frequencyHarmonicRank = -1,
-            frequencyHarmonicOccurrence = -1,
-            frequencyAverageRank = -1,
-            frequencyAverageOccurrence = -1
-        )
-        val errors = mutableListOf<String>()
-        assertEquals("9999999", AnkiFieldRenderer.render("{frequency-harmonic-rank}", data, errors))
-        assertEquals("0", AnkiFieldRenderer.render("{frequency-harmonic-occurrence}", data, errors))
-        assertEquals("9999999", AnkiFieldRenderer.render("{frequency-average-rank}", data, errors))
-        assertEquals("0", AnkiFieldRenderer.render("{frequency-average-occurrence}", data, errors))
-    }
-
-    @Test
-    fun pitchMarkersRender() {
-        val (text, _) = render("{pitch-accents}")
-        assertTrue(text.contains("たべる") || text.contains("pronunciation-mora"))
-        val (positions, _) = render("{pitch-accent-positions}")
-        assertTrue(positions.contains("[2]"))
-        val (categories, _) = render("{pitch-accent-categories}")
-        assertEquals("nakadaka", categories)
-        val (graphs, _) = render("{pitch-accent-graphs}")
-        assertTrue(graphs.contains("<svg"))
-    }
+    // ---- Marker-substitution tests live in AnkiTemplateTest (engine) ----
 
     // ---- Overwrite merge modes ----
 
@@ -255,12 +126,72 @@ class AnkiPhase1Test {
                 0,
                 com.du.mangajisho.anki.AnkiButtonState(0),
                 "MangaJisho",
-                com.du.mangajisho.anki.AddNoteIcon.BIG_CIRCLE
+                com.du.mangajisho.anki.AddNoteIcon.FILLED
             )
         )
         val html = AnkiButtonRenderer.renderContainer(2, buttons)
         assertTrue(html.contains("mangajisho-anki://add?entry=2&format=0"))
+        // Yomitan position: actions float at the top of the entry header.
+        assertTrue(html.contains("class=\"actions\""))
+        assertTrue(html.contains("class=\"note-actions-container\""))
+        assertTrue(html.contains("class=\"action-button-container\""))
+        assertTrue(html.contains("data-card-format-index=\"0\""))
+        // One shared plus glyph, style carried by data-icon.
+        assertTrue(html.contains("data-icon=\"FILLED\""))
+        assertTrue(html.contains("mj-anki-plus"))
         assertEquals("", AnkiButtonRenderer.renderContainer(2, emptyList()))
+    }
+
+    @Test
+    fun buttonContainerRendersAllSevenStyles() {
+        assertEquals(7, com.du.mangajisho.anki.AddNoteIcon.values().size)
+        val buttons = com.du.mangajisho.anki.AddNoteIcon.values().mapIndexed { i, icon ->
+            AnkiButtonRenderer.Button(
+                i,
+                com.du.mangajisho.anki.AnkiButtonState(i),
+                "F$i",
+                icon
+            )
+        }
+        val html = AnkiButtonRenderer.renderContainer(0, buttons)
+        com.du.mangajisho.anki.AddNoteIcon.values().forEach { icon ->
+            assertTrue(html.contains("data-icon=\"${icon.name}\""))
+        }
+        // Exactly one shared plus glyph per button.
+        assertEquals(
+            buttons.size,
+            html.split("mj-anki-plus").size - 1
+        )
+    }
+
+    @Test
+    fun legacyIconNamesMigrate() {
+        val icons = com.du.mangajisho.anki.AddNoteIcon.values().associateBy { it.name }
+        fun migrated(name: String?) =
+            com.du.mangajisho.anki.AddNoteIcon.fromPersistedName(name)
+        assertEquals(icons["FILLED"], migrated("BIG_CIRCLE"))
+        assertEquals(icons["MINIMAL"], migrated("SMALL_CIRCLE"))
+        assertEquals(icons["ROUNDED"], migrated("BIG_SQUARE"))
+        assertEquals(icons["ROUNDED"], migrated("BIG_DIAMOND"))
+        assertEquals(icons["DIAMOND"], migrated("ELEVATED"))
+        assertEquals(icons["FILLED"], migrated("bogus"))
+        assertEquals(icons["FILLED"], migrated(null))
+        // Round-trips through settings JSON.
+        val settings = com.du.mangajisho.anki.AnkiSettings(
+            cardFormats = listOf(
+                com.du.mangajisho.anki.AnkiCardFormat(icon = icons["OUTLINED"]!!)
+            )
+        )
+        val restored = com.du.mangajisho.anki.AnkiSettings.fromJson(
+            settings.toJson().toString()
+        )
+        assertEquals(icons["OUTLINED"], restored.cardFormats.first().icon)
+        // Legacy persisted name still loads.
+        val legacy = settings.toJson().toString().replace("OUTLINED", "BIG_DIAMOND")
+        assertEquals(
+            icons["ROUNDED"],
+            com.du.mangajisho.anki.AnkiSettings.fromJson(legacy).cardFormats.first().icon
+        )
     }
 
     // ---- AnkiConnect transport shaping ----
@@ -305,64 +236,7 @@ class AnkiPhase1Test {
         assertNull(backend.canAddNotesWithDetail(listOf(note)))
     }
 
-    // ---- Note data from a real-shaped lookup result ----
-
-    private fun lookupResult(): LookupResult = LookupResult(
-        matched = "食べる",
-        deinflected = "食べる",
-        process = arrayOf("past"),
-        term = TermResult(
-            expression = "食べる",
-            reading = "たべる",
-            rules = "v1",
-            score = 1,
-            glossaries = arrayOf(GlossaryEntry("Jitendex", "[\"to eat\"]", "", "v1")),
-            frequencies = arrayOf(
-                FrequencyEntry("JPDB", arrayOf(Frequency(123, "123")))
-            ),
-            pitches = arrayOf(PitchEntry("NHK", "たべる", intArrayOf(2)))
-        ),
-        preprocessorSteps = 0
-    )
-
-    @Test
-    fun termNoteDataFromLookupResult() = runBlocking {
-        val data = buildTermNoteData(
-            lookupResult(),
-            AnkiNoteContext(fullQuery = "ご飯を食べる", sentence = "ご飯を食べる")
-        )
-        assertEquals("食べる", data.expression)
-        assertEquals("たべる", data.reading)
-        assertTrue(data.furiganaHtml.contains("<ruby>"))
-        assertTrue(data.glossaryHtml.contains("to eat"))
-        assertEquals("Ichidan verb", data.partOfSpeech)
-        assertEquals(123L, data.frequencyHarmonicRank)
-        assertEquals(1, data.pitches.size)
-        assertEquals(listOf(2), data.pitches[0].positions)
-        assertEquals("ご飯を食べる", data.sentence)
-    }
-
-    @Test
-    fun noteBuilderRendersCardFormat() = runBlocking {
-        val format = com.du.mangajisho.anki.AnkiCardFormat(
-            deck = "Japanese",
-            model = "Basic",
-            fields = mapOf(
-                "Expression" to com.du.mangajisho.anki.AnkiField("{expression}"),
-                "Meaning" to com.du.mangajisho.anki.AnkiField("{glossary}"),
-                "Bogus" to com.du.mangajisho.anki.AnkiField("{nope}")
-            )
-        )
-        val built = AnkiNoteBuilder.createNote(
-            lookupResult(), format, AnkiNoteContext(fullQuery = "食べる"), listOf("mangajisho")
-        )
-        assertEquals("食べる", built.note.fields["Expression"])
-        assertTrue(built.note.fields["Meaning"]!!.contains("to eat"))
-        assertEquals("{nope-render-error}", built.note.fields["Bogus"])
-        assertEquals(listOf("nope"), built.errors)
-        assertEquals("Japanese", built.note.deckName)
-        assertTrue(AnkiNoteBuilder.isNoteValid(built.note))
-    }
+    // ---- Note-builder engine tests live in AnkiTemplateTest ----
 
     @Test
     fun universalOverwriteToggle() {

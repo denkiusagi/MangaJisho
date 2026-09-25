@@ -9,7 +9,33 @@ package com.du.mangajisho.anki
 
 enum class CardFormatType { TERM, KANJI }
 
-enum class AddNoteIcon { BIG_CIRCLE, SMALL_CIRCLE, BIG_SQUARE, BIG_DIAMOND }
+/**
+ * The visual style of the per-entry "add to Anki" button. All seven are the
+ * same small Material-3 "+" (one glyph, one size); only the container
+ * differs, so every option looks like it belongs to the same UI:
+ * filled circle, tonal circle, outlined circle, tonal diamond (a 45° rotated
+ * square with a counter-rotated plus), tonal rounded square, sharp tonal
+ * square, or a bare plus with no container.
+ */
+enum class AddNoteIcon { FILLED, TONAL, OUTLINED, DIAMOND, ROUNDED, SQUARE, MINIMAL;
+    companion object {
+        /**
+         * Maps a persisted name to a style, including the pre-M3 legacy
+         * names (BIG_CIRCLE/SMALL_CIRCLE/BIG_SQUARE/BIG_DIAMOND, which were
+         * text glyphs) and the short-lived ELEVATED style. Unknown names
+         * fall back to [FILLED].
+         */
+        fun fromPersistedName(name: String?): AddNoteIcon = when (name) {
+            "FILLED", "BIG_CIRCLE" -> FILLED
+            "TONAL" -> TONAL
+            "OUTLINED" -> OUTLINED
+            "DIAMOND", "ELEVATED" -> DIAMOND
+            "ROUNDED", "BIG_SQUARE", "BIG_DIAMOND" -> ROUNDED
+            "MINIMAL", "SMALL_CIRCLE" -> MINIMAL
+            else -> FILLED
+        }
+    }
+}
 
 enum class OverwriteMode { COALESCE, COALESCE_NEW, OVERWRITE, APPEND, PREPEND, SKIP }
 
@@ -34,7 +60,7 @@ data class AnkiCardFormat(
     val deck: String = "",
     val model: String = "",
     val fields: Map<String, AnkiField> = emptyMap(),
-    val icon: AddNoteIcon = AddNoteIcon.BIG_CIRCLE
+    val icon: AddNoteIcon = AddNoteIcon.FILLED
 ) {
     /** Enabled = has somewhere to send the note (deck + model set). */
     fun isConfigured(): Boolean = deck.isNotBlank() && model.isNotBlank()

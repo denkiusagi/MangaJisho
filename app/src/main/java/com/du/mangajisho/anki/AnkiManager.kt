@@ -8,6 +8,7 @@ import com.du.mangajisho.anki.backend.AnkiDroidBackend
 import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
+import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.dictionary.DictionaryManager
 import de.manhhao.hoshi.LookupResult
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,30 @@ class AnkiManager(
     private val _lastResult = MutableStateFlow<String?>(null)
     val lastResult: StateFlow<String?> = _lastResult.asStateFlow()
 
+    /** Shared template engine (compiled templates are cached inside). */
+    val templateEngine = AnkiTemplateEngine()
+
+    @Volatile
+    private var defaultTemplateCache: String? = null
+
+    /**
+     * Effective field-template source: the user's custom source when set,
+     * otherwise the bundled Yomitan default.
+     */
+    fun fieldTemplateSource(): String {
+        val custom = _settings.value.fieldTemplate
+        if (custom.isNotBlank()) return custom
+        defaultTemplateCache?.let { return it }
+        val bundled = runCatching {
+            context.assets.open(DEFAULT_TEMPLATE_ASSET).bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        defaultTemplateCache = bundled
+        return bundled
+    }
+
+    /** Validates a template source; null = OK, otherwise the error message. */
+    fun validateTemplate(source: String): String? = templateEngine.validate(source)
+
     fun updateSettings(next: AnkiSettings) {
         _settings.value = next.copy(cardFormats = next.cardFormats.take(5))
         _settings.value.save(prefs)
@@ -48,6 +73,10 @@ class AnkiManager(
 
     fun clearResult() {
         _lastResult.value = null
+    }
+
+    companion object {
+        const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
     }
 
     private fun backendFor(settings: AnkiSettings): Pair<AnkiBackend, AnkiBackendKind> {
@@ -129,7 +158,10 @@ class AnkiManager(
                 context = noteContext,
                 extraTags = settings.tags,
                 dictionaryCss = styles,
-                mediaLoader = dictionaryManager::getMediaFile
+                tagResolver = dictionaryManager::getTag,
+                mediaLoader = dictionaryManager::getMediaFile,
+                templateSource = fieldTemplateSource(),
+                engine = templateEngine
             )
             if (!AnkiNoteBuilder.isNoteValid(built.note)) {
                 return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
