@@ -35,7 +35,10 @@ object ResultPageBuilder {
         dictionaryMeta: (dictName: String) -> List<String>,
         darkMode: Boolean,
         backgroundColor: String,
-        mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
+        mediaLoader: suspend (dictName: String, path: String) -> ByteArray?,
+        // Null (default) = no Anki HTML emitted; the page is byte-identical to
+        // before. Hosts pass a context to render per-entry add buttons.
+        anki: com.du.mangajisho.anki.AnkiRenderContext? = null
     ): String {
         val scopedCss = StringBuilder()
         dictionaryCss.forEach { (dictName, css) ->
@@ -51,7 +54,7 @@ object ResultPageBuilder {
             metaCache.getOrPut(dictName) { dictionaryMeta(dictName) }
         }
         results.forEachIndexed { index, result ->
-            body.append(buildResult(result, index, tagResolver, cachedMeta, mediaLoader))
+            body.append(buildResult(result, index, tagResolver, cachedMeta, mediaLoader, anki))
         }
 
         val vars = if (darkMode) darkVars(backgroundColor) else lightVars(backgroundColor)
@@ -919,6 +922,35 @@ object ResultPageBuilder {
             font-weight: 600;
         }
 
+        /* ---- Anki add buttons (additive; only matches emitted containers) ---- */
+        .mj-anki-actions {
+            display: inline;
+            margin-left: 0.5em;
+            white-space: nowrap;
+        }
+        .mj-anki-button {
+            display: inline-block;
+            text-decoration: none;
+            font-size: 1.1em;
+            line-height: 1;
+            margin-right: 0.35em;
+            cursor: pointer;
+        }
+        .mj-anki-button[data-mode=add],
+        .mj-anki-button[data-mode=unknown] {
+            color: #5cb85c;
+        }
+        .mj-anki-button[data-mode=add-duplicate] {
+            color: #aa66cc;
+        }
+        .mj-anki-button[data-mode=overwrite] {
+            color: #f0ad4e;
+        }
+        .mj-anki-button[data-mode=disabled] {
+            color: #8a8a91;
+            cursor: default;
+        }
+
         ${scopedCss}
         </style>
         </head>
@@ -1004,7 +1036,8 @@ object ResultPageBuilder {
         index: Int,
         tagResolver: (String, String) -> DictionaryTagInfo?,
         dictionaryMeta: (String) -> List<String>,
-        mediaLoader: suspend (String, String) -> ByteArray?
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        anki: com.du.mangajisho.anki.AnkiRenderContext? = null
     ): String {
         val term = result.term
         val glossaryCount = term.glossaries.size
@@ -1023,6 +1056,14 @@ object ResultPageBuilder {
 
         sb.append("<div class=\"entry-header\">")
         sb.append(buildHeadword(result, tagResolver))
+        // Additive-only: Anki buttons live inside the entry header, after the
+        // headword. Skipped entirely when no context is passed (default).
+        if (anki?.enabled == true) {
+            val buttons = runCatching { anki.buttonsForEntry(index) }.getOrDefault(emptyList())
+            if (buttons.isNotEmpty()) {
+                sb.append(com.du.mangajisho.anki.AnkiButtonRenderer.renderContainer(index, buttons))
+            }
+        }
         sb.append("</div>")
 
         sb.append("<div class=\"entry-body\">")

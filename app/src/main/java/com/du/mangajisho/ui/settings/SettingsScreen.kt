@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -128,6 +129,11 @@ private enum class SettingsCategory(
         "OCR overlay",
         "Side tab handle and screen selection",
         Icons.Filled.Layers
+    ),
+    ANKI(
+        "Anki",
+        "Send words to Anki as flashcards",
+        Icons.Filled.School
     )
 }
 
@@ -164,6 +170,7 @@ fun SettingsScreen(
         SettingsCategory.POPUP -> PopupDictionaryScreen(onBack = goBack)
         SettingsCategory.OCR -> OcrSettingsScreen(onBack = goBack)
         SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
+        SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
     }
 }
 

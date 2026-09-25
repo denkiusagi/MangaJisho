@@ -5,6 +5,15 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- AnkiConnect HTTP backend (default http://127.0.0.1:8765). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- AnkiDroid native backend: flashcard provider (runtime-granted). -->
+    <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
+
+    <!-- Lets the AnkiDroid backend detect the AnkiDroid provider. -->
+    <queries>
+        <package android:name="com.ichi2.anki" />
+    </queries>
 
     <application
         android:name=".MangaJishoApp"

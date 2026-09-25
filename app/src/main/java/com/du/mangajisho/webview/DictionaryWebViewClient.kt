@@ -32,7 +32,10 @@ const val RESULT_BASE_URL = "https://mangajisho.local/search.html"
  */
 class DictionaryWebViewClient(
     private val onInternalLookup: (query: String) -> Unit,
-    private val onExternalLink: (url: String) -> Unit
+    private val onExternalLink: (url: String) -> Unit,
+    // Null (default) = Anki taps are swallowed so the page never blanks;
+    // hosts pass a handler to run the add flow.
+    private val onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
 ) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -40,6 +43,11 @@ class DictionaryWebViewClient(
     }
 
     private fun handleUrl(url: String): Boolean {
+        val anki = com.du.mangajisho.anki.AnkiButtonRenderer.parseAnkiAction(url)
+        if (anki != null) {
+            onAnkiAction?.invoke(anki.first, anki.second)
+            return true
+        }
         val query = extractYomitanQuery(url)
         if (query != null) {
             onInternalLookup(query)

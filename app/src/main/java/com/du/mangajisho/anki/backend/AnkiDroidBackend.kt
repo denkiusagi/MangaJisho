@@ -1,0 +1,528 @@
+package com.du.mangajisho.anki.backend
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import com.du.mangajisho.anki.AnkiNote
+import com.du.mangajisho.anki.DuplicateScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * AnkiDroid native backend over the flashcard ContentProvider — a direct port
+ * of the provider interactions in AnkiDroid's `AddContentApi`
+ * (`api/src/main/java/com/ichi2/anki/api/AddContentApi.kt`, MIT-style file
+ * header permitting reuse) and `FlashCardsContract`, without the JitPack
+ * `AddContentApi` library dependency.
+ *
+ * Contract facts (verified against AnkiDroid `main`):
+ * - authority `com.ichi2.anki.flashcards`, permission
+ *   `com.ichi2.anki.permission.READ_WRITE_DATABASE` (runtime-granted on M+,
+ *   plus the user must enable Settings → Advanced → AnkiDroid API);
+ * - decks at `decks` (`deck_id`/`deck_name`; insert `deck_name` to create);
+ * - models at `models` (`_id`/`name`/`field_names` 0x1f-separated);
+ * - notes at `notes` (`mid`/`flds` 0x1f-joined/`tags` space-joined; insert
+ *   then move each `notes/<id>/cards/<ord>` to the deck via `deck_id`);
+ * - `notes` accepts Anki browser-syntax searches as the `selection` arg.
+ *
+ * Not supported by the provider (capability-gated off): suspend, browse,
+ * media upload (Phase 2). Decks/models must already exist in AnkiDroid.
+ */
+class AnkiDroidBackend(
+    private val provider: DroidProvider
+) : AnkiBackend {
+
+    override val capabilities = AnkiCapabilities(
+        canCheckDuplicates = true,
+        canAddNotes = true,
+        canUpdateNotes = true,
+        canSuspend = false,
+        canBrowse = false,
+        canSync = true,
+        canStoreMedia = false,
+        canListDecksModels = true
+    )
+
+    fun isAvailable(): Boolean = provider.providerPackage() != null
+
+    fun hasPermission(): Boolean = provider.hasPermission()
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            block()
+        } catch (e: SecurityException) {
+            throw AnkiException.unreachable(
+                "AnkiDroid denied access — grant it in Settings → Anki, " +
+                    "and enable Settings → Advanced → AnkiDroid API inside AnkiDroid",
+                e
+            )
+        } catch (e: AnkiException) {
+            throw e
+        } catch (e: Exception) {
+            throw AnkiException.unreachable("AnkiDroid error: ${e.message}", e)
+        }
+    }
+
+    private fun requireUsable(): Int {
+        val spec = provider.specVersion()
+        if (spec < 0) throw AnkiException.unreachable("AnkiDroid is not installed")
+        if (!provider.hasPermission()) {
+            throw AnkiException.unreachable(
+                "AnkiDroid is installed but MangaJisho lacks access — " +
+                    "grant it in Settings → Anki"
+            )
+        }
+        return spec
+    }
+
+    override suspend fun version(): Int = io { requireUsable() }
+
+    override suspend fun deckNames(): List<String> = io {
+        requireUsable()
+        provider.deckNames().map { it.second }.sorted()
+    }
+
+    override suspend fun modelNames(): List<String> = io {
+        requireUsable()
+        provider.modelNames().map { it.second }.sorted()
+    }
+
+    override suspend fun modelFieldNames(modelName: String): List<String> = io {
+        requireUsable()
+        provider.modelFieldNames(findModelId(modelName))
+    }
+
+    override suspend fun canAddNotesWithDetail(notes: List<AnkiNote>): List<Boolean>? = null
+
+    override suspend fun canAddNotes(notes: List<AnkiNote>): List<Boolean> =
+        notes.map { true }
+
+    override suspend fun addNote(note: AnkiNote): Long = io {
+        requireUsable()
+        val model = findModel(note.modelName)
+        val deckId = findDeckId(note.deckName)
+        val ordered = mapFieldsToModelOrder(note.fields, model.fieldNames)
+        val noteId = provider.insertNote(model.id, joinFields(ordered), note.tags.joinToString(" "))
+        provider.moveNoteCardsToDeck(noteId, deckId)
+        noteId
+    }
+
+    override suspend fun findNotes(query: String): List<Long> = io {
+        requireUsable()
+        // Raw Anki browser-syntax passthrough (documented; callers needing
+        // first-field semantics use findDuplicates).
+        provider.findNoteIdsByBrowserQuery(query)
+    }
+
+    override suspend fun findDuplicates(note: AnkiNote, scope: DuplicateScope): List<Long> = io {
+        requireUsable()
+        val first = note.fields.entries.firstOrNull() ?: return@io emptyList()
+        if (first.value.isBlank()) return@io emptyList()
+        val deck = if (scope == DuplicateScope.COLLECTION) {
+            null
+        } else {
+            getRootDeckName(note.deckName).takeIf { it.isNotBlank() }
+        }
+        provider.findNoteIdsByBrowserQuery(
+            buildDroidDuplicateQuery(first.key, first.value, note.modelName, deck)
+        )
+    }
+
+    override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = io {
+        requireUsable()
+        noteIds.mapNotNull { id -> noteInfo(id) }
+    }
+
+    private fun noteInfo(noteId: Long): JSONObject? {
+        val record = provider.getNote(noteId) ?: return null
+        val fieldNames = runCatching { provider.modelFieldNames(record.modelId) }.getOrNull()
+        val fields = JSONObject()
+        record.fields.forEachIndexed { index, value ->
+            val name = fieldNames?.getOrNull(index) ?: "Field ${index + 1}"
+            fields.put(name, JSONObject().put("value", value).put("order", index))
+        }
+        return JSONObject()
+            .put("noteId", record.id)
+            .put("modelId", record.modelId)
+            .put("fields", fields)
+            .put("tags", record.tags.joinToString(" "))
+    }
+
+    override suspend fun storeMediaFile(fileName: String, dataBase64: String) {
+        throw AnkiException.unsupported("Media upload to AnkiDroid lands in Phase 2")
+    }
+
+    override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = io {
+        requireUsable()
+        val record = provider.getNote(noteId)
+            ?: throw AnkiException.ankiError("Note $noteId not found in AnkiDroid")
+        val fieldNames = provider.modelFieldNames(record.modelId)
+        val merged = record.fields.toMutableList()
+        while (merged.size < fieldNames.size) merged.add("")
+        fields.forEach { (name, value) ->
+            val index = fieldNames.indexOf(name)
+            if (index >= 0) merged[index] = value
+        }
+        if (!provider.updateNoteFlds(noteId, joinFields(merged.take(fieldNames.size)))) {
+            throw AnkiException.ankiError("Note $noteId could not be updated")
+        }
+    }
+
+    override suspend fun suspend(noteIds: List<Long>) {
+        throw AnkiException.unsupported("Suspend is not supported on the AnkiDroid backend")
+    }
+
+    override suspend fun guiBrowse(noteIds: List<Long>) {
+        throw AnkiException.unsupported("Browse is not supported on the AnkiDroid backend")
+    }
+
+    override suspend fun sync() = io {
+        requireUsable()
+        val pkg = provider.providerPackage()
+            ?: throw AnkiException.unreachable("AnkiDroid is not installed")
+        provider.sendSync(pkg)
+    }
+
+    private fun findModel(modelName: String): DroidModel {
+        if (modelName.isBlank()) throw AnkiException.ankiError("Card format has no model set")
+        return provider.modelNames()
+            .firstOrNull { it.second == modelName }
+            ?.let { (id, _) -> DroidModel(id, modelName, provider.modelFieldNames(id)) }
+            ?: throw AnkiException.ankiError(
+                "Model \"$modelName\" not found in AnkiDroid — create it there first"
+            )
+    }
+
+    private fun findModelId(modelName: String): Long = findModel(modelName).id
+
+    private fun findDeckId(deckName: String): Long {
+        if (deckName.isBlank()) throw AnkiException.ankiError("Card format has no deck set")
+        return provider.deckNames().firstOrNull { it.second == deckName }?.first
+            ?: throw AnkiException.ankiError(
+                "Deck \"$deckName\" not found in AnkiDroid — create it there first"
+            )
+    }
+
+    companion object {
+        const val ANKIDROID_PACKAGE = "com.ichi2.anki"
+        const val READ_WRITE_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
+
+        fun isAnkiDroidInstalled(context: Context): Boolean = try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(ANKIDROID_PACKAGE, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
+        fun hasReadWritePermission(context: Context): Boolean =
+            context.checkSelfPermission(READ_WRITE_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private data class DroidModel(val id: Long, val name: String, val fieldNames: List<String>)
+
+/** One note as read from the provider. */
+data class DroidNote(
+    val id: Long,
+    val modelId: Long,
+    val fields: List<String>,
+    val tags: List<String>
+)
+
+/**
+ * Thin provider surface behind [AnkiDroidBackend]. The production
+ * implementation talks to AnkiDroid's ContentProvider; tests substitute a
+ * fake — so all mapping logic above stays JVM-testable with no Android APIs.
+ */
+interface DroidProvider {
+    /** Package hosting the flashcard provider, or null when not installed. */
+    fun providerPackage(): String?
+
+    /** Provider spec version, or -1 when the provider is missing. */
+    fun specVersion(): Int
+
+    fun hasPermission(): Boolean
+
+    /** All decks as (id, name). */
+    fun deckNames(): List<Pair<Long, String>>
+
+    /** All models as (id, name). */
+    fun modelNames(): List<Pair<Long, String>>
+
+    fun modelFieldNames(modelId: Long): List<String>
+
+    /** Inserts a note; returns the new note id. Cards land in the default deck. */
+    fun insertNote(modelId: Long, fldsJoined: String, tagsSpaceSeparated: String): Long
+
+    fun moveNoteCardsToDeck(noteId: Long, deckId: Long)
+
+    fun getNote(noteId: Long): DroidNote?
+
+    fun updateNoteFlds(noteId: Long, fldsJoined: String): Boolean
+
+    /** Anki browser-syntax search over notes; returns matching note ids. */
+    fun findNoteIdsByBrowserQuery(query: String): List<Long>
+
+    fun sendSync(ankiDroidPackage: String)
+}
+
+/** Production [DroidProvider] over AnkiDroid's flashcard ContentProvider. */
+class ContentResolverDroidProvider(
+    private val context: Context
+) : DroidProvider {
+
+    private val resolver get() = context.contentResolver
+
+    override fun providerPackage(): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.resolveContentProvider(
+                    DroidContract.AUTHORITY,
+                    PackageManager.ComponentInfoFlags.of(0L)
+                )?.packageName
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.resolveContentProvider(DroidContract.AUTHORITY, 0)?.packageName
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun specVersion(): Int {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.resolveContentProvider(
+                    DroidContract.AUTHORITY,
+                    PackageManager.ComponentInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.resolveContentProvider(
+                    DroidContract.AUTHORITY,
+                    PackageManager.GET_META_DATA
+                )
+            } ?: return -1
+            info.metaData?.getInt(DroidContract.SPEC_META_DATA_KEY, 1) ?: 1
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    override fun hasPermission(): Boolean =
+        AnkiDroidBackend.hasReadWritePermission(context)
+
+    override fun deckNames(): List<Pair<Long, String>> {
+        val out = mutableListOf<Pair<Long, String>>()
+        resolver.query(
+            DroidContract.DECKS_URI,
+            arrayOf(DroidContract.DeckColumns.ID, DroidContract.DeckColumns.NAME),
+            null, null, null
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DroidContract.DeckColumns.ID)
+            val nameCol = cursor.getColumnIndex(DroidContract.DeckColumns.NAME)
+            while (cursor.moveToNext()) {
+                out.add(cursor.getLong(idCol) to cursor.getString(nameCol))
+            }
+        }
+        return out
+    }
+
+    override fun modelNames(): List<Pair<Long, String>> {
+        val out = mutableListOf<Pair<Long, String>>()
+        resolver.query(
+            DroidContract.MODELS_URI,
+            arrayOf(DroidContract.ModelColumns.ID, DroidContract.ModelColumns.NAME),
+            null, null, null
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DroidContract.ModelColumns.ID)
+            val nameCol = cursor.getColumnIndex(DroidContract.ModelColumns.NAME)
+            while (cursor.moveToNext()) {
+                out.add(cursor.getLong(idCol) to cursor.getString(nameCol))
+            }
+        }
+        return out
+    }
+
+    override fun modelFieldNames(modelId: Long): List<String> {
+        var names: List<String> = emptyList()
+        resolver.query(
+            Uri.withAppendedPath(DroidContract.MODELS_URI, modelId.toString()),
+            arrayOf(DroidContract.ModelColumns.FIELD_NAMES),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToNext()) {
+                names = splitFields(
+                    cursor.getString(cursor.getColumnIndex(DroidContract.ModelColumns.FIELD_NAMES)) ?: ""
+                )
+            }
+        }
+        return names
+    }
+
+    override fun insertNote(modelId: Long, fldsJoined: String, tagsSpaceSeparated: String): Long {
+        val values = ContentValues().apply {
+            put(DroidContract.NoteColumns.MID, modelId)
+            put(DroidContract.NoteColumns.FLDS, fldsJoined)
+            put(DroidContract.NoteColumns.TAGS, tagsSpaceSeparated)
+        }
+        val uri = resolver.insert(DroidContract.NOTES_URI, values)
+            ?: throw IllegalStateException("AnkiDroid refused the note insert")
+        return uri.lastPathSegment?.toLongOrNull()
+            ?: throw IllegalStateException("AnkiDroid returned a bad note uri: $uri")
+    }
+
+    override fun moveNoteCardsToDeck(noteId: Long, deckId: Long) {
+        val cardsUri = Uri.withAppendedPath(
+            Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString()),
+            "cards"
+        )
+        resolver.query(cardsUri, null, null, null, null)?.use { cursor ->
+            val ordCol = cursor.getColumnIndex(DroidContract.CardColumns.ORD)
+            while (cursor.moveToNext()) {
+                val ord = cursor.getString(ordCol)
+                val cardUri = Uri.withAppendedPath(cardsUri, ord)
+                val values = ContentValues().apply {
+                    put(DroidContract.CardColumns.DECK_ID, deckId)
+                }
+                resolver.update(cardUri, values, null, null)
+            }
+        }
+    }
+
+    override fun getNote(noteId: Long): DroidNote? {
+        val uri = Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString())
+        resolver.query(
+            uri,
+            arrayOf(
+                DroidContract.NoteColumns.ID,
+                DroidContract.NoteColumns.MID,
+                DroidContract.NoteColumns.FLDS,
+                DroidContract.NoteColumns.TAGS
+            ),
+            null, null, null
+        )?.use { cursor ->
+            if (!cursor.moveToNext()) return null
+            return DroidNote(
+                id = cursor.getLong(cursor.getColumnIndex(DroidContract.NoteColumns.ID)),
+                modelId = cursor.getLong(cursor.getColumnIndex(DroidContract.NoteColumns.MID)),
+                fields = splitFields(
+                    cursor.getString(cursor.getColumnIndex(DroidContract.NoteColumns.FLDS)) ?: ""
+                ),
+                tags = cursor.getString(cursor.getColumnIndex(DroidContract.NoteColumns.TAGS))
+                    ?.split(' ')?.filter { it.isNotEmpty() } ?: emptyList()
+            )
+        }
+        return null
+    }
+
+    override fun updateNoteFlds(noteId: Long, fldsJoined: String): Boolean {
+        val uri = Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString())
+        val values = ContentValues().apply {
+            put(DroidContract.NoteColumns.FLDS, fldsJoined)
+        }
+        return resolver.update(uri, values, null, null) > 0
+    }
+
+    override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
+        val out = mutableListOf<Long>()
+        resolver.query(
+            DroidContract.NOTES_URI,
+            arrayOf(DroidContract.NoteColumns.ID),
+            query, null, null
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DroidContract.NoteColumns.ID)
+            while (cursor.moveToNext()) {
+                out.add(cursor.getLong(idCol))
+            }
+        }
+        return out
+    }
+
+    override fun sendSync(ankiDroidPackage: String) {
+        context.startActivity(
+            Intent(DroidContract.SYNC_ACTION)
+                .setPackage(ankiDroidPackage)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
+/** URIs/columns of AnkiDroid's flashcard provider (mirrors FlashCardsContract). */
+object DroidContract {
+    const val AUTHORITY = "com.ichi2.anki.flashcards"
+    const val SPEC_META_DATA_KEY = "com.ichi2.anki.provider.spec"
+    const val SYNC_ACTION = "com.ichi2.anki.DO_SYNC"
+
+    val BASE_URI: Uri = Uri.parse("content://$AUTHORITY")
+    val NOTES_URI: Uri = Uri.withAppendedPath(BASE_URI, "notes")
+    val MODELS_URI: Uri = Uri.withAppendedPath(BASE_URI, "models")
+    val DECKS_URI: Uri = Uri.withAppendedPath(BASE_URI, "decks")
+
+    object NoteColumns {
+        const val ID = "_id"
+        const val MID = "mid"
+        const val FLDS = "flds"
+        const val TAGS = "tags"
+    }
+
+    object ModelColumns {
+        const val ID = "_id"
+        const val NAME = "name"
+        const val FIELD_NAMES = "field_names"
+    }
+
+    object DeckColumns {
+        const val ID = "deck_id"
+        const val NAME = "deck_name"
+    }
+
+    object CardColumns {
+        const val ORD = "ord"
+        const val DECK_ID = "deck_id"
+    }
+}
+
+/** Field separator used by the provider (0x1f, like AddContentApi's Utils). */
+internal const val DROID_FIELD_SEPARATOR = "\u001f"
+
+internal fun joinFields(fields: List<String>): String = fields.joinToString(DROID_FIELD_SEPARATOR)
+
+internal fun splitFields(joined: String): List<String> =
+    if (joined.isEmpty()) emptyList() else joined.split(DROID_FIELD_SEPARATOR)
+
+/**
+ * Orders a note's fields into the model's field order (missing → ""). Pure;
+ * mirrors how AddContentApi callers build the per-model field array.
+ */
+internal fun mapFieldsToModelOrder(
+    noteFields: Map<String, String>,
+    modelFields: List<String>
+): List<String> = modelFields.map { noteFields[it] ?: "" }
+
+/**
+ * Anki browser-syntax duplicate query (mirrors AddContentApi CompatV1's
+ * `<field>:"<key>" note:"<model>"` plus a `deck:"<deck>"` prefix for deck
+ * scopes — note the quoting differs from AnkiConnect's Yomitan note-query,
+ * where the whole `deck:...` is quoted literally).
+ */
+internal fun buildDroidDuplicateQuery(
+    fieldName: String,
+    fieldValue: String,
+    modelName: String,
+    deckName: String?
+): String {
+    val parts = mutableListOf<String>()
+    if (!deckName.isNullOrBlank()) parts.add("deck:\"${escapeDroidQuery(deckName)}\"")
+    if (modelName.isNotBlank()) parts.add("note:\"${escapeDroidQuery(modelName)}\"")
+    parts.add("\"${escapeDroidQuery(fieldName)}\":\"${escapeDroidQuery(fieldValue)}\"")
+    return parts.joinToString(" ")
+}
+
+internal fun escapeDroidQuery(value: String): String = value.replace("\"", "")

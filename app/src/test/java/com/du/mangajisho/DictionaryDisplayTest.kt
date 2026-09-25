@@ -204,8 +204,9 @@ class DictionaryDisplayTest {
             { _, _ -> null },
             { title -> listOf(title) },
             darkMode = true,
-            backgroundColor = "#1E1E1E"
-        ) { _, _ -> null }
+            backgroundColor = "#1E1E1E",
+            mediaLoader = { _, _ -> null }
+        )
     }
 
     @Test
@@ -267,8 +268,9 @@ class DictionaryDisplayTest {
                 { _, name -> if (name == "n") tag else null },
                 { title -> listOf(title) },
                 darkMode = false,
-                backgroundColor = "#ffffff"
-            ) { _, _ -> null }
+                backgroundColor = "#ffffff",
+                mediaLoader = { _, _ -> null }
+            )
         }
         assertTrue(html.contains("data-category=\"partOfSpeech\""))
         assertTrue(html.contains("title=\"noun\""))
@@ -299,8 +301,9 @@ class DictionaryDisplayTest {
                 },
                 { title -> listOf(title) },
                 darkMode = true,
-                backgroundColor = "#1E1E1E"
-            ) { _, _ -> null }
+                backgroundColor = "#1E1E1E",
+                mediaLoader = { _, _ -> null }
+            )
         }
         // One pill for the whole multi-word name, not "priority"+"form".
         assertTrue(html.contains(">$multiWord</span>"))

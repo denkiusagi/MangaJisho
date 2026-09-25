@@ -47,6 +47,9 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     /** Fired when the user picks a new word start; host looks the remainder up. */
     var onAnchorChanged: ((anchorIndex: Int, remainder: String) -> Unit)? = null
 
+    /** Fired when an Anki add button is tapped; host runs the add flow. */
+    var onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
+
     /** Fired after the user saves an edit; host re-anchors and re-looks-up. */
     var onTextEdited: ((String) -> Unit)? = null
 
@@ -215,7 +218,8 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 }
-            }
+            },
+            onAnkiAction = { entry, format -> onAnkiAction?.invoke(entry, format) }
         )
         settings.javaScriptEnabled = false
         settings.textZoom = 100

@@ -13,10 +13,14 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AnkiAddResult
+import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.AnkiRenderContext
 import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +49,14 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
+
+    /**
+     * Results behind the currently shown popup page (plus the query they were
+     * looked up from). Powers the Anki add flow; refreshed by every
+     * [buildResultsHtml] call since all popup pages go through it.
+     */
+    private var popupResults: List<LookupResult> = emptyList()
+    private var popupQuery: String = ""
 
     private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val app get() = application as MangaJishoApp
@@ -274,26 +286,39 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private suspend fun buildResultsHtml(text: String): LookupPage = withContext(Dispatchers.Default) {
         val app = app
+        popupQuery = text
         if (app.dictionaryManager.dictionaries.value.isEmpty()) {
             app.dictionaryManager.importFromZipDir(
                 File(getExternalFilesDir(null), "dictionaries")
             )
         }
         val results = app.dictionaryManager.lookup(text)
+        popupResults = results
         if (results.isEmpty()) {
             return@withContext LookupPage(buildFallbackHtml(text), 0)
         }
         val styles = app.dictionaryManager.getStyles()
+        val ankiSettings = app.ankiManager.settings.value
+        val anki = if (ankiSettings.enable) {
+            AnkiRenderContext(
+                enabled = true,
+                buttonsForEntry = { app.ankiManager.buttonsForEntry(ankiSettings.cardFormats) }
+            )
+        } else {
+            null
+        }
         val html = ResultPageBuilder.build(
             results,
             styles,
             app.dictionaryManager::getTag,
             app.dictionaryManager::getDictionaryMeta,
             darkMode = true,
-            backgroundColor = POPUP_BG
-        ) { dictName, path ->
-            app.dictionaryManager.getMediaFile(dictName, path)
-        }
+            backgroundColor = POPUP_BG,
+            mediaLoader = { dictName, path ->
+                app.dictionaryManager.getMediaFile(dictName, path)
+            },
+            anki = anki
+        )
         LookupPage(html, results.first().matched.length)
     }
 
@@ -391,6 +416,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onLookupTerm = { term ->
             navigatePopupTo(term)
         }
+        view.onAnkiAction = { entry, format ->
+            handleAnkiAdd(entry, format)
+        }
         view.onDrag = { deltaX, deltaY ->
             val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
             val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
@@ -467,12 +495,41 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Runs the Anki add flow for an add-button tap in the popup WebView.
+     * Feedback is a toast (mirrors the Search tab); buttons are left as-is
+     * since duplicate pre-checks are deferred to Phase 2.
+     */
+    private fun handleAnkiAdd(entryIndex: Int, formatIndex: Int) {
+        val entry = popupResults.getOrNull(entryIndex) ?: return
+        val query = popupQuery
+        ocrScope.launch {
+            try {
+                val result = app.ankiManager.addEntry(
+                    entry,
+                    formatIndex,
+                    AnkiNoteContext(fullQuery = query, sentence = query)
+                )
+                val message = when (result) {
+                    is AnkiAddResult.Added -> "Added to Anki"
+                    is AnkiAddResult.AddedDuplicate -> "Added duplicate to Anki"
+                    is AnkiAddResult.Overwritten -> "Overwrote Anki note"
+                    AnkiAddResult.DuplicatePrevented -> "Already in Anki"
+                    is AnkiAddResult.Error -> result.message
+                }
+                toast(message)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Anki add failed", e)
+                toast("Anki add failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /**
      * Follows an internal dictionary link ("see also") inside the open popup:
      * looks the term up and pushes the new result page onto the popup's local
      * back-stack (the top-left back button pops it).
      */
-    private fun navigatePopupTo(term: String) {
-        val view = dictionaryPopupView ?: return
+    private fun navigatePopupTo(term: String) {        val view = dictionaryPopupView ?: return
         ocrScope.launch {
             try {
                 val page = buildResultsHtml(term)

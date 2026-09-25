@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,15 @@ fun SearchScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val html = state.html
+    val ankiMessage by viewModel.ankiMessage.collectAsState()
+    val toastContext = LocalContext.current
+    LaunchedEffect(ankiMessage) {
+        val message = ankiMessage
+        if (message != null) {
+            Toast.makeText(toastContext, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearAnkiMessage()
+        }
+    }
 
     // Keep the dictionary page background in sync with the app theme so the
     // WebView never pops a different color on first load.
@@ -170,7 +180,11 @@ fun SearchScreen(
                         .weight(1f)
                         .clipToBounds()
                 ) {
-                    ResultWebView(html, onLookupTerm = viewModel::onLinkLookup)
+                    ResultWebView(
+                        html,
+                        onLookupTerm = viewModel::onLinkLookup,
+                        onAnkiAction = viewModel::onAnkiAdd
+                    )
                     when {
                         state.searching -> {
                             Box(
@@ -225,10 +239,12 @@ fun SearchScreen(
 fun ResultWebView(
     html: String?,
     onLookupTerm: (String) -> Unit,
+    onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val latestLookup = rememberUpdatedState(onLookupTerm)
+    val latestAnki = rememberUpdatedState(onAnkiAction)
     val webView = remember {
         WebView(context).apply {
             webViewClient = DictionaryWebViewClient(
@@ -237,7 +253,8 @@ fun ResultWebView(
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
-                }
+                },
+                onAnkiAction = { entry, format -> latestAnki.value?.invoke(entry, format) }
             )
             settings.javaScriptEnabled = false
             settings.textZoom = 100

@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AnkiManager
+import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.AnkiRenderContext
 import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.dictionary.ImportedDictionary
@@ -15,6 +18,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,6 +40,13 @@ class SearchViewModel(
 ) : ViewModel() {
 
     private val manager: DictionaryManager = (context.applicationContext as MangaJishoApp).dictionaryManager
+
+    private val ankiManager: AnkiManager = (context.applicationContext as MangaJishoApp).ankiManager
+
+    /** Latest Anki add feedback (toast text); null when nothing to show. */
+    val ankiMessage = ankiManager.lastResult
+
+    fun clearAnkiMessage() = ankiManager.clearResult()
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
@@ -61,6 +73,20 @@ class SearchViewModel(
             manager.importProgress.collect { progress ->
                 _uiState.value = _uiState.value.copy(importProgress = progress)
             }
+        }
+        viewModelScope.launch {
+            // Re-render results when Anki enable/formats change (e.g. the user
+            // turns Anki on in Settings while results are showing), so the add
+            // buttons appear without needing a fresh search.
+            ankiManager.settings
+                .map { it.enable to it.cardFormats }
+                .distinctUntilChanged()
+                .collect {
+                    val state = _uiState.value
+                    if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                        _uiState.value = state.copy(html = buildHtml(state.results))
+                    }
+                }
         }
     }
 
@@ -156,16 +182,44 @@ fun loadDictionaries() {
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         return withContext(Dispatchers.Default) {
             val styles = manager.getStyles()
+            val ankiSettings = ankiManager.settings.value
+            val anki = if (ankiSettings.enable) {
+                AnkiRenderContext(
+                    enabled = true,
+                    buttonsForEntry = { ankiManager.buttonsForEntry(ankiSettings.cardFormats) }
+                )
+            } else {
+                null
+            }
             ResultPageBuilder.build(
                 results,
                 styles,
                 manager::getTag,
                 manager::getDictionaryMeta,
                 darkMode,
-                backgroundColor
-            ) { dictName, path ->
-                manager.getMediaFile(dictName, path)
-            }
+                backgroundColor,
+                mediaLoader = { dictName, path ->
+                    manager.getMediaFile(dictName, path)
+                },
+                anki = anki
+            )
+        }
+    }
+
+    /**
+     * Handles an Anki add-button tap from the results WebView (wired through
+     * `DictionaryWebViewClient.onAnkiAction`). Feedback surfaces via
+     * [ankiMessage]; buttons stay as-is (duplicate pre-checks are Phase 2).
+     */
+    fun onAnkiAdd(entryIndex: Int, formatIndex: Int) {
+        val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        val query = _uiState.value.query
+        viewModelScope.launch {
+            ankiManager.addEntry(
+                entry,
+                formatIndex,
+                AnkiNoteContext(fullQuery = query, sentence = query)
+            )
         }
     }
 

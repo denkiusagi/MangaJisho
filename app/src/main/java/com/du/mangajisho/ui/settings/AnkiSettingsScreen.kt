@@ -1,0 +1,778 @@
+package com.du.mangajisho.ui.settings
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AddNoteIcon
+import com.du.mangajisho.anki.AnkiBackendKind
+import com.du.mangajisho.anki.AnkiCardFormat
+import com.du.mangajisho.anki.AnkiField
+import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.backend.AnkiDroidBackend
+import com.du.mangajisho.anki.CardFormatType
+import com.du.mangajisho.anki.DisplayTagsAndFlags
+import com.du.mangajisho.anki.DuplicateBehavior
+import com.du.mangajisho.anki.DuplicateScope
+import com.du.mangajisho.anki.NoteGuiMode
+import com.du.mangajisho.anki.OverwriteMode
+import kotlinx.coroutines.launch
+
+/**
+ * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
+ * settings: Connection, Card formats (≤5, deck/model pickers fed by the live
+ * backend, per-field `{marker}` templates + overwrite mode), Duplicates, Tags,
+ * Advanced. Everything persists through `AnkiManager.updateSettings`.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AnkiSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val manager = remember {
+        (context.applicationContext as MangaJishoApp).ankiManager
+    }
+    val settings by manager.settings.collectAsState()
+    val status by manager.status.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var decks by remember { mutableStateOf<List<String>?>(null) }
+    var models by remember { mutableStateOf<List<String>?>(null) }
+    var modelFields by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var listsLoading by remember { mutableStateOf(false) }
+    var listsError by remember { mutableStateOf<String?>(null) }
+
+    fun refreshLists() {
+        scope.launch {
+            listsLoading = true
+            listsError = null
+            try {
+                decks = manager.getDecks()
+                models = manager.getModels()
+            } catch (e: Exception) {
+                listsError = e.message
+            } finally {
+                listsLoading = false
+            }
+        }
+    }
+
+    fun refreshFields(model: String) {
+        if (model.isBlank() || modelFields.containsKey(model)) return
+        scope.launch {
+            try {
+                modelFields = modelFields + (model to manager.getModelFields(model))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun update(next: AnkiSettings) = manager.updateSettings(next)
+
+    SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Enable + connection ------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Enable Anki integration") },
+                        supportingContent = { Text("Show add buttons in dictionary results") },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.enable,
+                                onCheckedChange = { update(settings.copy(enable = it)) }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Backend", style = MaterialTheme.typography.titleSmall)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            val options = listOf(
+                                AnkiBackendKind.AUTO to "Auto",
+                                AnkiBackendKind.ANKIDROID to "AnkiDroid",
+                                AnkiBackendKind.ANKICONNECT to "AnkiConnect"
+                            )
+                            options.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = settings.backend == value,
+                                    onClick = { update(settings.copy(backend = value)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                    icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                        if (settings.backend != AnkiBackendKind.ANKIDROID) {
+                            OutlinedTextField(
+                                value = settings.server,
+                                onValueChange = { update(settings.copy(server = it)) },
+                                label = { Text("AnkiConnect server") },
+                                placeholder = { Text("http://127.0.0.1:8765") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            var showKey by remember { mutableStateOf(false) }
+                            OutlinedTextField(
+                                value = settings.apiKey,
+                                onValueChange = { update(settings.copy(apiKey = it)) },
+                                label = { Text("API key (optional)") },
+                                singleLine = true,
+                                visualTransformation = if (showKey) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    OutlinedButton(onClick = { showKey = !showKey }) {
+                                        Text(if (showKey) "Hide" else "Show")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            AnkiDroidAccessRow()
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledTonalButton(
+                                onClick = { scope.launch { manager.testConnection() } },
+                                enabled = !status.checking
+                            ) {
+                                Text(if (status.checking) "Testing…" else "Test connection")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                status.message
+                                    ?: if (status.connected) "Connected" else "Not tested",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (status.connected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Card formats ---------------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Card formats", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "One add button per format (max 5). A format needs a deck and a model before its button appears.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { refreshLists() },
+                            enabled = !listsLoading
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Load decks and models")
+                        }
+                    }
+                    if (listsLoading) {
+                        Text(
+                            "Loading decks and models…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    listsError?.let {
+                        Text(
+                            "Could not load decks/models: $it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    settings.cardFormats.forEachIndexed { index, format ->
+                        CardFormatEditor(
+                            format = format,
+                            decks = decks,
+                            models = models,
+                            modelFields = modelFields[format.model],
+                            onLoadFields = { refreshFields(format.model) },
+                            onChange = { next ->
+                                val list = settings.cardFormats.toMutableList()
+                                list[index] = next
+                                update(settings.copy(cardFormats = list))
+                            },
+                            onDelete = {
+                                update(
+                                    settings.copy(
+                                        cardFormats = settings.cardFormats.filterIndexed { i, _ -> i != index }
+                                    )
+                                )
+                            },
+                            showDelete = settings.cardFormats.size > 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (settings.cardFormats.size < 5) {
+                                update(
+                                    settings.copy(
+                                        cardFormats = settings.cardFormats +
+                                            AnkiCardFormat(name = "Card ${settings.cardFormats.size + 1}")
+                                    )
+                                )
+                            }
+                        },
+                        enabled = settings.cardFormats.size < 5
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add card format")
+                    }
+                }
+            }
+
+            // Duplicates ------------------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Check for duplicates") },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.checkForDuplicates,
+                                onCheckedChange = { update(settings.copy(checkForDuplicates = it)) }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Duplicate scope", style = MaterialTheme.typography.titleSmall)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            val options = listOf(
+                                DuplicateScope.COLLECTION to "Collection",
+                                DuplicateScope.DECK to "Deck",
+                                DuplicateScope.DECK_ROOT to "Deck root"
+                            )
+                            options.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = settings.duplicateScope == value,
+                                    onClick = { update(settings.copy(duplicateScope = value)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                    icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                        Text("When a duplicate is found", style = MaterialTheme.typography.titleSmall)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            val options = listOf(
+                                DuplicateBehavior.NEW to "Add new",
+                                DuplicateBehavior.OVERWRITE to "Overwrite",
+                                DuplicateBehavior.PREVENT to "Prevent"
+                            )
+                            options.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = settings.duplicateBehavior == value,
+                                    onClick = { update(settings.copy(duplicateBehavior = value)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                    icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
+                                ) {
+                                    Text(label, maxLines = 1)
+                                }
+                            }
+                        }
+                        ListItem(
+                            headlineContent = { Text("Check all note types") },
+                            supportingContent = { Text("Otherwise only duplicates of the same model count") },
+                            trailingContent = {
+                                Switch(
+                                    checked = settings.checkAllModels,
+                                    onCheckedChange = { update(settings.copy(checkAllModels = it)) }
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Tags -------------------------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Card tags", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = settings.tags.joinToString(", "),
+                        onValueChange = { raw ->
+                            update(
+                                settings.copy(
+                                    tags = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                                )
+                            )
+                        },
+                        label = { Text("Tags (comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Tag display in results", style = MaterialTheme.typography.titleSmall)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            DisplayTagsAndFlags.NEVER to "Never",
+                            DisplayTagsAndFlags.ALWAYS to "Always",
+                            DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.displayTagsAndFlags == value,
+                                onClick = { update(settings.copy(displayTagsAndFlags = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Advanced ---------------------------------------------------------------
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Suspend new cards") },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.suspendNewCards,
+                                onCheckedChange = { update(settings.copy(suspendNewCards = it)) }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        headlineContent = { Text("Sync after adding") },
+                        supportingContent = { Text("Force Anki sync after each note") },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.forceSync,
+                                onCheckedChange = { update(settings.copy(forceSync = it)) }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Note viewer", style = MaterialTheme.typography.titleSmall)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            val options = listOf(
+                                NoteGuiMode.BROWSE to "Browse",
+                                NoteGuiMode.EDIT to "Edit"
+                            )
+                            options.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = settings.noteGuiMode == value,
+                                    onClick = { update(settings.copy(noteGuiMode = value)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                    icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        }
+                        Text(
+                            "Screenshot (Phase 2)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf("png", "jpeg").forEachIndexed { index, value ->
+                                SegmentedButton(
+                                    selected = settings.screenshotFormat == value,
+                                    onClick = { update(settings.copy(screenshotFormat = value)) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, 2),
+                                    icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
+                                ) {
+                                    Text(value)
+                                }
+                            }
+                        }
+                        Text("Quality: ${settings.screenshotQuality}")
+                        Slider(
+                            value = settings.screenshotQuality.toFloat(),
+                            onValueChange = {
+                                update(settings.copy(screenshotQuality = it.toInt().coerceIn(1, 100)))
+                            },
+                            valueRange = 1f..100f
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CardFormatEditor(
+    format: AnkiCardFormat,
+    decks: List<String>?,
+    models: List<String>?,
+    modelFields: List<String>?,
+    onLoadFields: () -> Unit,
+    onChange: (AnkiCardFormat) -> Unit,
+    onDelete: () -> Unit,
+    showDelete: Boolean
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = format.name,
+                    onValueChange = { onChange(format.copy(name = it)) },
+                    label = { Text("Format name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (showDelete) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Delete ${format.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            NameDropdown(
+                label = "Deck",
+                value = format.deck,
+                options = decks,
+                onValueChange = { onChange(format.copy(deck = it)) }
+            )
+            NameDropdown(
+                label = "Model (note type)",
+                value = format.model,
+                options = models,
+                onValueChange = { onChange(format.copy(model = it)) }
+            )
+            if (modelFields != null && modelFields.isNotEmpty()) {
+                Text(
+                    "Model fields: ${modelFields.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (format.model.isNotBlank()) {
+                OutlinedButton(onClick = onLoadFields) {
+                    Text("Load model fields")
+                }
+            }
+            format.fields.forEach { (fieldName, field) ->
+                FieldEditor(
+                    fieldName = fieldName,
+                    field = field,
+                    onChange = { next ->
+                        onChange(format.copy(fields = format.fields + (fieldName to next)))
+                    },
+                    onRename = { nextName ->
+                        if (nextName.isNotBlank() && !format.fields.containsKey(nextName)) {
+                            val reordered = LinkedHashMap<String, AnkiField>()
+                            format.fields.forEach { (k, v) ->
+                                if (k == fieldName) reordered[nextName] = v else reordered[k] = v
+                            }
+                            onChange(format.copy(fields = reordered))
+                        }
+                    },
+                    onDelete = {
+                        onChange(format.copy(fields = format.fields - fieldName))
+                    }
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val base = "Field ${format.fields.size + 1}"
+                    var name = base
+                    var n = 2
+                    while (format.fields.containsKey(name)) {
+                        name = "$base $n"
+                        n++
+                    }
+                    onChange(format.copy(fields = format.fields + (name to AnkiField("{expression}"))))
+                }
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Add field")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NameDropdown(
+    label: String,
+    value: String,
+    options: List<String>?,
+    onValueChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded && options != null,
+        onExpandedChange = { expanded = it }
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {
+                onValueChange(it)
+                expanded = true
+            },
+            label = { Text(label) },
+            singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(MenuAnchorType.PrimaryEditable)
+        )
+        if (options != null) {
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                val query = value.trim().lowercase()
+                options
+                    .filter { query.isEmpty() || it.lowercase().contains(query) }
+                    .take(50)
+                    .forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option) },
+                            onClick = {
+                                onValueChange(option)
+                                expanded = false
+                            }
+                        )
+                    }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FieldEditor(
+    fieldName: String,
+    field: AnkiField,
+    onChange: (AnkiField) -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = fieldName,
+                onValueChange = onRename,
+                label = { Text("Field") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Delete field $fieldName",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        OutlinedTextField(
+            value = field.value,
+            onValueChange = { onChange(field.copy(value = it)) },
+            label = { Text("Template ({markers})") },
+            minLines = 1,
+            modifier = Modifier.fillMaxWidth()
+        )
+        var modesExpanded by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = modesExpanded,
+            onExpandedChange = { modesExpanded = it }
+        ) {
+            OutlinedTextField(
+                value = "On overwrite: ${field.overwriteMode.name.lowercase()}",
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+            )
+            ExposedDropdownMenu(
+                expanded = modesExpanded,
+                onDismissRequest = { modesExpanded = false }
+            ) {
+                OverwriteMode.values().forEach { mode ->
+                    DropdownMenuItem(
+                        text = { Text(mode.name.lowercase()) },
+                        onClick = {
+                            onChange(field.copy(overwriteMode = mode))
+                            modesExpanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * AnkiDroid access status + runtime permission request. The flashcard
+ * provider needs `READ_WRITE_DATABASE` (runtime-granted on M+) and the user
+ * must enable Settings → Advanced → AnkiDroid API inside AnkiDroid itself.
+ */
+@Composable
+private fun AnkiDroidAccessRow() {
+    val context = LocalContext.current
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val installed = remember(refreshTick) {
+        refreshTick
+        AnkiDroidBackend.isAnkiDroidInstalled(context)
+    }
+    val granted = remember(refreshTick) {
+        refreshTick
+        installed && AnkiDroidBackend.hasReadWritePermission(context)
+    }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        refreshTick++
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            !installed -> Text(
+                "AnkiDroid is not installed — install it, or switch to AnkiConnect.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            granted -> Text(
+                "AnkiDroid access granted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            else -> {
+                Text(
+                    "AnkiDroid is installed but MangaJisho cannot access it yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilledTonalButton(
+                    onClick = { launcher.launch(AnkiDroidBackend.READ_WRITE_PERMISSION) }
+                ) {
+                    Text("Grant access")
+                }
+            }
+        }
+        Text(
+            "If adds still fail, enable Settings → Advanced → AnkiDroid API inside AnkiDroid.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+// Local copy of the private SettingsScreen scaffold (same layout, avoids
+// making the shared one public for a single new screen).
+@Composable
+private fun SettingsScaffoldLocal(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    androidx.compose.material3.Scaffold { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
+                )
+        ) {
+            com.du.mangajisho.ui.ScreenHeader(title = title, onBack = onBack)
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Suppress("unused")
+private fun defaultFormatTypes(): List<CardFormatType> = CardFormatType.values().toList()
