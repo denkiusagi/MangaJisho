@@ -16,7 +16,10 @@ package com.du.mangajisho.anki
  * All seven [AddNoteIcon] styles share one plus glyph (inline SVG,
  * `currentColor`); only the container differs. Colors mirror Yomitan's
  * duplicate states: green (add), purple (add-duplicate), orange
- * (overwrite), grayscale (disabled/unknown).
+ * (overwrite), grayscale (disabled/unknown). [ButtonMode.ADDED] renders a
+ * note-card icon (non-clickable; opens the card in a later step) with,
+ * when [Button.addAnyway] is set, a dotted connector down to a small add
+ * button that runs the normal add flow (honoring duplicate behavior).
  */
 object AnkiButtonRenderer {
 
@@ -25,16 +28,53 @@ object AnkiButtonRenderer {
 
     /** Shared plus glyph: 2.4px rounded strokes on a 16px grid. */
     private const val PLUS_SVG =
-        "<svg class=\"mj-anki-plus\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">" +
+        "<svg class=\"mj-anki-glyph\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">" +
             "<path d=\"M8 2.5v11M2.5 8h11\" fill=\"none\" stroke=\"currentColor\"" +
             " stroke-width=\"2.4\" stroke-linecap=\"round\"/></svg>"
+
+    /** Note-card glyph for the ADDED state: same grid/weight as [PLUS_SVG]. */
+    private const val CARD_SVG =
+        "<svg class=\"mj-anki-glyph\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">" +
+            "<rect x=\"3\" y=\"2.5\" width=\"10\" height=\"11\" rx=\"1.5\" fill=\"none\"" +
+            " stroke=\"currentColor\" stroke-width=\"1.8\"/>" +
+            "<path d=\"M5.5 6h5M5.5 8.5h5M5.5 11h3\" fill=\"none\" stroke=\"currentColor\"" +
+            " stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg>"
 
     data class Button(
         val formatIndex: Int,
         val state: AnkiButtonState,
         val formatName: String,
-        val icon: AddNoteIcon
+        val icon: AddNoteIcon,
+        /**
+         * Add-anyway mode for the small button under an ADDED icon
+         * (ADD_DUPLICATE/OVERWRITE); null = no sub-button.
+         */
+        val addAnyway: ButtonMode? = null
     )
+
+    /**
+     * Builds buttons for one entry: one per configured card format. Without
+     * [states] every button renders UNKNOWN (fast first paint); hosts pass
+     * the per-format states from the deck probe to re-render with live
+     * duplicate states. States match by `formatIndex`, not list position
+     * (the states list omits unconfigured/unprobed formats).
+     */
+    fun buttonsForEntry(
+        formats: List<AnkiCardFormat>,
+        states: List<AnkiButtonState>? = null
+    ): List<Button> =
+        formats.mapIndexedNotNull { index, format ->
+            if (!format.isConfigured()) return@mapIndexedNotNull null
+            val state = states?.firstOrNull { it.formatIndex == index }
+                ?: AnkiButtonState(index, ButtonMode.UNKNOWN, disabled = false)
+            Button(
+                formatIndex = index,
+                state = state,
+                formatName = format.name,
+                icon = format.icon,
+                addAnyway = state.addAnyway
+            )
+        }
 
     /** Pure URL parsing (JVM-testable, no Android APIs). */
     fun parseAnkiAction(url: String): Pair<Int, Int>? {
@@ -79,6 +119,10 @@ object AnkiButtonRenderer {
             ButtonMode.OVERWRITE -> "overwrite"
             ButtonMode.DISABLED -> "disabled"
             ButtonMode.UNKNOWN -> "unknown"
+            ButtonMode.ADDED -> "added"
+        }
+        if (button.state.mode == ButtonMode.ADDED) {
+            return renderAdded(entryIndex, button, modeAttr)
         }
         val title = "Add to Anki (${escapeAttr(button.formatName)})"
         val attrs = "class=\"mj-anki-button\" data-mode=\"$modeAttr\"" +
@@ -89,6 +133,34 @@ object AnkiButtonRenderer {
             val href = "$SCHEME://$HOST_ADD?entry=$entryIndex&format=${button.formatIndex}"
             "<a $attrs href=\"$href\">$PLUS_SVG</a>"
         }
+    }
+
+    /**
+     * ADDED stack: note-card icon (no click function yet — opens the card in
+     * a later step), a dotted connector, and optionally the small add-anyway
+     * button running the normal add flow (duplicate behavior applies).
+     */
+    private fun renderAdded(entryIndex: Int, button: Button, modeAttr: String): String {
+        val title = "Already in Anki (${escapeAttr(button.formatName)})"
+        val sb = StringBuilder()
+        sb.append("<span class=\"mj-anki-stack\">")
+        sb.append("<span class=\"mj-anki-button\" data-mode=\"$modeAttr\"")
+        sb.append(" data-icon=\"${button.icon.name}\" title=\"$title\">$CARD_SVG</span>")
+        button.addAnyway?.let { anyway ->
+            val anywayAttr = when (anyway) {
+                ButtonMode.ADD_DUPLICATE -> "add-duplicate"
+                ButtonMode.OVERWRITE -> "overwrite"
+                else -> "add"
+            }
+            val href = "$SCHEME://$HOST_ADD?entry=$entryIndex&format=${button.formatIndex}"
+            sb.append("<span class=\"mj-anki-dots\"></span>")
+            sb.append("<a class=\"mj-anki-button mj-anki-add-anyway\" data-mode=\"$anywayAttr\"")
+            sb.append(" data-icon=\"${button.icon.name}\"")
+            sb.append(" title=\"Add to Anki (${escapeAttr(button.formatName)})\"")
+            sb.append(" href=\"$href\">$PLUS_SVG</a>")
+        }
+        sb.append("</span>")
+        return sb.toString()
     }
 
     private fun escapeAttr(s: String): String = buildString {

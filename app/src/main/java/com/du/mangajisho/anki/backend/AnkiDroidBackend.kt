@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import com.du.mangajisho.anki.AnkiLog
 import com.du.mangajisho.anki.AnkiNote
 import com.du.mangajisho.anki.DuplicateScope
 import kotlinx.coroutines.Dispatchers
@@ -127,9 +128,15 @@ class AnkiDroidBackend(
         } else {
             getRootDeckName(note.deckName).takeIf { it.isNotBlank() }
         }
-        provider.findNoteIdsByBrowserQuery(
-            buildDroidDuplicateQuery(first.key, first.value, note.modelName, deck)
-        )
+        val query = buildDroidDuplicateQuery(first.key, first.value, note.modelName, deck)
+        try {
+            provider.findNoteIdsByBrowserQuery(query).also {
+                AnkiLog.d(TAG, "findDuplicates scope=$scope query=[$query] -> ${it.size} hits")
+            }
+        } catch (e: Exception) {
+            AnkiLog.w(TAG, "findDuplicates scope=$scope query=[$query] failed", e)
+            throw e
+        }
     }
 
     override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = io {
@@ -210,6 +217,7 @@ class AnkiDroidBackend(
     companion object {
         const val ANKIDROID_PACKAGE = "com.ichi2.anki"
         const val READ_WRITE_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
+        private const val TAG = "AnkiDroid"
 
         fun isAnkiDroidInstalled(context: Context): Boolean = try {
             @Suppress("DEPRECATION")
@@ -518,10 +526,15 @@ internal fun buildDroidDuplicateQuery(
     modelName: String,
     deckName: String?
 ): String {
+    // Yomitan's whole-term quoting (`"deck:X" "note:Y" "field:value"`): each
+    // term is quoted so spaces/specials survive, and Anki still parses the
+    // deck:/note:/field: prefixes inside the quotes (same shape Yomitan sends
+    // AnkiConnect). Quoting ONLY the field name (`"field":value`) matches
+    // nothing on-device — verified against real AnkiDroid data.
     val parts = mutableListOf<String>()
-    if (!deckName.isNullOrBlank()) parts.add("deck:\"${escapeDroidQuery(deckName)}\"")
-    if (modelName.isNotBlank()) parts.add("note:\"${escapeDroidQuery(modelName)}\"")
-    parts.add("\"${escapeDroidQuery(fieldName)}\":\"${escapeDroidQuery(fieldValue)}\"")
+    if (!deckName.isNullOrBlank()) parts.add("\"deck:${escapeDroidQuery(deckName)}\"")
+    if (modelName.isNotBlank()) parts.add("\"note:${escapeDroidQuery(modelName)}\"")
+    parts.add("\"${escapeDroidQuery(fieldName)}:${escapeDroidQuery(fieldValue)}\"")
     return parts.joinToString(" ")
 }
 

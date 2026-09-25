@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AnkiAddResult
+import com.du.mangajisho.anki.AnkiButtonState
+import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiRenderContext
@@ -57,6 +60,14 @@ class SearchViewModel(
 
     private var searchJob: Job? = null
 
+    /**
+     * Last deck-probe result for the shown results (entry index → per-format
+     * button states). Reset on every search so UNKNOWN paints first and stale
+     * indices never leak into new results; the probe re-renders when done.
+     */
+    private var ankiStates: Map<Int, List<AnkiButtonState>> = emptyMap()
+    private var ankiRefreshJob: Job? = null
+
     /** Previous queries from followed dictionary links (for the back button). */
     private val queryHistory = ArrayDeque<String>()
 
@@ -77,14 +88,17 @@ class SearchViewModel(
         viewModelScope.launch {
             // Re-render results when Anki enable/formats change (e.g. the user
             // turns Anki on in Settings while results are showing), so the add
-            // buttons appear without needing a fresh search.
+            // buttons appear without needing a fresh search. States are
+            // re-probed because the formats (and their decks) may differ.
             ankiManager.settings
                 .map { it.enable to it.cardFormats }
                 .distinctUntilChanged()
                 .collect {
                     val state = _uiState.value
                     if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                        ankiStates = emptyMap()
                         _uiState.value = state.copy(html = buildHtml(state.results))
+                        refreshAnkiStates(state.results, state.query)
                     }
                 }
         }
@@ -159,6 +173,8 @@ fun loadDictionaries() {
 
     private fun search(query: String) {
         searchJob?.cancel()
+        ankiRefreshJob?.cancel()
+        ankiStates = emptyMap()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             _uiState.value = _uiState.value.copy(searching = false, results = emptyList(), html = null)
@@ -173,6 +189,26 @@ fun loadDictionaries() {
                 results = results,
                 html = html
             )
+            refreshAnkiStates(results, trimmed)
+        }
+    }
+
+    /**
+     * Deck-probe refresh for the shown results: checks every entry against
+     * each button's own deck, then re-renders with live states (ADDED check
+     * where the expression is already in that deck). Late results from a
+     * superseded search are dropped by identity check + job cancellation.
+     */
+    private fun refreshAnkiStates(results: List<LookupResult>, query: String) {
+        ankiRefreshJob?.cancel()
+        ankiRefreshJob = viewModelScope.launch {
+            val states = ankiManager.refreshDuplicateStates(
+                results,
+                AnkiNoteContext(fullQuery = query, sentence = query)
+            )
+            if (_uiState.value.results !== results || states.isEmpty()) return@launch
+            ankiStates = states
+            _uiState.value = _uiState.value.copy(html = buildHtml(results))
         }
     }
 
@@ -183,10 +219,13 @@ fun loadDictionaries() {
         return withContext(Dispatchers.Default) {
             val styles = manager.getStyles()
             val ankiSettings = ankiManager.settings.value
+            val states = ankiStates
             val anki = if (ankiSettings.enable) {
                 AnkiRenderContext(
                     enabled = true,
-                    buttonsForEntry = { ankiManager.buttonsForEntry(ankiSettings.cardFormats) }
+                    buttonsForEntry = { entryIndex ->
+                        ankiManager.buttonsForEntry(ankiSettings.cardFormats, states[entryIndex])
+                    }
                 )
             } else {
                 null
@@ -209,18 +248,40 @@ fun loadDictionaries() {
     /**
      * Handles an Anki add-button tap from the results WebView (wired through
      * `DictionaryWebViewClient.onAnkiAction`). Feedback surfaces via
-     * [ankiMessage]; buttons stay as-is (duplicate pre-checks are Phase 2).
+     * [ankiMessage]. A successful add proves presence, so the button flips to
+     * ADDED immediately instead of waiting for the next probe.
      */
     fun onAnkiAdd(entryIndex: Int, formatIndex: Int) {
         val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
         val query = _uiState.value.query
         viewModelScope.launch {
-            ankiManager.addEntry(
+            when (ankiManager.addEntry(
                 entry,
                 formatIndex,
                 AnkiNoteContext(fullQuery = query, sentence = query)
-            )
+            )) {
+                is AnkiAddResult.Added,
+                is AnkiAddResult.AddedDuplicate,
+                is AnkiAddResult.Overwritten,
+                AnkiAddResult.DuplicatePrevented -> flipToAdded(entryIndex, formatIndex, entry)
+                is AnkiAddResult.Error -> Unit
+            }
         }
+    }
+
+    /** Marks one button ADDED after its note proved present (added/present). */
+    private suspend fun flipToAdded(entryIndex: Int, formatIndex: Int, entry: LookupResult) {
+        val current = _uiState.value
+        if (current.results.getOrNull(entryIndex) !== entry) return
+        val (mode, anyway) = AnkiDuplicateChecker.presentModes(
+            ankiManager.settings.value.duplicateBehavior
+        )
+        val cells = ankiStates[entryIndex].orEmpty().toMutableList()
+        val cell = AnkiButtonState(formatIndex, mode, false, anyway)
+        val at = cells.indexOfFirst { it.formatIndex == formatIndex }
+        if (at >= 0) cells[at] = cell else cells.add(cell)
+        ankiStates = ankiStates + (entryIndex to cells)
+        _uiState.value = current.copy(html = buildHtml(current.results))
     }
 
     companion object {

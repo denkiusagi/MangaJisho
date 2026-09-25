@@ -255,6 +255,51 @@ class DictionaryDisplayTest {
     }
 
     @Test
+    fun ankiAddedStackSitsInEntryHeader() {
+        val html = runBlocking {
+            ResultPageBuilder.build(
+                listOf(sampleResult()),
+                emptyMap(),
+                { _, _ -> null },
+                { title -> listOf(title) },
+                darkMode = true,
+                backgroundColor = "#1E1E1E",
+                mediaLoader = { _, _ -> null },
+                anki = com.du.mangajisho.anki.AnkiRenderContext(
+                    enabled = true,
+                    buttonsForEntry = {
+                        listOf(
+                            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                                0,
+                                com.du.mangajisho.anki.AnkiButtonState(
+                                    0,
+                                    com.du.mangajisho.anki.ButtonMode.ADDED,
+                                    disabled = false,
+                                    addAnyway = com.du.mangajisho.anki.ButtonMode.ADD_DUPLICATE
+                                ),
+                                "MangaJisho",
+                                com.du.mangajisho.anki.AddNoteIcon.FILLED,
+                                addAnyway = com.du.mangajisho.anki.ButtonMode.ADD_DUPLICATE
+                            )
+                        )
+                    }
+                )
+            )
+        }
+        // Yomitan position: actions first inside the entry header.
+        val actionsAt = html.indexOf("<div class=\"actions\">")
+        val headwordAt = html.indexOf("<div class=\"headword-list\"")
+        assertTrue(actionsAt >= 0 && actionsAt < headwordAt)
+        // Stack markup + supporting CSS ship with the page.
+        assertTrue(html.contains("class=\"mj-anki-stack\""))
+        assertTrue(html.contains("class=\"mj-anki-dots\""))
+        assertTrue(html.contains("mj-anki-add-anyway"))
+        assertTrue(html.contains(".mj-anki-stack {"))
+        assertTrue(html.contains(".mj-anki-dots {"))
+        assertTrue(html.contains(".mj-anki-button.mj-anki-add-anyway {"))
+    }
+
+    @Test
     fun tagsResolveAgainstTagBank() {        val tag = DictionaryTagInfo("n", "partOfSpeech", 0, "noun", 0)
         val result = sampleResult().copy(
             term = sampleResult().term.copy(

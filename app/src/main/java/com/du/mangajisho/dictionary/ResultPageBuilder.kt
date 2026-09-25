@@ -980,7 +980,12 @@ object ResultPageBuilder {
             --mj-anki-container: rgba(138, 138, 145, 0.16);
             cursor: default;
         }
-        .mj-anki-plus {
+        .mj-anki-button[data-mode=added] {
+            --mj-anki-color: #5cb85c;
+            --mj-anki-container: rgba(92, 184, 92, 0.16);
+            cursor: default;
+        }
+        .mj-anki-glyph {
             width: 12px;
             height: 12px;
             display: block;
@@ -1009,7 +1014,7 @@ object ResultPageBuilder {
             border-radius: 3px;
             transform: rotate(45deg);
         }
-        .mj-anki-button[data-icon=DIAMOND] .mj-anki-plus {
+        .mj-anki-button[data-icon=DIAMOND] .mj-anki-glyph {
             width: 10px;
             height: 10px;
             transform: rotate(-45deg);
@@ -1027,12 +1032,33 @@ object ResultPageBuilder {
         .mj-anki-button[data-icon=MINIMAL] {
             color: var(--mj-anki-color);
         }
-        .mj-anki-button[data-icon=MINIMAL] .mj-anki-plus {
+        .mj-anki-button[data-icon=MINIMAL] .mj-anki-glyph {
             width: 14px;
             height: 14px;
         }
-        span.mj-anki-button {
+        span.mj-anki-button[data-mode=disabled] {
             opacity: 0.45;
+        }
+        /* ADDED stack: note-card icon, dotted connector, small add-anyway
+           button (a Yomitan-style vertical mini-column). */
+        .mj-anki-stack {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .mj-anki-dots {
+            width: 0;
+            height: 8px;
+            border-left: 2px dotted var(--text-color-light3);
+            margin: 1px 0;
+        }
+        .mj-anki-button.mj-anki-add-anyway {
+            width: 18px;
+            height: 18px;
+        }
+        .mj-anki-button.mj-anki-add-anyway .mj-anki-glyph {
+            width: 10px;
+            height: 10px;
         }
 
         ${scopedCss}

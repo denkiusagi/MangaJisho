@@ -1,5 +1,6 @@
 package com.du.mangajisho.anki
 
+import com.du.mangajisho.anki.backend.AnkiBackend
 import com.du.mangajisho.anki.backend.buildDuplicateQuery
 
 /**
@@ -30,20 +31,38 @@ object AnkiDuplicateChecker {
     }
 
     /**
-     * Computes the per-button state: disabled when Anki refuses the note,
-     * add/duplicate/overwrite from existing IDs + duplicate behavior.
+     * States for an expression already present in the button's deck: the
+     * terminal ADDED icon plus, when the duplicate behavior allows another
+     * tap, the add-anyway mode (ADD_DUPLICATE = purple, OVERWRITE = orange;
+     * null under PREVENT, where no sub-button is offered).
      */
-    fun resolveState(
-        canAdd: Boolean?,
-        duplicateIds: List<Long>,
-        behavior: DuplicateBehavior
-    ): ButtonMode {
-        if (canAdd == false) return ButtonMode.DISABLED
-        if (duplicateIds.isEmpty()) return ButtonMode.ADD
-        return when (behavior) {
+    fun presentModes(behavior: DuplicateBehavior): Pair<ButtonMode, ButtonMode?> =
+        ButtonMode.ADDED to when (behavior) {
             DuplicateBehavior.NEW -> ButtonMode.ADD_DUPLICATE
             DuplicateBehavior.OVERWRITE -> ButtonMode.OVERWRITE
-            DuplicateBehavior.PREVENT -> ButtonMode.DISABLED
+            DuplicateBehavior.PREVENT -> null
         }
+
+    /** Cache/identity key for a probe: deck + model + first field + value. */
+    data class ProbeKey(
+        val deck: String,
+        val model: String,
+        val field: String,
+        val value: String
+    )
+
+    fun probeKeyFor(note: AnkiNote): ProbeKey? {
+        val first = note.fields.entries.firstOrNull() ?: return null
+        if (first.value.isBlank()) return null
+        return ProbeKey(note.deckName, note.modelName, first.key, first.value)
     }
+
+    /**
+     * Deck-scoped existence probe for one built note: true when the note's
+     * first field already identifies a note in **that note's own deck**
+     * ([DuplicateScope.DECK]), regardless of the global duplicate scope.
+     * Used for the per-button "already in this deck" indicator.
+     */
+    suspend fun hasDuplicateInDeck(backend: AnkiBackend, note: AnkiNote): Boolean =
+        backend.findDuplicates(note, DuplicateScope.DECK).isNotEmpty()
 }

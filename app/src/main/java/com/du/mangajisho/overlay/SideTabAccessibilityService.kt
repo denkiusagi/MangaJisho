@@ -16,6 +16,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.AnkiAddResult
+import com.du.mangajisho.anki.AnkiButtonState
+import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiRenderContext
 import com.du.mangajisho.capture.CapturePermissionActivity
@@ -50,6 +52,15 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var selectionLookupJob: Job? = null
     private var toastView: ToastOverlayView? = null
     private var toastParams: WindowManager.LayoutParams? = null
+    /**
+     * Last deck-probe result for the shown popup page (entry index →
+     * per-format button states). Empty until the async probe completes, in
+     * which case entries render UNKNOWN first — first paint never waits for
+     * the backend. Guarded by [popupAnkiGen] against stale lookups.
+     */
+    private var popupAnkiStates: Map<Int, List<AnkiButtonState>> = emptyMap()
+    private var popupAnkiJob: Job? = null
+    private var popupAnkiGen = 0
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
@@ -301,15 +312,54 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
         val results = app.dictionaryManager.lookup(text)
         popupResults = results
+        // Fresh lookup: UNKNOWN buttons first, then the deck probe below
+        // re-renders with live states (never blocks first paint).
+        popupAnkiStates = emptyMap()
+        val page = renderResultsHtml(results, text)
+        schedulePopupAnkiRefresh(results, text)
+        page
+    }
+
+    /**
+     * Deck-probe refresh for the current popup page: checks every shown entry
+     * against each button's own deck, then swaps the page in place (back-stack
+     * untouched, OCR field untouched). Late results from a superseded lookup
+     * are dropped via [popupAnkiGen].
+     */
+    private fun schedulePopupAnkiRefresh(results: List<LookupResult>, text: String) {
+        popupAnkiJob?.cancel()
+        if (results.isEmpty() || !app.ankiManager.settings.value.enable) return
+        val gen = ++popupAnkiGen
+        popupAnkiJob = ocrScope.launch {
+            val states = app.ankiManager.refreshDuplicateStates(
+                results,
+                AnkiNoteContext(fullQuery = text, sentence = text)
+            )
+            if (gen != popupAnkiGen || popupResults !== results || states.isEmpty()) return@launch
+            popupAnkiStates = states
+            val refreshed = withContext(Dispatchers.Default) {
+                renderResultsHtml(results, text)
+            }
+            if (gen != popupAnkiGen || popupResults !== results) return@launch
+            dictionaryPopupView?.replaceHtml(refreshed.html)
+        }
+    }
+
+    /** Renders [results] using the latest [popupAnkiStates] (no lookup). */
+    private suspend fun renderResultsHtml(results: List<LookupResult>, text: String): LookupPage {
+        val app = app
         if (results.isEmpty()) {
-            return@withContext LookupPage(buildFallbackHtml(text), 0)
+            return LookupPage(buildFallbackHtml(text), 0)
         }
         val styles = app.dictionaryManager.getStyles()
         val ankiSettings = app.ankiManager.settings.value
+        val states = popupAnkiStates
         val anki = if (ankiSettings.enable) {
             AnkiRenderContext(
                 enabled = true,
-                buttonsForEntry = { app.ankiManager.buttonsForEntry(ankiSettings.cardFormats) }
+                buttonsForEntry = { entryIndex ->
+                    app.ankiManager.buttonsForEntry(ankiSettings.cardFormats, states[entryIndex])
+                }
             )
         } else {
             null
@@ -326,7 +376,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             },
             anki = anki
         )
-        LookupPage(html, results.first().matched.length)
+        return LookupPage(html, results.first().matched.length)
     }
 
     /** Minimal page showing the OCR'd text when no dictionary matches. */
@@ -503,8 +553,9 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /**
      * Runs the Anki add flow for an add-button tap in the popup WebView.
-     * Feedback is a toast (mirrors the Search tab); buttons are left as-is
-     * since duplicate pre-checks are deferred to Phase 2.
+     * Feedback is a toast (mirrors the Search tab). A successful add proves
+     * presence, so the button flips to ADDED immediately (same page,
+     * back-stack untouched) instead of waiting for the next probe.
      */
     private fun handleAnkiAdd(entryIndex: Int, formatIndex: Int) {
         val entry = popupResults.getOrNull(entryIndex) ?: return
@@ -523,12 +574,39 @@ class SideTabAccessibilityService : AccessibilityService() {
                     AnkiAddResult.DuplicatePrevented -> "Already in Anki"
                     is AnkiAddResult.Error -> result.message
                 }
+                when (result) {
+                    is AnkiAddResult.Added,
+                    is AnkiAddResult.AddedDuplicate,
+                    is AnkiAddResult.Overwritten,
+                    AnkiAddResult.DuplicatePrevented -> flipPopupToAdded(entryIndex, formatIndex, entry)
+                    is AnkiAddResult.Error -> Unit
+                }
                 toast(message)
             } catch (e: Throwable) {
                 Log.e(TAG, "Anki add failed", e)
                 toast("Anki add failed: ${e.message ?: "unknown error"}")
             }
         }
+    }
+
+    /** Marks one popup button ADDED after its note proved present. */
+    private suspend fun flipPopupToAdded(
+        entryIndex: Int,
+        formatIndex: Int,
+        entry: LookupResult
+    ) = withContext(Dispatchers.Default) {
+        if (popupResults.getOrNull(entryIndex) !== entry) return@withContext
+        val (mode, anyway) = AnkiDuplicateChecker.presentModes(
+            app.ankiManager.settings.value.duplicateBehavior
+        )
+        val cells = popupAnkiStates[entryIndex].orEmpty().toMutableList()
+        val cell = AnkiButtonState(formatIndex, mode, false, anyway)
+        val at = cells.indexOfFirst { it.formatIndex == formatIndex }
+        if (at >= 0) cells[at] = cell else cells.add(cell)
+        popupAnkiStates = popupAnkiStates + (entryIndex to cells)
+        val results = popupResults
+        if (results.getOrNull(entryIndex) !== entry) return@withContext
+        dictionaryPopupView?.replaceHtml(renderResultsHtml(results, popupQuery).html)
     }
 
     /**
@@ -550,6 +628,10 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun dismissDictionaryPopup() {
         selectionLookupJob?.cancel()
         selectionLookupJob = null
+        popupAnkiJob?.cancel()
+        popupAnkiJob = null
+        popupAnkiGen++
+        popupAnkiStates = emptyMap()
         dictionaryPopupView?.let { view ->
             try {
                 windowManager.removeView(view)

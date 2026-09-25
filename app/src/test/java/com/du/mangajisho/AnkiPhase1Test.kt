@@ -8,6 +8,8 @@ import com.du.mangajisho.anki.ButtonMode
 import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.OverwriteMode
+import com.du.mangajisho.anki.backend.AnkiBackend
+import com.du.mangajisho.anki.backend.AnkiCapabilities
 import com.du.mangajisho.anki.backend.AnkiConnectBackend
 import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.buildDuplicateQuery
@@ -70,13 +72,78 @@ class AnkiPhase1Test {
     }
 
     @Test
-    fun duplicateStateResolution() {
-        val resolve = AnkiDuplicateChecker::resolveState
-        assertEquals(ButtonMode.DISABLED, resolve(false, emptyList(), DuplicateBehavior.NEW))
-        assertEquals(ButtonMode.ADD, resolve(true, emptyList(), DuplicateBehavior.NEW))
-        assertEquals(ButtonMode.ADD_DUPLICATE, resolve(true, listOf(1), DuplicateBehavior.NEW))
-        assertEquals(ButtonMode.OVERWRITE, resolve(true, listOf(1), DuplicateBehavior.OVERWRITE))
-        assertEquals(ButtonMode.DISABLED, resolve(true, listOf(1), DuplicateBehavior.PREVENT))
+    fun presentModesFollowDuplicateBehavior() {
+        val present = AnkiDuplicateChecker::presentModes
+        // Present in deck always shows the ADDED icon; the add-anyway
+        // sub-button follows the behavior (absent under PREVENT).
+        assertEquals(
+            ButtonMode.ADDED to ButtonMode.ADD_DUPLICATE,
+            present(DuplicateBehavior.NEW)
+        )
+        assertEquals(
+            ButtonMode.ADDED to ButtonMode.OVERWRITE,
+            present(DuplicateBehavior.OVERWRITE)
+        )
+        assertEquals(
+            ButtonMode.ADDED to null,
+            present(DuplicateBehavior.PREVENT)
+        )
+    }
+
+    @Test
+    fun probeKeyUsesFirstField() {
+        val key = AnkiDuplicateChecker.probeKeyFor(
+            AnkiNote(
+                mapOf("Expression" to "食べる", "Reading" to "たべる"),
+                emptyList(), "Japanese", "Basic"
+            )
+        )
+        assertEquals(
+            AnkiDuplicateChecker.ProbeKey("Japanese", "Basic", "Expression", "食べる"),
+            key
+        )
+        assertNull(
+            AnkiDuplicateChecker.probeKeyFor(
+                AnkiNote(emptyMap(), emptyList(), "D", "M")
+            )
+        )
+        assertNull(
+            AnkiDuplicateChecker.probeKeyFor(
+                AnkiNote(mapOf("F" to "  "), emptyList(), "D", "M")
+            )
+        )
+    }
+
+    @Test
+    fun deckProbeIsScopedToNoteDeck() = runBlocking {
+        val seenScopes = mutableListOf<DuplicateScope>()
+        val backend = object : AnkiBackend {
+            override val capabilities = AnkiCapabilities()
+            override suspend fun version(): Int = 2
+            override suspend fun deckNames(): List<String> = listOf("Japanese")
+            override suspend fun modelNames(): List<String> = listOf("Basic")
+            override suspend fun modelFieldNames(modelName: String): List<String> = listOf("Expression")
+            override suspend fun canAddNotesWithDetail(notes: List<AnkiNote>): List<Boolean>? = null
+            override suspend fun canAddNotes(notes: List<AnkiNote>): List<Boolean> = notes.map { true }
+            override suspend fun addNote(note: AnkiNote): Long = 1L
+            override suspend fun findNotes(query: String): List<Long> = emptyList()
+            override suspend fun findDuplicates(note: AnkiNote, scope: DuplicateScope): List<Long> {
+                seenScopes.add(scope)
+                return if (note.deckName == "Japanese") listOf(7L) else emptyList()
+            }
+            override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = emptyList()
+            override suspend fun storeMediaFile(fileName: String, dataBase64: String) = Unit
+            override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = Unit
+            override suspend fun suspend(noteIds: List<Long>) = Unit
+            override suspend fun guiBrowse(noteIds: List<Long>) = Unit
+            override suspend fun sync() = Unit
+        }
+        val inDeck = AnkiNote(mapOf("Expression" to "食べる"), emptyList(), "Japanese", "Basic")
+        assertTrue(AnkiDuplicateChecker.hasDuplicateInDeck(backend, inDeck))
+        val elsewhere = inDeck.copy(deckName = "Other")
+        assertFalse(AnkiDuplicateChecker.hasDuplicateInDeck(backend, elsewhere))
+        // Every probe queries the note's own deck, never the global scope.
+        assertEquals(listOf(DuplicateScope.DECK, DuplicateScope.DECK), seenScopes)
     }
 
     @Test
@@ -138,7 +205,7 @@ class AnkiPhase1Test {
         assertTrue(html.contains("data-card-format-index=\"0\""))
         // One shared plus glyph, style carried by data-icon.
         assertTrue(html.contains("data-icon=\"FILLED\""))
-        assertTrue(html.contains("mj-anki-plus"))
+        assertTrue(html.contains("mj-anki-glyph"))
         assertEquals("", AnkiButtonRenderer.renderContainer(2, emptyList()))
     }
 
@@ -160,7 +227,99 @@ class AnkiPhase1Test {
         // Exactly one shared plus glyph per button.
         assertEquals(
             buttons.size,
-            html.split("mj-anki-plus").size - 1
+            html.split("mj-anki-glyph").size - 1
+        )
+    }
+
+    @Test
+    fun buttonAddedStateRendersCardIcon() {
+        val buttons = listOf(
+            AnkiButtonRenderer.Button(
+                0,
+                com.du.mangajisho.anki.AnkiButtonState(
+                    0, com.du.mangajisho.anki.ButtonMode.ADDED, disabled = false
+                ),
+                "MangaJisho",
+                com.du.mangajisho.anki.AddNoteIcon.FILLED
+            )
+        )
+        val html = AnkiButtonRenderer.renderContainer(0, buttons)
+        // Note-card icon stack: no link, added mode, distinct title.
+        assertTrue(html.contains("class=\"mj-anki-stack\""))
+        assertTrue(html.contains("data-mode=\"added\""))
+        assertTrue(html.contains("Already in Anki (MangaJisho)"))
+        assertTrue(html.contains("<span class=\"mj-anki-button\""))
+        assertFalse(html.contains("mangajisho-anki://add"))
+        assertFalse(html.contains("mj-anki-dots"))
+        // Exactly one glyph (the card, not the plus).
+        assertEquals(1, html.split("mj-anki-glyph").size - 1)
+    }
+
+    @Test
+    fun buttonAddedStateRendersAddAnywayStack() {
+        fun added(anyway: com.du.mangajisho.anki.ButtonMode?) =
+            AnkiButtonRenderer.renderContainer(
+                0,
+                listOf(
+                    AnkiButtonRenderer.Button(
+                        0,
+                        com.du.mangajisho.anki.AnkiButtonState(
+                            0,
+                            com.du.mangajisho.anki.ButtonMode.ADDED,
+                            disabled = false,
+                            addAnyway = anyway
+                        ),
+                        "MangaJisho",
+                        com.du.mangajisho.anki.AddNoteIcon.FILLED,
+                        addAnyway = anyway
+                    )
+                )
+            )
+        // NEW behavior: dotted connector down to a purple add link.
+        val duplicate = added(com.du.mangajisho.anki.ButtonMode.ADD_DUPLICATE)
+        assertTrue(duplicate.contains("class=\"mj-anki-stack\""))
+        assertTrue(duplicate.contains("class=\"mj-anki-dots\""))
+        assertTrue(duplicate.contains("data-mode=\"add-duplicate\""))
+        assertTrue(duplicate.contains("mangajisho-anki://add?entry=0&format=0"))
+        assertTrue(duplicate.contains("mj-anki-add-anyway"))
+        assertEquals(2, duplicate.split("mj-anki-glyph").size - 1)
+        // OVERWRITE behavior: orange add link.
+        val overwrite = added(com.du.mangajisho.anki.ButtonMode.OVERWRITE)
+        assertTrue(overwrite.contains("data-mode=\"overwrite\""))
+        assertTrue(overwrite.contains("mangajisho-anki://add?entry=0&format=0"))
+        // PREVENT behavior: icon only, no sub-button.
+        val prevented = added(null)
+        assertFalse(prevented.contains("mj-anki-dots"))
+        assertFalse(prevented.contains("mangajisho-anki://add"))
+    }
+
+    @Test
+    fun buttonsForEntryMatchesStatesByFormatIndex() {
+        val formats = listOf(
+            com.du.mangajisho.anki.AnkiCardFormat(name = "Off"),
+            com.du.mangajisho.anki.AnkiCardFormat(
+                name = "On", deck = "D", model = "M"
+            )
+        )
+        // States omit the unconfigured format: the ADDED state must still
+        // land on format 1 instead of shifting to position 0.
+        val states = listOf(
+            com.du.mangajisho.anki.AnkiButtonState(
+                1, com.du.mangajisho.anki.ButtonMode.ADDED, disabled = false
+            )
+        )
+        val buttons = AnkiButtonRenderer.buttonsForEntry(formats, states)
+        assertEquals(1, buttons.size)
+        assertEquals(1, buttons[0].formatIndex)
+        assertEquals(
+            com.du.mangajisho.anki.ButtonMode.ADDED,
+            buttons[0].state.mode
+        )
+        // No states -> UNKNOWN default.
+        val fallback = AnkiButtonRenderer.buttonsForEntry(formats, null)
+        assertEquals(
+            com.du.mangajisho.anki.ButtonMode.UNKNOWN,
+            fallback[0].state.mode
         )
     }
 

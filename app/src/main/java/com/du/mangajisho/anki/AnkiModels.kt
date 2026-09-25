@@ -80,12 +80,18 @@ data class AnkiNote(
 )
 
 /** Per-button state for the inline add buttons (mirrors display-anki.js). */
-enum class ButtonMode { ADD, ADD_DUPLICATE, OVERWRITE, DISABLED, UNKNOWN }
+enum class ButtonMode { ADD, ADD_DUPLICATE, OVERWRITE, DISABLED, UNKNOWN, ADDED }
 
 data class AnkiButtonState(
     val formatIndex: Int,
     val mode: ButtonMode = ButtonMode.UNKNOWN,
-    val disabled: Boolean = false
+    val disabled: Boolean = false,
+    /**
+     * Add-anyway affordance under an ADDED icon: the duplicate behavior in
+     * force for another tap (ADD_DUPLICATE = purple, OVERWRITE = orange).
+     * Null = no sub-button (e.g. duplicates are prevented).
+     */
+    val addAnyway: ButtonMode? = null
 )
 
 data class AnkiConnectionStatus(

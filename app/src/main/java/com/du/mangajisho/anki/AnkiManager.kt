@@ -9,9 +9,14 @@ import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
+import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.dictionary.DictionaryManager
 import de.manhhao.hoshi.LookupResult
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,10 +26,12 @@ import kotlinx.coroutines.withContext
  * Singleton owner of Anki state (held by `MangaJishoApp`): settings +
  * connection status + the high-level API the UI calls.
  *
- * Phase 1 behavior notes:
- * - Buttons render in UNKNOWN (green, enabled) state without pre-checking
- *   duplicates (avoids N×M backend queries per search); the full
- *   duplicate flow runs on the add click.
+ * Button states:
+ * - First paint is always UNKNOWN (green, enabled) — no backend round-trips.
+ * - Hosts then call [refreshDuplicateStates], which probes every shown entry
+ *   against each button's own deck and re-renders: ADDED checkmark when the
+ *   expression is already in that deck (duplicates prevented), purple/orange
+ *   when the duplicate behavior still allows adding, green otherwise.
  * - Dictionary media upload (`storeMediaFile`) lands in Phase 2; the note is
  *   added with inlined HTML as rendered.
  */
@@ -44,6 +51,25 @@ class AnkiManager(
 
     /** Shared template engine (compiled templates are cached inside). */
     val templateEngine = AnkiTemplateEngine()
+
+    /**
+     * Session cache for the duplicate probe (deck+model+field+value →
+     * present). Makes repeated lookups instant; written by the probe and by
+     * successful adds (which prove presence).
+     */
+    private val probeCache: MutableMap<AnkiDuplicateChecker.ProbeKey, Boolean> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<AnkiDuplicateChecker.ProbeKey, Boolean>(64, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<AnkiDuplicateChecker.ProbeKey, Boolean>
+                ): Boolean = size > 300
+            }
+        )
+
+    /** Records a proven-present note so the probe (and button) shows ADDED. */
+    private fun markPresent(note: AnkiNote) {
+        AnkiDuplicateChecker.probeKeyFor(note)?.let { probeCache[it] = true }
+    }
 
     @Volatile
     private var defaultTemplateCache: String? = null
@@ -77,6 +103,7 @@ class AnkiManager(
 
     companion object {
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
+        private const val TAG = "AnkiProbe"
     }
 
     private fun backendFor(settings: AnkiSettings): Pair<AnkiBackend, AnkiBackendKind> {
@@ -121,17 +148,222 @@ class AnkiManager(
         backendFor(_settings.value).first.modelFieldNames(model)
     }
 
-    /** Builds buttons for one entry: one per configured card format, UNKNOWN state. */
-    fun buttonsForEntry(formats: List<AnkiCardFormat>): List<AnkiButtonRenderer.Button> =
-        formats.mapIndexedNotNull { index, format ->
-            if (!format.isConfigured()) return@mapIndexedNotNull null
-            AnkiButtonRenderer.Button(
-                formatIndex = index,
-                state = AnkiButtonState(index, ButtonMode.UNKNOWN, disabled = false),
-                formatName = format.name,
-                icon = format.icon
-            )
+    /**
+     * Builds buttons for one entry: one per configured card format.
+     * Without [states] every button renders UNKNOWN (fast first paint); hosts
+     * pass the per-format states from [refreshDuplicateStates] to re-render
+     * with live duplicate states once the deck probe completes.
+     */
+    fun buttonsForEntry(
+        formats: List<AnkiCardFormat>,
+        states: List<AnkiButtonState>? = null
+    ): List<AnkiButtonRenderer.Button> =
+        AnkiButtonRenderer.buttonsForEntry(formats, states)
+
+    /**
+     * Deck-scoped duplicate probe for every (entry, configured format): true
+     * when the expression is already in **that button's own deck** (the
+     * format's deck, not the global duplicate scope). Returns entry index →
+     * per-format button states (indices align with [AnkiCardFormat] order);
+     * entries/formats that fail to probe are omitted (hosts render UNKNOWN).
+     *
+     * Fast by construction (hosts render UNKNOWN first anyway, so this never
+     * blocks first paint):
+     * - one template-data build per entry (shared across its formats) with
+     *   media loading disabled — the duplicate query only needs the first
+     *   field value, so remaining fields and dictionary media are skipped;
+     * - one backend round-trip for AnkiConnect (`multi` batch), concurrent
+     *   queries for AnkiDroid (local SQLite);
+     * - an LRU session cache keyed by deck+model+field+value, so repeated
+     *   lookups (back navigation, re-renders) never re-query.
+     *
+     * Empty when Anki is off, duplicate checking is off, or the backend
+     * cannot answer.
+     */
+    suspend fun refreshDuplicateStates(
+        entries: List<LookupResult>,
+        noteContext: AnkiNoteContext
+    ): Map<Int, List<AnkiButtonState>> = withContext(Dispatchers.Default) {
+        val settings = _settings.value
+        if (!settings.enable || !settings.checkForDuplicates || entries.isEmpty()) {
+            AnkiLog.d(TAG, "probe skipped (enable=${settings.enable} " +
+                "checkForDuplicates=${settings.checkForDuplicates} " +
+                "entries=${entries.size})")
+            return@withContext emptyMap()
         }
+        val indexedFormats = settings.cardFormats.mapIndexedNotNull { index, format ->
+            if (format.isConfigured()) index to format else null
+        }
+        if (indexedFormats.isEmpty()) return@withContext emptyMap()
+        val (backend, kind) = runCatching { backendFor(settings) }.getOrNull()
+            ?: run {
+                AnkiLog.w(TAG, "probe skipped: no backend")
+                return@withContext emptyMap()
+            }
+        if (!backend.capabilities.canCheckDuplicates) {
+            AnkiLog.w(TAG, "probe skipped: backend cannot check duplicates")
+            return@withContext emptyMap()
+        }
+        val startedNs = System.nanoTime()
+        AnkiLog.d(TAG, "probe start: entries=${entries.size} " +
+            "formats=${indexedFormats.size} backend=$kind")
+
+        // 1. Probe notes: template data once per entry, first field only.
+        val probes = buildProbeNotes(entries, indexedFormats, noteContext)
+        if (probes.isEmpty()) return@withContext emptyMap()
+
+        // 2. Cache split (known = no query needed).
+        val (known, uncached) = probes.partition { probeCache[it.key] != null }
+        AnkiLog.d(TAG, "probe cache: ${known.size} hit, ${uncached.size} miss")
+
+        // 3. One round-trip (batched) or concurrent queries for the misses.
+        val fresh: Map<AnkiDuplicateChecker.ProbeKey, Boolean?> = runCatching {
+            queryDuplicates(backend, uncached)
+        }.getOrElse { e ->
+            AnkiLog.w(TAG, "probe query failed", e)
+            emptyMap()
+        }
+        fresh.forEach { (key, duplicate) ->
+            if (duplicate != null) probeCache[key] = duplicate
+        }
+
+        // 4. States: known + fresh hits; failures stay UNKNOWN (omitted).
+        val (presentMode, anywayMode) =
+            AnkiDuplicateChecker.presentModes(settings.duplicateBehavior)
+        val decided = known.map { it to (probeCache[it.key] == true) } +
+            uncached.mapNotNull { probe -> fresh[probe.key]?.let { probe to it } }
+        val out = LinkedHashMap<Int, List<AnkiButtonState>>()
+        decided.groupBy({ it.first.entryIndex }, { it }).forEach { (entryIndex, cells) ->
+            val states = cells.map { (probe, duplicate) ->
+                if (duplicate) {
+                    AnkiLog.d(TAG, "probe e$entryIndex f${probe.formatIndex} " +
+                        "deck='${probe.note.deckName}' duplicate")
+                    AnkiButtonState(probe.formatIndex, presentMode, false, anywayMode)
+                } else {
+                    AnkiButtonState(probe.formatIndex, ButtonMode.ADD, false, null)
+                }
+            }
+            if (states.isNotEmpty()) out[entryIndex] = states
+        }
+        AnkiLog.d(TAG, "probe done: states for ${out.size} entries " +
+            "in ${(System.nanoTime() - startedNs) / 1_000_000}ms")
+        out
+    }
+
+    /** One probe per (entry, configured format): first field only, no media. */
+    private data class Probe(
+        val entryIndex: Int,
+        val formatIndex: Int,
+        val key: AnkiDuplicateChecker.ProbeKey,
+        val note: AnkiNote
+    )
+
+    private suspend fun buildProbeNotes(
+        entries: List<LookupResult>,
+        indexedFormats: List<Pair<Int, AnkiCardFormat>>,
+        noteContext: AnkiNoteContext
+    ): List<Probe> {
+        val styles = dictionaryManager.getStyles()
+        val templateSource = fieldTemplateSource()
+        val out = ArrayList<Probe>()
+        entries.forEachIndexed { entryIndex, entry ->
+            // Template data once per entry; the duplicate query only needs
+            // the first field, so media loading stays disabled (default
+            // no-op loader) and remaining fields are never rendered.
+            val build = runCatching {
+                buildTemplateData(
+                    entry,
+                    noteContext,
+                    styles,
+                    dictionaryManager::getTag
+                )
+            }.getOrNull() ?: return@forEachIndexed
+            indexedFormats.forEach { (formatIndex, format) ->
+                val (fieldName, field) = format.fields.entries.firstOrNull()
+                    ?: return@forEach
+                val value = runCatching {
+                    templateEngine.renderField(
+                        field.value, templateSource, build, mutableListOf()
+                    )
+                }.getOrDefault("")
+                if (value.isBlank()) return@forEach
+                val note = AnkiNote(
+                    mapOf(fieldName to value),
+                    emptyList(),
+                    format.deck,
+                    format.model
+                )
+                val key = AnkiDuplicateChecker.probeKeyFor(note) ?: return@forEach
+                out.add(Probe(entryIndex, formatIndex, key, note))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Deck-scoped existence for every probe: a single `multi` round-trip on
+     * AnkiConnect, concurrent queries elsewhere. Null value = query failed
+     * (stays UNKNOWN); never throws.
+     */
+    private suspend fun queryDuplicates(
+        backend: AnkiBackend,
+        probes: List<Probe>
+    ): Map<AnkiDuplicateChecker.ProbeKey, Boolean?> {
+        if (probes.isEmpty()) return emptyMap()
+        if (backend is AnkiConnectBackend) {
+            val queried = probes.mapNotNull { probe ->
+                AnkiDuplicateChecker.duplicateQueryFor(probe.note, DuplicateScope.DECK)
+                    ?.let { probe to it }
+            }
+            if (queried.isEmpty()) {
+                return probes.associate { it.key to false }
+            }
+            val hits = backend.findNotesMulti(queried.map { it.second })
+            val out = LinkedHashMap<AnkiDuplicateChecker.ProbeKey, Boolean?>()
+            queried.forEachIndexed { i, (probe, _) ->
+                out[probe.key] = hits.getOrNull(i)?.isNotEmpty()
+            }
+            probes.forEach { probe ->
+                if (queried.none { it.first === probe }) out[probe.key] = false
+            }
+            return out
+        }
+        return coroutineScope {
+            probes.map { probe ->
+                async {
+                    probe.key to runCatching {
+                        AnkiDuplicateChecker.hasDuplicateInDeck(backend, probe.note)
+                    }.getOrNull()
+                }
+            }.awaitAll().toMap()
+        }
+    }
+
+    /**
+     * Builds the exact note the add flow would send (same fields/tags), or
+     * null when it would be rejected as empty. Shared by [addEntry] and the
+     * duplicate probe so the indicator always matches what tapping does.
+     */
+    private suspend fun buildProbeNote(
+        entry: LookupResult,
+        format: AnkiCardFormat,
+        noteContext: AnkiNoteContext,
+        settings: AnkiSettings
+    ): AnkiNote? {
+        val styles = dictionaryManager.getStyles()
+        val built = AnkiNoteBuilder.createNote(
+            entry = entry,
+            format = format,
+            context = noteContext,
+            extraTags = settings.tags,
+            dictionaryCss = styles,
+            tagResolver = dictionaryManager::getTag,
+            mediaLoader = dictionaryManager::getMediaFile,
+            templateSource = fieldTemplateSource(),
+            engine = templateEngine
+        )
+        return built.note.takeIf { AnkiNoteBuilder.isNoteValid(it) }
+    }
 
     /**
      * Full add flow for one (entry, format): build → duplicate check →
@@ -151,29 +383,18 @@ class AnkiManager(
         }
         val (backend, _) = backendFor(settings)
         try {
-            val styles = dictionaryManager.getStyles()
-            val built = AnkiNoteBuilder.createNote(
-                entry = entry,
-                format = format,
-                context = noteContext,
-                extraTags = settings.tags,
-                dictionaryCss = styles,
-                tagResolver = dictionaryManager::getTag,
-                mediaLoader = dictionaryManager::getMediaFile,
-                templateSource = fieldTemplateSource(),
-                engine = templateEngine
-            )
-            if (!AnkiNoteBuilder.isNoteValid(built.note)) {
-                return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
-            }
+            val built = buildProbeNote(entry, format, noteContext, settings)
+                ?: return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
+            val note = built
 
             var duplicateIds: List<Long> = emptyList()
             if (settings.checkForDuplicates) {
                 duplicateIds = runCatching {
-                    backend.findDuplicates(built.note, settings.duplicateScope)
+                    backend.findDuplicates(note, settings.duplicateScope)
                 }.getOrDefault(emptyList())
                 if (duplicateIds.isNotEmpty() && settings.duplicateBehavior == DuplicateBehavior.PREVENT) {
                     _lastResult.value = "Already in Anki"
+                    markPresent(note)
                     return@withContext AnkiAddResult.DuplicatePrevented
                 }
             }
@@ -185,7 +406,7 @@ class AnkiManager(
                 val existing = runCatching { backend.notesInfo(listOf(target)).firstOrNull() }
                     .getOrNull()
                 val merged = LinkedHashMap<String, String>()
-                built.note.fields.forEach { (name, newValue) ->
+                note.fields.forEach { (name, newValue) ->
                     val existingValue = existing?.optJSONObject("fields")
                         ?.optJSONObject(name)?.optString("value", "") ?: ""
                     merged[name] = AnkiNoteBuilder.getOverwrittenField(
@@ -198,7 +419,7 @@ class AnkiManager(
                 _lastResult.value = "Overwrote Anki note"
                 AnkiAddResult.Overwritten(target)
             } else {
-                val id = backend.addNote(built.note)
+                val id = backend.addNote(note)
                 if (settings.suspendNewCards && backend.capabilities.canSuspend) {
                     // AnkiConnect suspends cards; note->cards resolution is
                     // server-side via the note id query path. Best effort.
@@ -214,6 +435,7 @@ class AnkiManager(
                 }
                 if (duplicateIds.isNotEmpty()) AnkiAddResult.AddedDuplicate(id) else AnkiAddResult.Added(id)
             }
+            markPresent(note)
             noteId
         } catch (e: AnkiException) {
             _lastResult.value = e.message

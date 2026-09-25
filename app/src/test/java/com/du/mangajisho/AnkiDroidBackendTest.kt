@@ -109,15 +109,16 @@ class AnkiDroidBackendTest {
 
     @Test
     fun duplicateBrowserQueryShape() {
-        // Mirrors AddContentApi CompatV1: `<field>:"<key>" note:"<model>"`
-        // plus a `deck:"<deck>"` prefix for deck scopes (Anki browser syntax —
-        // quoted differently from AnkiConnect's Yomitan note-query).
+        // Yomitan's whole-term quoting: `"deck:X" "note:Y" "field:value"`.
+        // Quoting ONLY the field name (`"field":value`) matches nothing
+        // on-device (verified against real AnkiDroid data), so the whole
+        // `field:value` term is quoted instead.
         assertEquals(
-            "note:\"Basic\" \"Front\":\"食べる\"",
+            "\"note:Basic\" \"Front:食べる\"",
             buildDroidDuplicateQuery("Front", "食べる", "Basic", null)
         )
         assertEquals(
-            "deck:\"Japanese\" note:\"Basic\" \"Front\":\"食べる\"",
+            "\"deck:Japanese\" \"note:Basic\" \"Front:食べる\"",
             buildDroidDuplicateQuery("Front", "食べる", "Basic", "Japanese")
         )
         assertEquals("aabb", escapeDroidQuery("aa\"bb\""))
@@ -166,17 +167,17 @@ class AnkiDroidBackendTest {
         val backend = AnkiDroidBackend(provider)
         assertEquals(listOf(7L), backend.findDuplicates(note(), DuplicateScope.DECK))
         assertEquals(
-            "deck:\"Japanese\" note:\"Basic\" \"Front\":\"食べる\"",
+            "\"deck:Japanese\" \"note:Basic\" \"Front:食べる\"",
             provider.lastBrowserQuery
         )
         backend.findDuplicates(note(), DuplicateScope.COLLECTION)
         assertEquals(
-            "note:\"Basic\" \"Front\":\"食べる\"",
+            "\"note:Basic\" \"Front:食べる\"",
             provider.lastBrowserQuery
         )
         backend.findDuplicates(note().copy(deckName = "Japanese::Manga"), DuplicateScope.DECK_ROOT)
         assertEquals(
-            "deck:\"Japanese\" note:\"Basic\" \"Front\":\"食べる\"",
+            "\"deck:Japanese\" \"note:Basic\" \"Front:食べる\"",
             provider.lastBrowserQuery
         )
         // Blank first field matches nothing.
