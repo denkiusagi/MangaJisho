@@ -1,5 +1,6 @@
 package com.du.mangajisho.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -17,10 +18,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -46,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -119,9 +124,29 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
 
     fun update(next: AnkiSettings) = manager.updateSettings(next)
 
+    // Card setup lives behind its own sub-screen so the Anki menu stays short.
+    var showCardSetup by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showCardSetup) { showCardSetup = false }
+
     // Decks/models always refresh when this page opens and whenever the
     // backend switches (each backend has its own deck/model space).
     LaunchedEffect(settings.backend) { refreshLists() }
+
+    if (showCardSetup) {
+        CardSetupScreen(
+            settings = settings,
+            decks = decks,
+            models = models,
+            modelFields = modelFields,
+            listsLoading = listsLoading,
+            listsError = listsError,
+            onUpdate = ::update,
+            onRefreshLists = ::refreshLists,
+            onRefreshFields = ::refreshFields,
+            onBack = { showCardSetup = false }
+        )
+        return
+    }
 
     SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
         Column(
@@ -219,82 +244,26 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            // Card formats ---------------------------------------------------------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Card formats", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "One add button per format (max 5). Pick a deck and a model — the model's fields appear below for you to fill in.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = { refreshLists() },
-                            enabled = !listsLoading
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Load decks and models")
-                        }
-                    }
-                    if (listsLoading) {
+            // Card setup (sub-screen) ------------------------------------------------
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { showCardSetup = true }
+            ) {
+                ListItem(
+                    headlineContent = { Text("Card setup") },
+                    supportingContent = {
                         Text(
-                            "Loading decks and models…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
+                                "decks, models, fields and overwrite rules"
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            Icons.Filled.KeyboardArrowRight,
+                            contentDescription = null
                         )
                     }
-                    listsError?.let {
-                        Text(
-                            "Could not load decks/models: $it",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    settings.cardFormats.forEachIndexed { index, format ->
-                        CardFormatEditor(
-                            format = format,
-                            decks = decks,
-                            models = models,
-                            modelFields = modelFields[format.model],
-                            onLoadFields = { refreshFields(format.model) },
-                            onChange = { next ->
-                                val list = settings.cardFormats.toMutableList()
-                                list[index] = next
-                                update(settings.copy(cardFormats = list))
-                            },
-                            onDelete = {
-                                update(
-                                    settings.copy(
-                                        cardFormats = settings.cardFormats.filterIndexed { i, _ -> i != index }
-                                    )
-                                )
-                            },
-                            showDelete = settings.cardFormats.size > 1
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (settings.cardFormats.size < 5) {
-                                update(
-                                    settings.copy(
-                                        cardFormats = settings.cardFormats +
-                                            AnkiCardFormat(name = "Card ${settings.cardFormats.size + 1}")
-                                    )
-                                )
-                            }
-                        },
-                        enabled = settings.cardFormats.size < 5
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Add card format")
-                    }
-                }
+                )
             }
 
             // Duplicates ------------------------------------------------------------
@@ -482,6 +451,189 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     }
 }
 
+/**
+ * Card setup sub-screen (Settings → Anki → Card setup): universal overwrite
+ * rule plus one horizontal tab per card format (max 5, `+` tab to add).
+ */
+@Composable
+private fun CardSetupScreen(
+    settings: AnkiSettings,
+    decks: List<String>?,
+    models: List<String>?,
+    modelFields: Map<String, List<String>>,
+    listsLoading: Boolean,
+    listsError: String?,
+    onUpdate: (AnkiSettings) -> Unit,
+    onRefreshLists: () -> Unit,
+    onRefreshFields: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val formats = settings.cardFormats
+    val selected = selectedTab.coerceIn(0, (formats.size - 1).coerceAtLeast(0))
+
+    SettingsScaffoldLocal(title = "Card setup", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Same overwrite rule for all fields") },
+                        supportingContent = {
+                            Text("When off, each field has its own rule below")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.useUniversalOverwrite,
+                                onCheckedChange = {
+                                    onUpdate(settings.copy(useUniversalOverwrite = it))
+                                }
+                            )
+                        }
+                    )
+                    if (settings.useUniversalOverwrite) {
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Column(Modifier.padding(16.dp)) {
+                            OverwriteModeDropdown(
+                                label = "Overwrite rule",
+                                selected = settings.universalOverwriteMode,
+                                onSelect = {
+                                    onUpdate(settings.copy(universalOverwriteMode = it))
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            ScrollableTabRow(
+                selectedTabIndex = selected,
+                edgePadding = 12.dp
+            ) {
+                formats.forEachIndexed { index, format ->
+                    Tab(
+                        selected = index == selected,
+                        onClick = { selectedTab = index },
+                        text = { Text(format.name.ifBlank { "Untitled" }) }
+                    )
+                }
+                if (formats.size < 5) {
+                    Tab(
+                        selected = false,
+                        onClick = {
+                            onUpdate(
+                                settings.copy(
+                                    cardFormats = formats +
+                                        AnkiCardFormat(name = "Card ${formats.size + 1}")
+                                )
+                            )
+                            selectedTab = formats.size
+                        },
+                        icon = {
+                            Icon(Icons.Filled.Add, contentDescription = "Add card format")
+                        }
+                    )
+                }
+            }
+
+            if (listsLoading) {
+                Text(
+                    "Loading decks and models…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            listsError?.let {
+                Text(
+                    "Could not load decks/models: $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            OutlinedButton(
+                onClick = onRefreshLists,
+                enabled = !listsLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Reload decks and models")
+            }
+
+            formats.getOrNull(selected)?.let { format ->
+                CardFormatEditor(
+                    format = format,
+                    decks = decks,
+                    models = models,
+                    modelFields = modelFields[format.model],
+                    onLoadFields = { onRefreshFields(format.model) },
+                    showOverwrite = !settings.useUniversalOverwrite,
+                    onChange = { next ->
+                        val list = formats.toMutableList()
+                        list[selected] = next
+                        onUpdate(settings.copy(cardFormats = list))
+                    },
+                    onDelete = {
+                        onUpdate(
+                            settings.copy(
+                                cardFormats = formats.filterIndexed { i, _ -> i != selected }
+                            )
+                        )
+                        selectedTab = (selected - 1).coerceAtLeast(0)
+                    },
+                    showDelete = formats.size > 1
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+/** Overwrite-rule dropdown shared by the universal row and the field rows. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OverwriteModeDropdown(
+    label: String,
+    selected: OverwriteMode,
+    onSelect: (OverwriteMode) -> Unit
+) {
+    var modesExpanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = modesExpanded,
+        onExpandedChange = { modesExpanded = it }
+    ) {
+        OutlinedTextField(
+            value = "$label: ${selected.name.lowercase()}",
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+        )
+        ExposedDropdownMenu(
+            expanded = modesExpanded,
+            onDismissRequest = { modesExpanded = false }
+        ) {
+            OverwriteMode.values().forEach { mode ->
+                DropdownMenuItem(
+                    text = { Text(mode.name.lowercase()) },
+                    onClick = {
+                        onSelect(mode)
+                        modesExpanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CardFormatEditor(
@@ -490,6 +642,7 @@ private fun CardFormatEditor(
     models: List<String>?,
     modelFields: List<String>?,
     onLoadFields: () -> Unit,
+    showOverwrite: Boolean,
     onChange: (AnkiCardFormat) -> Unit,
     onDelete: () -> Unit,
     showDelete: Boolean
@@ -552,6 +705,7 @@ private fun CardFormatEditor(
                     ModelFieldEditor(
                         fieldName = fieldName,
                         field = format.fields[fieldName] ?: AnkiField(""),
+                        showOverwrite = showOverwrite,
                         onChange = { next ->
                             onChange(format.copy(fields = format.fields + (fieldName to next)))
                         }
@@ -569,6 +723,7 @@ private fun CardFormatEditor(
                     FieldEditor(
                         fieldName = fieldName,
                         field = field,
+                        showOverwrite = showOverwrite,
                         onChange = { next ->
                             onChange(format.copy(fields = format.fields + (fieldName to next)))
                         },
@@ -650,11 +805,11 @@ private val ANKI_MARKERS = listOf(
 private fun ModelFieldEditor(
     fieldName: String,
     field: AnkiField,
+    showOverwrite: Boolean,
     onChange: (AnkiField) -> Unit
 ) {
     var pickerExpanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {        Text(
             fieldName,
             style = MaterialTheme.typography.titleSmall
         )
@@ -696,35 +851,12 @@ private fun ModelFieldEditor(
                 }
             }
         )
-        var modesExpanded by remember { mutableStateOf(false) }
-        ExposedDropdownMenuBox(
-            expanded = modesExpanded,
-            onExpandedChange = { modesExpanded = it }
-        ) {
-            OutlinedTextField(
-                value = "On duplicate: ${field.overwriteMode.name.lowercase()}",
-                onValueChange = {},
-                readOnly = true,
-                singleLine = true,
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+        if (showOverwrite) {
+            OverwriteModeDropdown(
+                label = "On duplicate",
+                selected = field.overwriteMode,
+                onSelect = { onChange(field.copy(overwriteMode = it)) }
             )
-            ExposedDropdownMenu(
-                expanded = modesExpanded,
-                onDismissRequest = { modesExpanded = false }
-            ) {
-                OverwriteMode.values().forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(mode.name.lowercase()) },
-                        onClick = {
-                            onChange(field.copy(overwriteMode = mode))
-                            modesExpanded = false
-                        }
-                    )
-                }
-            }
         }
     }
 }
@@ -783,6 +915,7 @@ private fun NameDropdown(
 private fun FieldEditor(
     fieldName: String,
     field: AnkiField,
+    showOverwrite: Boolean,
     onChange: (AnkiField) -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit
@@ -811,35 +944,12 @@ private fun FieldEditor(
             minLines = 1,
             modifier = Modifier.fillMaxWidth()
         )
-        var modesExpanded by remember { mutableStateOf(false) }
-        ExposedDropdownMenuBox(
-            expanded = modesExpanded,
-            onExpandedChange = { modesExpanded = it }
-        ) {
-            OutlinedTextField(
-                value = "On overwrite: ${field.overwriteMode.name.lowercase()}",
-                onValueChange = {},
-                readOnly = true,
-                singleLine = true,
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+        if (showOverwrite) {
+            OverwriteModeDropdown(
+                label = "On duplicate",
+                selected = field.overwriteMode,
+                onSelect = { onChange(field.copy(overwriteMode = it)) }
             )
-            ExposedDropdownMenu(
-                expanded = modesExpanded,
-                onDismissRequest = { modesExpanded = false }
-            ) {
-                OverwriteMode.values().forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(mode.name.lowercase()) },
-                        onClick = {
-                            onChange(field.copy(overwriteMode = mode))
-                            modesExpanded = false
-                        }
-                    )
-                }
-            }
         }
     }
 }

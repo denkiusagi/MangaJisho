@@ -27,8 +27,20 @@ data class AnkiSettings(
     val forceSync: Boolean = false,
     val screenshotFormat: String = "png",
     val screenshotQuality: Int = 92,
+    val useUniversalOverwrite: Boolean = false,
+    val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
     val cardFormats: List<AnkiCardFormat> = defaultCardFormats()
 ) {
+    /**
+     * Overwrite rule in force for [fieldName]: the universal rule when the
+     * toggle is on, otherwise the field's own rule.
+     */
+    fun effectiveOverwriteMode(format: AnkiCardFormat, fieldName: String): OverwriteMode =
+        if (useUniversalOverwrite) {
+            universalOverwriteMode
+        } else {
+            format.fields[fieldName]?.overwriteMode ?: OverwriteMode.OVERWRITE
+        }
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("enable", enable)
@@ -48,6 +60,8 @@ data class AnkiSettings(
         o.put("forceSync", forceSync)
         o.put("screenshotFormat", screenshotFormat)
         o.put("screenshotQuality", screenshotQuality)
+        o.put("useUniversalOverwrite", useUniversalOverwrite)
+        o.put("universalOverwriteMode", universalOverwriteMode.name)
         val formats = JSONArray()
         cardFormats.forEach { f ->
             val fo = JSONObject()
@@ -158,6 +172,12 @@ data class AnkiSettings(
                 forceSync = o.optBoolean("forceSync", false),
                 screenshotFormat = o.optString("screenshotFormat", "png"),
                 screenshotQuality = o.optInt("screenshotQuality", 92),
+                useUniversalOverwrite = o.optBoolean("useUniversalOverwrite", false),
+                universalOverwriteMode = enumOf(
+                    o.optString("universalOverwriteMode", "OVERWRITE"),
+                    OverwriteMode.OVERWRITE,
+                    OverwriteMode.values()
+                ),
                 cardFormats = formats.ifEmpty { defaultCardFormats() }.take(5)
             )
         }

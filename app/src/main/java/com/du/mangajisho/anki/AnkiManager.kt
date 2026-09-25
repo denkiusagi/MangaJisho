@@ -156,8 +156,11 @@ class AnkiManager(
                 built.note.fields.forEach { (name, newValue) ->
                     val existingValue = existing?.optJSONObject("fields")
                         ?.optJSONObject(name)?.optString("value", "") ?: ""
-                    val mode = format.fields[name]?.overwriteMode ?: OverwriteMode.OVERWRITE
-                    merged[name] = AnkiNoteBuilder.getOverwrittenField(existingValue, newValue, mode)
+                    merged[name] = AnkiNoteBuilder.getOverwrittenField(
+                        existingValue,
+                        newValue,
+                        settings.effectiveOverwriteMode(format, name)
+                    )
                 }
                 backend.updateNoteFields(target, merged)
                 _lastResult.value = "Overwrote Anki note"

@@ -157,8 +157,7 @@ class AnkiPhase1Test {
     // ---- Overwrite merge modes ----
 
     @Test
-    fun overwriteModes() {
-        val get = AnkiNoteBuilder::getOverwrittenField
+    fun overwriteModes() {        val get = AnkiNoteBuilder::getOverwrittenField
         assertEquals("new", get("old", "new", OverwriteMode.OVERWRITE))
         assertEquals("old\nnew", get("old", "new", OverwriteMode.APPEND))
         assertEquals("new\nold", get("old", "new", OverwriteMode.PREPEND))
@@ -363,5 +362,25 @@ class AnkiPhase1Test {
         assertEquals(listOf("nope"), built.errors)
         assertEquals("Japanese", built.note.deckName)
         assertTrue(AnkiNoteBuilder.isNoteValid(built.note))
+    }
+
+    @Test
+    fun universalOverwriteToggle() {
+        val format = com.du.mangajisho.anki.AnkiCardFormat(
+            fields = mapOf("F" to com.du.mangajisho.anki.AnkiField("{x}", OverwriteMode.APPEND))
+        )
+        val perField = com.du.mangajisho.anki.AnkiSettings()
+        assertEquals(OverwriteMode.APPEND, perField.effectiveOverwriteMode(format, "F"))
+        assertEquals(OverwriteMode.OVERWRITE, perField.effectiveOverwriteMode(format, "Missing"))
+        val universal = perField.copy(
+            useUniversalOverwrite = true,
+            universalOverwriteMode = OverwriteMode.PREPEND
+        )
+        assertEquals(OverwriteMode.PREPEND, universal.effectiveOverwriteMode(format, "F"))
+        // JSON round-trip preserves the toggle.
+        val restored = com.du.mangajisho.anki.AnkiSettings.fromJson(universal.toJson().toString())
+        assertEquals(true, restored.useUniversalOverwrite)
+        assertEquals(OverwriteMode.PREPEND, restored.universalOverwriteMode)
+        assertEquals(OverwriteMode.PREPEND, restored.effectiveOverwriteMode(format, "F"))
     }
 }
