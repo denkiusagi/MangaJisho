@@ -2,6 +2,8 @@
 .gradle/
 build/
 **/build/
+# ...except the vendored zstd CMake project (hoshidicts builds it from source).
+!hoshidicts/external/zstd/build/
 local.properties
 
 # Android Studio / IntelliJ IDEA
