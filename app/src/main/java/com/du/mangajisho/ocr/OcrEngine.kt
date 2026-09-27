@@ -3,7 +3,7 @@ package com.du.mangajisho.ocr
 import android.graphics.Bitmap
 
 /**
- * Common interface for the bundled on-device OCR engines. The user picks the
+ * Common interface for the OCR engines. The user picks the
  * active engine in Settings → OCR; [OcrEngineManager] owns the instances.
  */
 interface OcrEngine {

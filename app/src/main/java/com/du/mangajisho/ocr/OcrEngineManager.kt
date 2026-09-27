@@ -19,21 +19,27 @@ class OcrEngineManager(
 
     val mangaEngine: MangaOcrEngine by lazy { MangaOcrEngine(appContext) }
     val baberuEngine: BaberuOcrEngine by lazy { BaberuOcrEngine(appContext) }
+    val lensEngine: LensOcrEngine by lazy { LensOcrEngine() }
 
     private val _selected = MutableStateFlow(selectedId())
     val selected: StateFlow<String> = _selected.asStateFlow()
 
-    fun engines(): List<OcrEngine> = listOf(mangaEngine, baberuEngine)
+    fun engines(): List<OcrEngine> = listOf(mangaEngine, baberuEngine, lensEngine)
 
     fun engineById(id: String): OcrEngine = when (id) {
         ENGINE_BABERU -> baberuEngine
+        ENGINE_LENS -> lensEngine
         else -> mangaEngine
     }
 
     fun activeEngine(): OcrEngine = engineById(_selected.value)
 
     fun setSelected(id: String) {
-        val normalized = if (id == ENGINE_BABERU) ENGINE_BABERU else ENGINE_MANGA
+        val normalized = when (id) {
+            ENGINE_BABERU -> ENGINE_BABERU
+            ENGINE_LENS -> ENGINE_LENS
+            else -> ENGINE_MANGA
+        }
         prefs.edit().putString(KEY_OCR_ENGINE, normalized).apply()
         _selected.value = normalized
     }
@@ -49,5 +55,6 @@ class OcrEngineManager(
         const val KEY_OCR_ENGINE = "ocr_engine"
         const val ENGINE_MANGA = "manga_ocr"
         const val ENGINE_BABERU = "baberu"
+        const val ENGINE_LENS = "lens"
     }
 }

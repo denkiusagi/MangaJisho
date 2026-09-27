@@ -1090,6 +1090,11 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
                     val details = when (selected) {
+                        OcrEngineManager.ENGINE_LENS -> listOf(
+                            "Model" to "Google Lens (cloud, no on-device model)",
+                            "Runtime" to "HTTPS upload, ~1s per lookup",
+                            "Text" to "Japanese + others (horizontal and vertical)"
+                        )
                         OcrEngineManager.ENGINE_BABERU -> listOf(
                             "Model" to "Baberu OCR (115M, vision_int4 + int8 decoders, ~121 MB bundled)",
                             "Runtime" to "ONNX Runtime, CPU",
@@ -1115,12 +1120,18 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val online = selected == OcrEngineManager.ENGINE_LENS
                     Text(
-                        "On-device OCR",
+                        if (online) "Online OCR" else "On-device OCR",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        "Recognition runs fully offline on your device.",
+                        if (online) {
+                            "Each lookup uploads the selected region to Google Lens " +
+                                "and needs an internet connection."
+                        } else {
+                            "Recognition runs fully offline on your device."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
