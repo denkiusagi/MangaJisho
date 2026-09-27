@@ -30,6 +30,10 @@ import org.json.JSONObject
  *   rank of 123 yields 122 — quirk-for-quirk parity);
  * - cloze offset = first index of the matched text; bodyKana uses plain
  *   furigana distribution (not the inflected variant).
+ * - sentence furigana (`media.textFurigana`, behind `{sentence-furigana}`) is
+ *   segmented with hoshidicts prefix lookups via [SentenceFuriganaResolver]
+ *   (a port of Yomitan's scanning-parser + `createFuriganaHtml/Plain`); null
+ *   resolver = empty list, so the markers fall back to the plain sentence.
  */
 data class TemplateBuild(
     val root: Map<String, Any?>,
@@ -66,7 +70,11 @@ suspend fun buildTemplateData(
     // `{value: audioFileName}`); null = no audio (marker renders empty).
     audioFileName: String? = null,
     // Same for the `{screenshot}` marker (Yomitan's `media.screenshot`).
-    screenshotFileName: String? = null
+    screenshotFileName: String? = null,
+    // Segments the cloze sentence for `{sentence-furigana}` (Yomitan's
+    // `_getTextFurigana` path); null = no furigana (markers fall back to the
+    // plain sentence, the pre-fix behavior).
+    furiganaResolver: SentenceFuriganaResolver? = null
 ): TemplateBuild {
     val term = entry.term
     val expression = term.expression.ifEmpty { entry.matched }
@@ -289,6 +297,13 @@ suspend fun buildTemplateData(
         "glossaryScopedStyles" to scopedStyles
     )
 
+    // ---- Sentence furigana (Yomitan's `_getTextFurigana` path) ----
+    val textFurigana = if (furiganaResolver != null) {
+        buildSentenceFuriganaEntries(sentence, expression.ifEmpty { entry.matched }, reading, furiganaResolver)
+    } else {
+        emptyList()
+    }
+
     // ---- Dictionary media (pre-resolved; helpers stay synchronous) ----
     val requirements = collectTemplateMedia(entry)
     val mediaBytes = LinkedHashMap<MediaKey, ByteArray>()
@@ -328,7 +343,7 @@ suspend fun buildTemplateData(
             "clipboardImage" to null,
             "clipboardText" to null,
             "popupSelectionText" to null,
-            "textFurigana" to emptyList<Any?>(),
+            "textFurigana" to textFurigana,
             "dictionaryMedia" to dictionaryMedia
         )
     )

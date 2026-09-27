@@ -10,6 +10,7 @@ import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
+import com.du.mangajisho.anki.template.SentenceFuriganaResolver
 import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryManager
@@ -274,6 +275,13 @@ class AnkiManager(
         val styles = dictionaryManager.getStyles()
         val templateSource = fieldTemplateSource()
         val out = ArrayList<Probe>()
+        // One resolver shared across entries: sentence segmentation is cached
+        // per sentence, so the probe pays the dictionary tokenization once.
+        // It matters for correctness, not just speed — a `{sentence-furigana}`
+        // first field must probe the same ruby HTML the add flow stores.
+        val furiganaResolver = SentenceFuriganaResolver { text ->
+            dictionaryManager.lookup(text, 1).firstOrNull()
+        }
         entries.forEachIndexed { entryIndex, entry ->
             // Template data once per entry; the duplicate query only needs
             // the first field, so media loading stays disabled (default
@@ -283,7 +291,8 @@ class AnkiManager(
                     entry,
                     noteContext,
                     styles,
-                    dictionaryManager::getTag
+                    dictionaryManager::getTag,
+                    furiganaResolver = furiganaResolver
                 )
             }.getOrNull() ?: return@forEachIndexed
             indexedFormats.forEach { (formatIndex, format) ->
@@ -459,7 +468,10 @@ class AnkiManager(
             templateSource = fieldTemplateSource(),
             engine = templateEngine,
             audioFileName = audioFileName,
-            screenshotFileName = screenshotFileName
+            screenshotFileName = screenshotFileName,
+            furiganaResolver = SentenceFuriganaResolver { text ->
+                dictionaryManager.lookup(text, 1).firstOrNull()
+            }
         )
         return built.note.takeIf { AnkiNoteBuilder.isNoteValid(it) }
     }

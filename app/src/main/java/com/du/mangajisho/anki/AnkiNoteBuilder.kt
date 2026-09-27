@@ -3,6 +3,7 @@ package com.du.mangajisho.anki
 import com.du.mangajisho.anki.backend.getRootDeckName
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.DictionaryMediaRequirement
+import com.du.mangajisho.anki.template.SentenceFuriganaResolver
 import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.dictionary.DictionaryTagInfo
 import de.manhhao.hoshi.LookupResult
@@ -44,9 +45,11 @@ object AnkiNoteBuilder {
         // Passed through to [buildTemplateData] for the `{audio}` marker.
         audioFileName: String? = null,
         // Passed through to [buildTemplateData] for the `{screenshot}` marker.
-        screenshotFileName: String? = null
+        screenshotFileName: String? = null,
+        // Passed through to [buildTemplateData] for `{sentence-furigana}`.
+        furiganaResolver: SentenceFuriganaResolver? = null
     ): BuildResult {
-        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader, audioFileName, screenshotFileName)
+        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader, audioFileName, screenshotFileName, furiganaResolver)
         val errors = mutableListOf<String>()
         val fields = LinkedHashMap<String, String>()
         withContext(Dispatchers.Default) {
