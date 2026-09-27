@@ -348,6 +348,52 @@ class AnkiManager(
     }
 
     /**
+     * Downloads an entry's pronunciation audio (bytes only, no upload).
+     * Exposed so hosts can prefetch while the user picks a screenshot region,
+     * then hand the result to [addEntry] as [prefetchedAudio] — the network
+     * download (the slow part) overlaps the selection UI instead of
+     * serializing after it. Null when no audio was found.
+     */
+    suspend fun fetchAnkiAudio(entry: LookupResult): AudioManager.AnkiAudio? =
+        withContext(Dispatchers.IO) {
+            val expression = entry.term.expression.ifEmpty { entry.matched }
+            val reading = entry.term.reading.ifEmpty { expression }
+            audioManager.fetchForAnki(expression, reading)
+        }
+
+    /**
+     * True when tapping an add button for [format] should first prompt for a
+     * screen-region screenshot: the toggle for this host ([inApp] = in-app
+     * dictionary page, else floating popup) is on AND the format actually
+     * uses the `{screenshot}` marker.
+     */
+    fun shouldPromptScreenshot(format: AnkiCardFormat, inApp: Boolean): Boolean {
+        val settings = _settings.value
+        val toggle = if (inApp) settings.screenshotPromptInApp else settings.screenshotPromptInPopup
+        return toggle && usesScreenshotMarker(format.fields.values.map { it.value })
+    }
+    /**
+     * Stores already-downloaded audio in Anki's media collection, returning
+     * the stored filename (or null when the upload failed).
+     */
+    private suspend fun storeAudio(
+        audio: AudioManager.AnkiAudio,
+        backend: AnkiBackend
+    ): String? {
+        return runCatching {
+            backend.storeMediaFile(
+                audio.fileName,
+                android.util.Base64.encodeToString(audio.bytes, android.util.Base64.NO_WRAP)
+            ).also {
+                AnkiLog.d(TAG, "audio stored: requested=${audio.fileName} (${audio.bytes.size}b) effective=$it")
+            }
+        }.getOrElse { e ->
+            AnkiLog.w(TAG, "audio store failed for ${audio.fileName}", e)
+            null
+        }
+    }
+
+    /**
      * Downloads an entry's pronunciation audio and stores it in Anki's media
      * collection, returning the stored filename (or null when no audio was
      * found or the upload failed).
@@ -363,15 +409,27 @@ class AnkiManager(
             AnkiLog.d(TAG, "audio miss for $expression [$reading]")
             return null
         }
+        return storeAudio(audio, backend)
+    }
+
+    /**
+     * Stores a screenshot crop in Anki's media collection (Yomitan's
+     * `injectAnkiNoteScreenshot` path), returning the stored filename (or
+     * null when the upload failed).
+     */
+    private suspend fun storeScreenshot(
+        screenshot: ScreenshotUpload,
+        backend: AnkiBackend
+    ): String? {
         return runCatching {
             backend.storeMediaFile(
-                audio.fileName,
-                android.util.Base64.encodeToString(audio.bytes, android.util.Base64.NO_WRAP)
+                screenshot.fileName,
+                android.util.Base64.encodeToString(screenshot.bytes, android.util.Base64.NO_WRAP)
             ).also {
-                AnkiLog.d(TAG, "audio stored: requested=${audio.fileName} (${audio.bytes.size}b) effective=$it")
+                AnkiLog.d(TAG, "screenshot stored: requested=${screenshot.fileName} (${screenshot.bytes.size}b) effective=$it")
             }
         }.getOrElse { e ->
-            AnkiLog.w(TAG, "audio store failed for ${audio.fileName}", e)
+            AnkiLog.w(TAG, "screenshot store failed for ${screenshot.fileName}", e)
             null
         }
     }
@@ -386,7 +444,8 @@ class AnkiManager(
         format: AnkiCardFormat,
         noteContext: AnkiNoteContext,
         settings: AnkiSettings,
-        audioFileName: String? = null
+        audioFileName: String? = null,
+        screenshotFileName: String? = null
     ): AnkiNote? {
         val styles = dictionaryManager.getStyles()
         val built = AnkiNoteBuilder.createNote(
@@ -399,19 +458,29 @@ class AnkiManager(
             mediaLoader = dictionaryManager::getMediaFile,
             templateSource = fieldTemplateSource(),
             engine = templateEngine,
-            audioFileName = audioFileName
+            audioFileName = audioFileName,
+            screenshotFileName = screenshotFileName
         )
         return built.note.takeIf { AnkiNoteBuilder.isNoteValid(it) }
     }
 
     /**
-     * Full add flow for one (entry, format): build → duplicate check →
+     * Full add flow for one (entry, format): media → build → duplicate check →
      * add/overwrite per settings → optional suspend + sync.
+     *
+     * @param prefetchedAudio audio bytes downloaded while the user was picking
+     *   a screenshot region ([fetchAnkiAudio]); used instead of downloading
+     *   again when non-null (a null value means "no prefetch", not "no
+     *   audio" — the flow still downloads when `{audio}` is requested).
+     * @param screenshot screenshot crop to store for `{screenshot}` fields;
+     *   null = no screenshot (marker renders empty).
      */
     suspend fun addEntry(
         entry: LookupResult,
         formatIndex: Int,
-        noteContext: AnkiNoteContext
+        noteContext: AnkiNoteContext,
+        prefetchedAudio: AudioManager.AnkiAudio? = null,
+        screenshot: ScreenshotUpload? = null
     ): AnkiAddResult = withContext(Dispatchers.Default) {
         val settings = _settings.value
         if (!settings.enable) return@withContext AnkiAddResult.Error("Anki integration is disabled")
@@ -431,7 +500,11 @@ class AnkiManager(
             val audioRequested = backend.capabilities.canStoreMedia &&
                 AudioManager.usesAudioMarker(format.fields.values.map { it.value })
             val audioFileName = if (audioRequested) {
-                resolveAndStoreAudio(entry, backend)
+                if (prefetchedAudio != null) {
+                    storeAudio(prefetchedAudio, backend)
+                } else {
+                    resolveAndStoreAudio(entry, backend)
+                }
             } else {
                 null
             }
@@ -439,7 +512,25 @@ class AnkiManager(
             // silently dropping it (previously the AnkiDroid path did this).
             fun withAudioNote(message: String): String =
                 if (audioRequested && audioFileName == null) "$message (audio unavailable)" else message
-            val built = buildProbeNote(entry, format, noteContext, settings, audioFileName)
+            // `{screenshot}` fields need the user-picked crop stored the same
+            // way (Yomitan's injectAnkiNoteScreenshot path). A missing upload
+            // is non-fatal like audio — the note still goes through, flagged.
+            val screenshotRequested = backend.capabilities.canStoreMedia &&
+                screenshot != null &&
+                usesScreenshotMarker(format.fields.values.map { it.value })
+            val screenshotFileName = if (screenshotRequested) {
+                storeScreenshot(screenshot, backend)
+            } else {
+                null
+            }
+            fun withMediaNote(message: String): String {
+                var out = withAudioNote(message)
+                if (screenshotRequested && screenshotFileName == null) {
+                    out += " (screenshot unavailable)"
+                }
+                return out
+            }
+            val built = buildProbeNote(entry, format, noteContext, settings, audioFileName, screenshotFileName)
                 ?: return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
             val note = built
 
@@ -472,7 +563,7 @@ class AnkiManager(
                     )
                 }
                 backend.updateNoteFields(target, merged)
-                _lastResult.value = withAudioNote("Overwrote Anki note")
+                _lastResult.value = withMediaNote("Overwrote Anki note")
                 AnkiAddResult.Overwritten(target)
             } else {
                 val id = backend.addNote(note)
@@ -484,7 +575,7 @@ class AnkiManager(
                 if (settings.forceSync && backend.capabilities.canSync) {
                     runCatching { backend.sync() }
                 }
-                _lastResult.value = withAudioNote(
+                _lastResult.value = withMediaNote(
                     if (duplicateIds.isNotEmpty()) {
                         "Added duplicate to Anki"
                     } else {

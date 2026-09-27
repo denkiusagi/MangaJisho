@@ -1155,6 +1155,16 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
             ).toFloat()
         )
     }
+    var showConfirm by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM, true)
+        )
+    }
+    var tapOutsideClose by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE, false)
+        )
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1301,6 +1311,58 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text("Reset handle position")
                     }
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Text(
+                        "Selection",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                    ListItem(
+                        headlineContent = { Text("Confirm button") },
+                        supportingContent = {
+                            Text("Show a Confirm button after selecting. When off, releasing a drag runs OCR immediately.")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = showConfirm,
+                                onCheckedChange = { enabled ->
+                                    showConfirm = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM,
+                                            enabled
+                                        )
+                                        .apply()
+                                }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        headlineContent = { Text("Tap outside to close") },
+                        supportingContent = {
+                            Text("When the Confirm button is shown, a quick tap outside the selection closes the overlay. Dragging still starts a new selection.")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = tapOutsideClose,
+                                enabled = showConfirm,
+                                onCheckedChange = { enabled ->
+                                    tapOutsideClose = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE,
+                                            enabled
+                                        )
+                                        .apply()
+                                }
+                            )
+                        }
+                    )
                 }
             }
         }

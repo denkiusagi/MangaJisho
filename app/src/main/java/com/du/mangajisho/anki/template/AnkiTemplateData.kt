@@ -64,7 +64,9 @@ suspend fun buildTemplateData(
     mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null },
     // Anki media filename for the `{audio}` marker (Yomitan's `media.audio`
     // `{value: audioFileName}`); null = no audio (marker renders empty).
-    audioFileName: String? = null
+    audioFileName: String? = null,
+    // Same for the `{screenshot}` marker (Yomitan's `media.screenshot`).
+    screenshotFileName: String? = null
 ): TemplateBuild {
     val term = entry.term
     val expression = term.expression.ifEmpty { entry.matched }
@@ -322,7 +324,7 @@ suspend fun buildTemplateData(
         ),
         "media" to mapOf(
             "audio" to (audioFileName?.let { mapOf("value" to it) }),
-            "screenshot" to null,
+            "screenshot" to (screenshotFileName?.let { mapOf("value" to it) }),
             "clipboardImage" to null,
             "clipboardText" to null,
             "popupSelectionText" to null,

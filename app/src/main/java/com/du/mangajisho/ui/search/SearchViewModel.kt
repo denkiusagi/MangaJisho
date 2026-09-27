@@ -11,14 +11,18 @@ import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiRenderContext
+import com.du.mangajisho.anki.encodeScreenshot
+import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.dictionary.ResultPageBuilder
 import de.manhhao.hoshi.LookupResult
 import java.io.File
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,6 +86,19 @@ class SearchViewModel(
     /** Per-entry audio playback states (spinner / crossed speaker). */
     private var audioStates: Map<Int, com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState> =
         emptyMap()
+
+    /**
+     * Pending in-app screenshot add (Settings → Anki → Screenshot → in-app
+     * prompt): non-null while the region-selection overlay is up. The Screen
+     * layer renders the overlay from this and reports the captured bitmap (or
+     * cancellation) back; meanwhile the pronunciation audio prefetches in
+     * [pendingScreenshotAudio].
+     */
+    private val _screenshotRequest = MutableStateFlow<PendingInAppScreenshot?>(null)
+    val screenshotRequest: StateFlow<PendingInAppScreenshot?> = _screenshotRequest.asStateFlow()
+    private var pendingScreenshotPatch: ((com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit)? = null
+    private var pendingScreenshotPrior: AnkiButtonState? = null
+    private var pendingScreenshotAudio: Deferred<AudioManager.AnkiAudio?>? = null
 
     /** Previous queries from followed dictionary links (for the back button). */
     private val queryHistory = ArrayDeque<String>()
@@ -366,11 +383,15 @@ fun loadDictionaries() {
 
     /**
      * Handles an Anki add-button tap from the results WebView (wired through
-     * `DictionaryWebViewClient.onAnkiAction`). The button is patched in place
-     * through our own page scripts (throbber → final icon, no reload, no
-     * scroll jump); failures restore the previous state. Feedback surfaces
-     * via [ankiMessage]. A successful add proves presence, so the button flips
-     * to ADDED immediately instead of waiting for the next probe.
+     * `DictionaryWebViewClient.onAnkiAction`). When the in-app screenshot
+     * prompt is enabled (and the tapped format uses `{screenshot}`), the
+     * button flips to a throbber, the audio prefetch starts, and a
+     * [screenshotRequest] is emitted for the Screen layer's selection
+     * overlay; otherwise the add goes through directly. Buttons are patched
+     * in place through our own page scripts (throbber → final icon, no
+     * reload, no scroll jump); failures restore the previous state. Feedback
+     * surfaces via [ankiMessage]. A successful add proves presence, so the
+     * button flips to ADDED immediately instead of waiting for the next probe.
      */
     fun onAnkiAdd(
         entryIndex: Int,
@@ -382,6 +403,23 @@ fun loadDictionaries() {
         val formats = ankiManager.settings.value.cardFormats
         val format = formats.getOrNull(formatIndex) ?: return
         val prior = ankiStates[entryIndex]?.firstOrNull { it.formatIndex == formatIndex }
+        if (ankiManager.shouldPromptScreenshot(format, inApp = true)) {
+            if (_screenshotRequest.value != null) return
+            pendingScreenshotPrior = prior
+            pendingScreenshotPatch = onPatch
+            pendingScreenshotAudio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry) }
+            _screenshotRequest.value = PendingInAppScreenshot(entryIndex, formatIndex)
+            viewModelScope.launch {
+                setAnkiCell(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                    formatIndex,
+                    AnkiButtonState(formatIndex, ButtonMode.LOADING, false, null),
+                    format.name,
+                    format.icon,
+                    addAnyway = null
+                ), onPatch)
+            }
+            return
+        }
         viewModelScope.launch {
             setAnkiCell(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
                 formatIndex,
@@ -390,48 +428,148 @@ fun loadDictionaries() {
                 format.icon,
                 addAnyway = null
             ), onPatch)
-            when (ankiManager.addEntry(
+            val result = ankiManager.addEntry(
                 entry,
                 formatIndex,
                 AnkiNoteContext(fullQuery = query, sentence = query)
-            )) {
-                is AnkiAddResult.Added,
-                is AnkiAddResult.AddedDuplicate,
-                is AnkiAddResult.Overwritten,
-                AnkiAddResult.DuplicatePrevented -> {
-                    val current = _uiState.value
-                    if (current.results.getOrNull(entryIndex) !== entry) return@launch
-                    val (mode, anyway) = AnkiDuplicateChecker.presentModes(
-                        ankiManager.settings.value.duplicateBehavior
+            )
+            finishAnkiAdd(entry, entryIndex, formatIndex, format, prior, onPatch, result)
+        }
+    }
+
+    /**
+     * Region captured for a pending screenshot add: encode it per the Anki
+     * screenshot settings, await the prefetched audio (only blocks when the
+     * download outlasted the selection UI), then create the card with both.
+     * A failed encode still creates the card — flagged "(screenshot
+     * unavailable)", like a missing recording.
+     */
+    fun onScreenshotCaptured(bitmap: android.graphics.Bitmap) {
+        completePendingScreenshot(bitmap)
+    }
+
+    /** Capture failed: create the card without a screenshot (flagged). */
+    fun onScreenshotFailed() {
+        completePendingScreenshot(null)
+    }
+
+    private fun completePendingScreenshot(bitmap: android.graphics.Bitmap?) {
+        val pending = _screenshotRequest.value ?: return
+        _screenshotRequest.value = null
+        val onPatch = pendingScreenshotPatch
+        pendingScreenshotPatch = null
+        val prior = pendingScreenshotPrior
+        pendingScreenshotPrior = null
+        val audioDeferred = pendingScreenshotAudio
+        pendingScreenshotAudio = null
+        val entry = _uiState.value.results.getOrNull(pending.entryIndex) ?: return
+        val query = _uiState.value.query
+        val format = ankiManager.settings.value.cardFormats.getOrNull(pending.formatIndex)
+            ?: return
+        if (onPatch == null) return
+        viewModelScope.launch {
+            val screenshot = if (bitmap != null) {
+                withContext(Dispatchers.Default) {
+                    val screenshotSettings = ankiManager.settings.value
+                    encodeScreenshot(
+                        bitmap,
+                        screenshotSettings.screenshotFormat,
+                        screenshotSettings.screenshotQuality
                     )
-                    putAnkiButton(entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                        formatIndex,
-                        AnkiButtonState(formatIndex, mode, false, anyway),
-                        format.name,
-                        format.icon,
-                        addAnyway = anyway
-                    ), onPatch)
-                }
-                is AnkiAddResult.Error -> {
-                    // Restore the pre-tap state (or an UNKNOWN button when the
-                    // probe never produced a cell).
-                    val restored = if (prior != null) {
-                        com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                            formatIndex, prior, format.name, format.icon,
-                            addAnyway = prior.addAnyway
-                        )
-                    } else {
-                        com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                            formatIndex,
-                            AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
-                            format.name,
-                            format.icon,
-                            addAnyway = null
-                        )
-                    }
-                    setAnkiCell(entry, entryIndex, restored, onPatch)
-                }
+                }.also { runCatching { bitmap.recycle() } }
+            } else {
+                null
             }
+            val audio = runCatching { audioDeferred?.await() }.getOrNull()
+            val result = ankiManager.addEntry(
+                entry,
+                pending.formatIndex,
+                AnkiNoteContext(fullQuery = query, sentence = query),
+                prefetchedAudio = audio,
+                screenshot = screenshot
+            )
+            finishAnkiAdd(entry, pending.entryIndex, pending.formatIndex, format, prior, onPatch, result)
+        }
+    }
+
+    /** Selection cancelled: drop the flow and restore the pre-tap button. */
+    fun onScreenshotCancelled() {
+        val pending = _screenshotRequest.value ?: return
+        _screenshotRequest.value = null
+        pendingScreenshotAudio?.cancel()
+        pendingScreenshotAudio = null
+        val onPatch = pendingScreenshotPatch
+        pendingScreenshotPatch = null
+        val prior = pendingScreenshotPrior
+        pendingScreenshotPrior = null
+        val entry = _uiState.value.results.getOrNull(pending.entryIndex) ?: return
+        val format = ankiManager.settings.value.cardFormats.getOrNull(pending.formatIndex)
+            ?: return
+        if (onPatch == null) return
+        restoreAnkiCell(entry, pending.entryIndex, pending.formatIndex, format, prior, onPatch)
+    }
+
+    /** Shared tail of [onAnkiAdd] and the screenshot flow: flip/patch + toast. */
+    private fun finishAnkiAdd(
+        entry: LookupResult,
+        entryIndex: Int,
+        formatIndex: Int,
+        format: com.du.mangajisho.anki.AnkiCardFormat,
+        prior: AnkiButtonState?,
+        onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit,
+        result: AnkiAddResult
+    ) {
+        when (result) {
+            is AnkiAddResult.Added,
+            is AnkiAddResult.AddedDuplicate,
+            is AnkiAddResult.Overwritten,
+            AnkiAddResult.DuplicatePrevented -> {
+                val current = _uiState.value
+                if (current.results.getOrNull(entryIndex) !== entry) return
+                val (mode, anyway) = AnkiDuplicateChecker.presentModes(
+                    ankiManager.settings.value.duplicateBehavior
+                )
+                putAnkiButton(entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                    formatIndex,
+                    AnkiButtonState(formatIndex, mode, false, anyway),
+                    format.name,
+                    format.icon,
+                    addAnyway = anyway
+                ), onPatch)
+            }
+            is AnkiAddResult.Error -> {
+                // Restore the pre-tap state (or an UNKNOWN button when the
+                // probe never produced a cell).
+                restoreAnkiCell(entry, entryIndex, formatIndex, format, prior, onPatch)
+            }
+        }
+    }
+
+    /** Restores one button to its pre-tap state (cancel/failure path). */
+    private fun restoreAnkiCell(
+        entry: LookupResult,
+        entryIndex: Int,
+        formatIndex: Int,
+        format: com.du.mangajisho.anki.AnkiCardFormat,
+        prior: AnkiButtonState?,
+        onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit
+    ) {
+        val restored = if (prior != null) {
+            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                formatIndex, prior, format.name, format.icon,
+                addAnyway = prior.addAnyway
+            )
+        } else {
+            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                formatIndex,
+                AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
+                format.name,
+                format.icon,
+                addAnyway = null
+            )
+        }
+        viewModelScope.launch {
+            setAnkiCell(entry, entryIndex, restored, onPatch)
         }
     }
 
@@ -468,3 +606,9 @@ fun loadDictionaries() {
         super.onCleared()
     }
 }
+
+/** In-flight in-app screenshot add: the tapped entry/format being added. */
+data class PendingInAppScreenshot(
+    val entryIndex: Int,
+    val formatIndex: Int
+)

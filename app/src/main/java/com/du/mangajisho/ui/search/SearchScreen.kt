@@ -34,8 +34,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -48,6 +50,7 @@ import com.du.mangajisho.anki.AnkiButtonRenderer
 import com.du.mangajisho.audio.AudioButtonRenderer
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.RESULT_BASE_URL
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -92,9 +95,21 @@ fun SearchScreen(
         viewModel.setBackgroundColor("#%06X".format(bgColor and 0xFFFFFF))
     }
     var resultWebView by remember { mutableStateOf<WebView?>(null) }
+    val scope = rememberCoroutineScope()
+    val activity = rememberActivity()
 
+    // In-app screenshot add: the ViewModel emits a request, this layer shows
+    // the OCR selection overlay over the whole screen, captures the picked
+    // region via PixelCopy, and reports the bitmap back. The overlay is
+    // hidden for one frame before the copy so it never appears in the shot,
+    // and stays hidden until the add completes (the request clears then).
+    val screenshotRequest by viewModel.screenshotRequest.collectAsState()
+    var captureHiding by remember { mutableStateOf(false) }
+    LaunchedEffect(screenshotRequest) { captureHiding = false }
+
+    Box(modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize()
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -268,6 +283,32 @@ fun SearchScreen(
             }
         }
     }
+    }
+        // Region picker for Anki `{screenshot}` adds (in-app prompt toggle):
+        // sits above everything while a request is pending.
+        if (screenshotRequest != null && !captureHiding) {
+            AnkiScreenshotOverlay(
+                onConfirm = { rect ->
+                    scope.launch {
+                        captureHiding = true
+                        // Let the overlay leave the composition so the copy
+                        // captures the clean window underneath.
+                        withFrameNanos { }
+                        val bitmap = if (activity != null) {
+                            captureWindowRegion(activity, rect)
+                        } else {
+                            null
+                        }
+                        if (bitmap != null) {
+                            viewModel.onScreenshotCaptured(bitmap)
+                        } else {
+                            viewModel.onScreenshotFailed()
+                        }
+                    }
+                },
+                onCancel = { viewModel.onScreenshotCancelled() }
+            )
+        }
     }
 }
 

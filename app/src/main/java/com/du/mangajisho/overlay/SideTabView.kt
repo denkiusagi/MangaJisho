@@ -12,16 +12,28 @@ import kotlin.math.abs
 
 /**
  * Floating OCR handle: a small dark square parked flush against the screen
- * edge, with a viewfinder/lines glyph. Only the outer side (away from the
- * edge) is rounded; the edge-facing side stays flat like a tab.
- * Tap opens the screen-area selector; drag repositions (snapped to the
- * nearer edge on release by the host service).
+ * edge. Normally shows a viewfinder/lines glyph (tap opens the screen-area
+ * selector); while the selector is active it shows an eye / eye-crossed
+ * glyph (tap hides and re-shows the selector). Only the outer side (away
+ * from the edge) is rounded; the edge-facing side stays flat like a tab.
+ * Drag repositions (snapped to the nearer edge on release by the host
+ * service).
  */
 class SideTabView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
+
+    /** Which glyph the handle currently shows. */
+    enum class Mode {
+        /** Viewfinder glyph: tap opens the selector. */
+        OCR,
+        /** Open eye: selector is hidden, tap re-shows it. */
+        EYE,
+        /** Crossed eye: selector is visible, tap hides it. */
+        EYE_OFF
+    }
 
     var onTap: (() -> Unit)? = null
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
@@ -46,6 +58,14 @@ class SideTabView @JvmOverloads constructor(
     private var downRawX = 0f
     private var downRawY = 0f
     private var dragging = false
+    private var mode = Mode.OCR
+
+    /** Switches the glyph (OCR viewfinder vs eye / eye-crossed toggle). */
+    fun setMode(mode: Mode) {
+        if (this.mode == mode) return
+        this.mode = mode
+        invalidate()
+    }
 
     /**
      * Which screen edge the handle is parked against. Only the outer side
@@ -66,7 +86,11 @@ class SideTabView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         background.draw(canvas)
-        drawOcrGlyph(canvas, width.toFloat(), height.toFloat())
+        when (mode) {
+            Mode.OCR -> drawOcrGlyph(canvas, width.toFloat(), height.toFloat())
+            Mode.EYE -> drawEyeGlyph(canvas, width.toFloat(), height.toFloat(), crossed = false)
+            Mode.EYE_OFF -> drawEyeGlyph(canvas, width.toFloat(), height.toFloat(), crossed = true)
+        }
     }
 
     /**
@@ -103,6 +127,34 @@ class SideTabView @JvmOverloads constructor(
             val y = top + arm + gap * i
             val end = if (i == 3) lineLeft + (lineRight - lineLeft) * 0.6f else lineRight
             canvas.drawLine(lineLeft, y, end, y, glyphPaint)
+        }
+    }
+
+    /**
+     * Eye glyph: almond outline with a pupil dot; the crossed variant adds
+     * a diagonal slash to mark "hidden".
+     */
+    private fun drawEyeGlyph(canvas: Canvas, w: Float, h: Float, crossed: Boolean) {
+        val inset = GLYPH_INSET_DP * density
+        val cx = w / 2f
+        val cy = h / 2f
+        val halfW = w / 2f - inset
+        val halfH = halfW * 0.62f
+        // Almond outline via two quadratic curves.
+        val path = android.graphics.Path().apply {
+            moveTo(cx - halfW, cy)
+            quadTo(cx, cy - halfH * 2f, cx + halfW, cy)
+            quadTo(cx, cy + halfH * 2f, cx - halfW, cy)
+            close()
+        }
+        canvas.drawPath(path, glyphPaint)
+        canvas.drawCircle(cx, cy, halfH * 0.55f, glyphPaint)
+        if (crossed) {
+            canvas.drawLine(
+                cx - halfW, cy + halfH * 1.4f,
+                cx + halfW, cy - halfH * 1.4f,
+                glyphPaint
+            )
         }
     }
 

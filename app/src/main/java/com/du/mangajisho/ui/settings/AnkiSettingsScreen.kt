@@ -140,6 +140,8 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     BackHandler(enabled = showCardSetup) { showCardSetup = false }
     var showTemplates by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showTemplates) { showTemplates = false }
+    var showScreenshot by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showScreenshot) { showScreenshot = false }
 
     // Decks/models always refresh when this page opens and whenever the
     // backend switches (each backend has its own deck/model space).
@@ -152,6 +154,15 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
             onValidate = manager::validateTemplate,
             onUpdate = ::update,
             onBack = { showTemplates = false }
+        )
+        return
+    }
+
+    if (showScreenshot) {
+        ScreenshotScreen(
+            settings = settings,
+            onUpdate = ::update,
+            onBack = { showScreenshot = false }
         )
         return
     }
@@ -315,6 +326,25 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 )
             }
 
+            // Screenshot (sub-screen) -----------------------------------------------
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { showScreenshot = true }
+            ) {
+                ListItem(
+                    headlineContent = { Text("Screenshot") },
+                    supportingContent = {
+                        Text(screenshotSummary(settings))
+                    },
+                    trailingContent = {
+                        Icon(
+                            Icons.Filled.KeyboardArrowRight,
+                            contentDescription = null
+                        )
+                    }
+                )
+            }
+
             // Duplicates ------------------------------------------------------------
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
@@ -468,36 +498,120 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 }
                             }
                         }
-                        Text(
-                            "Screenshot (Phase 2)",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            listOf("png", "jpeg").forEachIndexed { index, value ->
-                                SegmentedButton(
-                                    selected = settings.screenshotFormat == value,
-                                    onClick = { update(settings.copy(screenshotFormat = value)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, 2),
-                                    icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
-                                ) {
-                                    Text(value)
-                                }
-                            }
-                        }
-                        Text("Quality: ${settings.screenshotQuality}")
-                        Slider(
-                            value = settings.screenshotQuality.toFloat(),
-                            onValueChange = {
-                                update(settings.copy(screenshotQuality = it.toInt().coerceIn(1, 100)))
-                            },
-                            valueRange = 1f..100f
-                        )
                     }
                 }
             }
             Spacer(Modifier.height(4.dp))
         }
     }
+}
+
+/**
+ * Screenshot sub-screen (Settings → Anki → Screenshot): prompt toggles for
+ * the in-app dictionary page and the floating popup, plus the image format
+ * and quality used when a `{screenshot}` field is rendered. The prompt only
+ * fires for card formats that actually use the `{screenshot}` marker; while
+ * the region picker is open the pronunciation audio downloads in the
+ * background so the card is ready as soon as the region is picked.
+ */
+@Composable
+private fun ScreenshotScreen(
+    settings: AnkiSettings,
+    onUpdate: (AnkiSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsScaffoldLocal(title = "Screenshot", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Prompt in the app dictionary") },
+                        supportingContent = {
+                            Text("Pick a screen region when adding from the Search tab")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.screenshotPromptInApp,
+                                onCheckedChange = {
+                                    onUpdate(settings.copy(screenshotPromptInApp = it))
+                                }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        headlineContent = { Text("Prompt in the popup dictionary") },
+                        supportingContent = {
+                            Text("Pick a screen region when adding from the floating popup")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.screenshotPromptInPopup,
+                                onCheckedChange = {
+                                    onUpdate(settings.copy(screenshotPromptInPopup = it))
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Image format", style = MaterialTheme.typography.titleSmall)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("png", "jpeg").forEachIndexed { index, value ->
+                            SegmentedButton(
+                                selected = settings.screenshotFormat == value,
+                                onClick = { onUpdate(settings.copy(screenshotFormat = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, 2),
+                                icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
+                            ) {
+                                Text(value)
+                            }
+                        }
+                    }
+                    Text("Quality: ${settings.screenshotQuality}")
+                    Slider(
+                        value = settings.screenshotQuality.toFloat(),
+                        onValueChange = {
+                            onUpdate(settings.copy(screenshotQuality = it.toInt().coerceIn(1, 100)))
+                        },
+                        valueRange = 1f..100f
+                    )
+                    Text(
+                        "Only formats using the {screenshot} marker prompt for a region. " +
+                            "Pronunciation audio downloads while you pick, so the card " +
+                            "is sent as soon as both are ready.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+private fun screenshotSummary(settings: AnkiSettings): String {
+    val prompts = listOfNotNull(
+        "in-app".takeIf { settings.screenshotPromptInApp },
+        "popup".takeIf { settings.screenshotPromptInPopup }
+    )
+    val promptText = if (prompts.isEmpty()) {
+        "prompts off"
+    } else {
+        "prompts: ${prompts.joinToString(" + ")}"
+    }
+    return "$promptText · ${settings.screenshotFormat} q${settings.screenshotQuality}"
 }
 
 /**
