@@ -32,6 +32,9 @@ object AnkiButtonRenderer {
             "<path d=\"M8 2.5v11M2.5 8h11\" fill=\"none\" stroke=\"currentColor\"" +
             " stroke-width=\"2.4\" stroke-linecap=\"round\"/></svg>"
 
+    /** Indeterminate spinner (pure CSS animation, no JS needed). */
+    private const val SPINNER_SPAN = "<span class=\"mj-spinner\"></span>"
+
     /** Note-card glyph for the ADDED state: same grid/weight as [PLUS_SVG]. */
     private const val CARD_SVG =
         "<svg class=\"mj-anki-glyph\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">" +
@@ -100,7 +103,17 @@ object AnkiButtonRenderer {
     fun renderContainer(entryIndex: Int, buttons: List<Button>): String {
         if (buttons.isEmpty()) return ""
         val sb = StringBuilder()
-        sb.append("<div class=\"actions\"><div class=\"note-actions-container\" data-entry=\"")
+        sb.append("<div class=\"actions\">")
+        sb.append(renderInner(entryIndex, buttons))
+        sb.append("</div>")
+        return sb.toString()
+    }
+
+    /** Just the Anki buttons container (the host may add siblings to `.actions`). */
+    fun renderInner(entryIndex: Int, buttons: List<Button>): String {
+        if (buttons.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.append("<div class=\"note-actions-container\" data-entry=\"")
             .append(entryIndex).append("\">")
         buttons.forEach { button ->
             sb.append("<div class=\"action-button-container\" data-card-format-index=\"")
@@ -108,11 +121,16 @@ object AnkiButtonRenderer {
             sb.append(renderButton(entryIndex, button))
             sb.append("</div>")
         }
-        sb.append("</div></div>")
+        sb.append("</div>")
         return sb.toString()
     }
 
-    private fun renderButton(entryIndex: Int, button: Button): String {
+    /**
+     * Inner markup of one `.action-button-container` (link/span/stack). Hosts
+     * use this for JS in-place patching (`mjPatchAnki`); identical to what a
+     * full rebuild would emit for the same button.
+     */
+    internal fun renderButton(entryIndex: Int, button: Button): String {
         val modeAttr = when (button.state.mode) {
             ButtonMode.ADD -> "add"
             ButtonMode.ADD_DUPLICATE -> "add-duplicate"
@@ -120,9 +138,17 @@ object AnkiButtonRenderer {
             ButtonMode.DISABLED -> "disabled"
             ButtonMode.UNKNOWN -> "unknown"
             ButtonMode.ADDED -> "added"
+            ButtonMode.LOADING -> "loading"
         }
         if (button.state.mode == ButtonMode.ADDED) {
             return renderAdded(entryIndex, button, modeAttr)
+        }
+        if (button.state.mode == ButtonMode.LOADING) {
+            // Throbber while the add flow runs: non-clickable span (taps are
+            // swallowed by the client anyway), spinner glyph.
+            val attrs = "class=\"mj-anki-button\" data-mode=\"$modeAttr\"" +
+                " data-icon=\"${button.icon.name}\" title=\"Adding to Anki…\""
+            return "<span $attrs>$SPINNER_SPAN</span>"
         }
         val title = "Add to Anki (${escapeAttr(button.formatName)})"
         val attrs = "class=\"mj-anki-button\" data-mode=\"$modeAttr\"" +
@@ -147,6 +173,14 @@ object AnkiButtonRenderer {
         sb.append("<span class=\"mj-anki-button\" data-mode=\"$modeAttr\"")
         sb.append(" data-icon=\"${button.icon.name}\" title=\"$title\">$CARD_SVG</span>")
         button.addAnyway?.let { anyway ->
+            if (anyway == ButtonMode.LOADING) {
+                sb.append("<span class=\"mj-anki-dots\"></span>")
+                sb.append("<span class=\"mj-anki-button mj-anki-add-anyway\" data-mode=\"loading\"")
+                sb.append(" data-icon=\"${button.icon.name}\"")
+                sb.append(" title=\"Adding to Anki…\">")
+                sb.append(SPINNER_SPAN).append("</span>")
+                return@let
+            }
             val anywayAttr = when (anyway) {
                 ButtonMode.ADD_DUPLICATE -> "add-duplicate"
                 ButtonMode.OVERWRITE -> "overwrite"

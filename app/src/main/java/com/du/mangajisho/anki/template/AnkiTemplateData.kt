@@ -61,7 +61,10 @@ suspend fun buildTemplateData(
     context: AnkiNoteContext,
     dictionaryCss: Map<String, String> = emptyMap(),
     tagResolver: (dictName: String, tagName: String) -> DictionaryTagInfo? = { _, _ -> null },
-    mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null }
+    mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null },
+    // Anki media filename for the `{audio}` marker (Yomitan's `media.audio`
+    // `{value: audioFileName}`); null = no audio (marker renders empty).
+    audioFileName: String? = null
 ): TemplateBuild {
     val term = entry.term
     val expression = term.expression.ifEmpty { entry.matched }
@@ -318,7 +321,7 @@ suspend fun buildTemplateData(
             "document" to mapOf("title" to context.documentTitle)
         ),
         "media" to mapOf(
-            "audio" to null,
+            "audio" to (audioFileName?.let { mapOf("value" to it) }),
             "screenshot" to null,
             "clipboardImage" to null,
             "clipboardText" to null,

@@ -39,10 +39,14 @@ object GlossaryHtmlRenderer {
      * Renders one glossary array element into the inner HTML of a
      * `.gloss-content` node, mirroring Yomitan's `_createTermDefinitionEntry`.
      * Returns null for entries Yomitan would drop (unknown tags, bad shapes).
+     *
+     * @param allowScripts keep script-capable hrefs verbatim (only for
+     * dictionaries the user explicitly trusted; default strips them).
      */
     suspend fun renderGlossContent(
         dictName: String,
         item: Any?,
+        allowScripts: Boolean = false,
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
     ): String? {
         return when (item) {
@@ -52,10 +56,10 @@ object GlossaryHtmlRenderer {
                 when (item.optString("type")) {
                     "text" -> renderText(item.optString("content", ""))
                     "image" -> renderImageEntry(dictName, item, mediaLoader)
-                    "structured-content" -> renderStructuredContent(dictName, item.opt("content"), mediaLoader)
+                    "structured-content" -> renderStructuredContent(dictName, item.opt("content"), mediaLoader, allowScripts)
                     else -> {
                         // Bare structured element without a type wrapper.
-                        if (item.has("tag")) renderNode(dictName, item, mediaLoader, null) else null
+                        if (item.has("tag")) renderNode(dictName, item, mediaLoader, null, allowScripts) else null
                     }
                 }
             }
@@ -67,11 +71,12 @@ object GlossaryHtmlRenderer {
     suspend fun renderGlossaryArray(
         dictName: String,
         glossaryJson: String,
+        allowScripts: Boolean = false,
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
     ): String {
         val sb = StringBuilder()
         for (item in parseItems(glossaryJson)) {
-            val html = renderGlossContent(dictName, item, mediaLoader) ?: continue
+            val html = renderGlossContent(dictName, item, allowScripts, mediaLoader) ?: continue
             sb.append("<div class=\"glossary-item\">").append(html).append("</div>")
         }
         return sb.toString()
@@ -224,11 +229,12 @@ object GlossaryHtmlRenderer {
     private suspend fun renderStructuredContent(
         dictName: String,
         content: Any?,
-        mediaLoader: suspend (String, String) -> ByteArray?
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        allowScripts: Boolean = false
     ): String {
         val sb = StringBuilder()
         sb.append("<span class=\"structured-content\">")
-        sb.append(renderContent(content, dictName, mediaLoader, null))
+        sb.append(renderContent(content, dictName, mediaLoader, null, allowScripts))
         sb.append("</span>")
         return sb.toString()
     }
@@ -237,7 +243,8 @@ object GlossaryHtmlRenderer {
         content: Any?,
         dictName: String,
         mediaLoader: suspend (String, String) -> ByteArray?,
-        language: String?
+        language: String?,
+        allowScripts: Boolean = false
     ): String {
         return when (content) {
             null -> ""
@@ -248,12 +255,12 @@ object GlossaryHtmlRenderer {
                     val item = content.opt(i)
                     when (item) {
                         is String -> sb.append(escape(item))
-                        is JSONObject -> renderNode(dictName, item, mediaLoader, language)?.let { sb.append(it) }
+                        is JSONObject -> renderNode(dictName, item, mediaLoader, language, allowScripts)?.let { sb.append(it) }
                     }
                 }
                 sb.toString()
             }
-            is JSONObject -> renderNode(dictName, content, mediaLoader, language) ?: ""
+            is JSONObject -> renderNode(dictName, content, mediaLoader, language, allowScripts) ?: ""
             else -> ""
         }
     }
@@ -266,25 +273,26 @@ object GlossaryHtmlRenderer {
         dictName: String,
         node: JSONObject,
         mediaLoader: suspend (String, String) -> ByteArray?,
-        language: String?
+        language: String?,
+        allowScripts: Boolean = false
     ): String? {
         val tag = node.optString("tag").ifEmpty { return null }
         if (tag == "br") return "<br>"
         return when (tag) {
             "ruby", "rt", "rp" ->
-                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false, allowScripts = allowScripts)
             "table" -> {
-                val table = renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
+                val table = renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false, allowScripts = allowScripts)
                     ?: return null
                 "<div class=\"gloss-sc-table-container\">$table</div>"
             }
             "thead", "tbody", "tfoot", "tr" ->
-                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false)
-            "th", "td" -> renderTableCell(dictName, node, mediaLoader, language)
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = false, allowScripts = allowScripts)
+            "th", "td" -> renderTableCell(dictName, node, mediaLoader, language, allowScripts)
             "div", "span", "ol", "ul", "li", "details", "summary" ->
-                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = true)
+                renderSimpleElement(dictName, node, mediaLoader, language, withStyle = true, allowScripts = allowScripts)
             "img" -> renderDefinitionImage(dictName, node, mediaLoader)
-            "a" -> renderLinkElement(dictName, node, mediaLoader, language)
+            "a" -> renderLinkElement(dictName, node, mediaLoader, language, allowScripts)
             else -> null
         }
     }
@@ -294,7 +302,8 @@ object GlossaryHtmlRenderer {
         node: JSONObject,
         mediaLoader: suspend (String, String) -> ByteArray?,
         language: String?,
-        withStyle: Boolean
+        withStyle: Boolean,
+        allowScripts: Boolean = false
     ): String {
         val tag = node.optString("tag")
         val sb = StringBuilder()
@@ -316,7 +325,7 @@ object GlossaryHtmlRenderer {
             if (node.optBoolean("open", false)) sb.append(" open=\"\"")
         }
         sb.append(">")
-        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang, allowScripts))
         sb.append("</").append(tag).append(">")
         return sb.toString()
     }
@@ -325,7 +334,8 @@ object GlossaryHtmlRenderer {
         dictName: String,
         node: JSONObject,
         mediaLoader: suspend (String, String) -> ByteArray?,
-        language: String?
+        language: String?,
+        allowScripts: Boolean = false
     ): String {
         val tag = node.optString("tag")
         val sb = StringBuilder()
@@ -347,7 +357,7 @@ object GlossaryHtmlRenderer {
         if (title.isNotEmpty()) sb.append(" title=\"").append(escape(title)).append("\"")
         if (node.optBoolean("open", false)) sb.append(" open=\"\"")
         sb.append(">")
-        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang, allowScripts))
         sb.append("</").append(tag).append(">")
         return sb.toString()
     }
@@ -356,10 +366,18 @@ object GlossaryHtmlRenderer {
         dictName: String,
         node: JSONObject,
         mediaLoader: suspend (String, String) -> ByteArray?,
-        language: String?
+        language: String?,
+        allowScripts: Boolean = false
     ): String {
-        val href = node.optString("href")
-        val internal = href.startsWith("?")
+        val rawHref = node.optString("href")
+        // Script-capable hrefs are only kept for dictionaries the user
+        // explicitly trusted (scriptsAllowed); otherwise only internal
+        // `?query=` links and http(s) URLs survive. This is the one
+        // executable vector the renderer emits (no on* attributes or script
+        // elements are ever generated), and it matters now that the result
+        // WebViews run JavaScript for our own UI scripts.
+        val href: String = if (allowScripts) rawHref else sanitizeHref(rawHref).orEmpty()
+        val internal = rawHref.trim { it <= ' ' }.startsWith("?")
         var lang = language
         val nodeLang = node.optString("lang")
         if (nodeLang.isNotEmpty()) lang = nodeLang
@@ -369,13 +387,30 @@ object GlossaryHtmlRenderer {
         if (nodeLang.isNotEmpty()) sb.append(" lang=\"").append(escape(nodeLang)).append("\"")
         sb.append(">")
         sb.append("<span class=\"gloss-link-text\">")
-        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang))
+        sb.append(renderContent(node.opt("content"), dictName, mediaLoader, lang, allowScripts))
         sb.append("</span>")
         if (!internal) {
             sb.append("<span class=\"gloss-link-external-icon icon\" data-icon=\"external-link\"></span>")
         }
         sb.append("</a>")
         return sb.toString()
+    }
+
+    /**
+     * Allows internal Yomitan `?query=` links and http(s) URLs; drops
+     * everything script-capable (`javascript:`, `data:`, `vbscript:`,
+     * `file:`, …). Leading whitespace/control characters are stripped first
+     * (browsers ignore them when parsing the scheme, a classic obfuscation).
+     * Null result means the attribute must be omitted.
+     */
+    fun sanitizeHref(href: String): String? {
+        val trimmed = href.trim { it <= ' ' }
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("?")) return trimmed
+        val schemeEnd = trimmed.indexOf(':')
+        if (schemeEnd < 0) return null
+        val scheme = trimmed.substring(0, schemeEnd).lowercase(Locale.ROOT)
+        return if (scheme == "http" || scheme == "https") trimmed else null
     }
 
     /**

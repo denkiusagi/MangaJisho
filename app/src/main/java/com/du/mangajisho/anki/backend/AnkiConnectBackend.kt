@@ -202,11 +202,12 @@ class AnkiConnectBackend(
         return (0 until result.length()).mapNotNull { result.optJSONObject(it) }
     }
 
-    override suspend fun storeMediaFile(fileName: String, dataBase64: String) {
+    override suspend fun storeMediaFile(fileName: String, dataBase64: String): String {
         val params = JSONObject()
             .put("filename", fileName)
             .put("data", dataBase64)
         invoke("storeMediaFile", params)
+        return fileName
     }
 
     override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) {

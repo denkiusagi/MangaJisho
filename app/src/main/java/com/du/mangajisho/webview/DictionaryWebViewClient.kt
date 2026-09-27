@@ -35,17 +35,48 @@ class DictionaryWebViewClient(
     private val onExternalLink: (url: String) -> Unit,
     // Null (default) = Anki taps are swallowed so the page never blanks;
     // hosts pass a handler to run the add flow.
-    private val onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
+    private val onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
+    // Null (default) = audio taps are swallowed; hosts pass a handler to
+    // play the entry's pronunciation audio.
+    private val onAudioAction: ((entryIndex: Int) -> Unit)? = null,
+    // Null (default) = debug taps are swallowed; hosts open the per-source
+    // audio debug view (`onAudioDebugOpen`) and play single debug items
+    // (`onAudioDebugPlay`).
+    private val onAudioDebugOpen: ((entryIndex: Int) -> Unit)? = null,
+    private val onAudioDebugPlay: ((entryIndex: Int, sourceId: String, urlIndex: Int) -> Unit)? = null,
+    // Fired when a page finishes loading; hosts use it to restore a saved
+    // scroll position after state-only re-renders (button throbbers etc.).
+    private val onPageFinished: (() -> Unit)? = null
 ) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         return handleUrl(request.url.toString())
     }
 
+    override fun onPageFinished(view: WebView, url: String?) {
+        onPageFinished?.invoke()
+    }
+
     private fun handleUrl(url: String): Boolean {
         val anki = com.du.mangajisho.anki.AnkiButtonRenderer.parseAnkiAction(url)
         if (anki != null) {
             onAnkiAction?.invoke(anki.first, anki.second)
+            return true
+        }
+        when (val debug = com.du.mangajisho.audio.AudioButtonRenderer.parseAudioDebugAction(url)) {
+            is com.du.mangajisho.audio.AudioButtonRenderer.DebugAction.Open -> {
+                onAudioDebugOpen?.invoke(debug.entry)
+                return true
+            }
+            is com.du.mangajisho.audio.AudioButtonRenderer.DebugAction.Play -> {
+                onAudioDebugPlay?.invoke(debug.entry, debug.sourceId, debug.index)
+                return true
+            }
+            null -> Unit
+        }
+        val audioEntry = com.du.mangajisho.audio.AudioButtonRenderer.parseAudioAction(url)
+        if (audioEntry != null) {
+            onAudioAction?.invoke(audioEntry)
             return true
         }
         val query = extractYomitanQuery(url)

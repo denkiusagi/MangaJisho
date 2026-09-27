@@ -3,8 +3,9 @@ package com.du.mangajisho
 import android.app.Application
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryManager
-import com.du.mangajisho.ocr.MangaOcrEngine
+import com.du.mangajisho.ocr.OcrEngineManager
 import java.io.File
 
 class MangaJishoApp : Application() {
@@ -23,8 +24,15 @@ class MangaJishoApp : Application() {
         )
     }
 
-    val ocrEngine: MangaOcrEngine by lazy {
-        MangaOcrEngine(this)
+    val ocrEngineManager: OcrEngineManager by lazy {
+        OcrEngineManager(this, getSharedPreferences(OcrEngineManager.PREFS_NAME, MODE_PRIVATE))
+    }
+
+    val audioManager: AudioManager by lazy {
+        AudioManager(
+            context = this,
+            prefs = getSharedPreferences(AudioManager.PREFS_NAME, MODE_PRIVATE)
+        )
     }
 
     companion object {

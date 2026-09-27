@@ -2,6 +2,7 @@ package com.du.mangajisho.anki
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.backend.AnkiBackend
 import com.du.mangajisho.anki.backend.AnkiConnectBackend
 import com.du.mangajisho.anki.backend.AnkiDroidBackend
@@ -10,6 +11,7 @@ import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.buildTemplateData
+import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryManager
 import de.manhhao.hoshi.LookupResult
 import java.util.Collections
@@ -32,8 +34,10 @@ import kotlinx.coroutines.withContext
  *   against each button's own deck and re-renders: ADDED checkmark when the
  *   expression is already in that deck (duplicates prevented), purple/orange
  *   when the duplicate behavior still allows adding, green otherwise.
- * - Dictionary media upload (`storeMediaFile`) lands in Phase 2; the note is
- *   added with inlined HTML as rendered.
+ * - Media upload (`storeMediaFile`) is implemented for pronunciation audio on
+ *   both backends (AnkiConnect API / AnkiDroid `media` provider path via our
+ *   FileProvider); dictionary-image upload still lands in Phase 2, and the
+ *   note is added with inlined HTML as rendered.
  */
 class AnkiManager(
     private val context: Context,
@@ -51,6 +55,10 @@ class AnkiManager(
 
     /** Shared template engine (compiled templates are cached inside). */
     val templateEngine = AnkiTemplateEngine()
+
+    private val audioManager: AudioManager by lazy {
+        (context.applicationContext as MangaJishoApp).audioManager
+    }
 
     /**
      * Session cache for the duplicate probe (deck+model+field+value →
@@ -340,6 +348,35 @@ class AnkiManager(
     }
 
     /**
+     * Downloads an entry's pronunciation audio and stores it in Anki's media
+     * collection, returning the stored filename (or null when no audio was
+     * found or the upload failed).
+     */
+    private suspend fun resolveAndStoreAudio(
+        entry: LookupResult,
+        backend: AnkiBackend
+    ): String? {
+        val expression = entry.term.expression.ifEmpty { entry.matched }
+        val reading = entry.term.reading.ifEmpty { expression }
+        val audio = audioManager.fetchForAnki(expression, reading)
+        if (audio == null) {
+            AnkiLog.d(TAG, "audio miss for $expression [$reading]")
+            return null
+        }
+        return runCatching {
+            backend.storeMediaFile(
+                audio.fileName,
+                android.util.Base64.encodeToString(audio.bytes, android.util.Base64.NO_WRAP)
+            ).also {
+                AnkiLog.d(TAG, "audio stored: requested=${audio.fileName} (${audio.bytes.size}b) effective=$it")
+            }
+        }.getOrElse { e ->
+            AnkiLog.w(TAG, "audio store failed for ${audio.fileName}", e)
+            null
+        }
+    }
+
+    /**
      * Builds the exact note the add flow would send (same fields/tags), or
      * null when it would be rejected as empty. Shared by [addEntry] and the
      * duplicate probe so the indicator always matches what tapping does.
@@ -348,7 +385,8 @@ class AnkiManager(
         entry: LookupResult,
         format: AnkiCardFormat,
         noteContext: AnkiNoteContext,
-        settings: AnkiSettings
+        settings: AnkiSettings,
+        audioFileName: String? = null
     ): AnkiNote? {
         val styles = dictionaryManager.getStyles()
         val built = AnkiNoteBuilder.createNote(
@@ -360,7 +398,8 @@ class AnkiManager(
             tagResolver = dictionaryManager::getTag,
             mediaLoader = dictionaryManager::getMediaFile,
             templateSource = fieldTemplateSource(),
-            engine = templateEngine
+            engine = templateEngine,
+            audioFileName = audioFileName
         )
         return built.note.takeIf { AnkiNoteBuilder.isNoteValid(it) }
     }
@@ -383,7 +422,24 @@ class AnkiManager(
         }
         val (backend, _) = backendFor(settings)
         try {
-            val built = buildProbeNote(entry, format, noteContext, settings)
+            // `{audio}` fields need pronunciation audio stored in Anki's media
+            // collection first (Yomitan's injectAnkiNoteMedia audio path):
+            // download across the audio-source priority order, upload via
+            // `storeMediaFile`, then render fields with the filename so the
+            // marker becomes `[sound:<file>]`. Missing audio is non-fatal —
+            // the note still goes through without it (flagged in feedback).
+            val audioRequested = backend.capabilities.canStoreMedia &&
+                AudioManager.usesAudioMarker(format.fields.values.map { it.value })
+            val audioFileName = if (audioRequested) {
+                resolveAndStoreAudio(entry, backend)
+            } else {
+                null
+            }
+            // Flags a requested-but-missing `{audio}` in the toast instead of
+            // silently dropping it (previously the AnkiDroid path did this).
+            fun withAudioNote(message: String): String =
+                if (audioRequested && audioFileName == null) "$message (audio unavailable)" else message
+            val built = buildProbeNote(entry, format, noteContext, settings, audioFileName)
                 ?: return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
             val note = built
 
@@ -416,7 +472,7 @@ class AnkiManager(
                     )
                 }
                 backend.updateNoteFields(target, merged)
-                _lastResult.value = "Overwrote Anki note"
+                _lastResult.value = withAudioNote("Overwrote Anki note")
                 AnkiAddResult.Overwritten(target)
             } else {
                 val id = backend.addNote(note)
@@ -428,11 +484,13 @@ class AnkiManager(
                 if (settings.forceSync && backend.capabilities.canSync) {
                     runCatching { backend.sync() }
                 }
-                _lastResult.value = if (duplicateIds.isNotEmpty()) {
-                    "Added duplicate to Anki"
-                } else {
-                    "Added to Anki"
-                }
+                _lastResult.value = withAudioNote(
+                    if (duplicateIds.isNotEmpty()) {
+                        "Added duplicate to Anki"
+                    } else {
+                        "Added to Anki"
+                    }
+                )
                 if (duplicateIds.isNotEmpty()) AnkiAddResult.AddedDuplicate(id) else AnkiAddResult.Added(id)
             }
             markPresent(note)

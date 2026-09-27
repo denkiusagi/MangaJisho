@@ -3,6 +3,7 @@ package com.du.mangajisho.overlay
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -11,13 +12,19 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import java.util.ArrayDeque
+import kotlin.math.abs
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.AnkiAddResult
 import com.du.mangajisho.anki.AnkiButtonState
 import com.du.mangajisho.anki.AnkiDuplicateChecker
+import com.du.mangajisho.anki.ButtonMode
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiRenderContext
 import com.du.mangajisho.capture.CapturePermissionActivity
@@ -53,6 +60,18 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var toastView: ToastOverlayView? = null
     private var toastParams: WindowManager.LayoutParams? = null
     /**
+     * Debug-only window inspector state (floating DBG button + bottom sheet).
+     * All null/empty unless a debuggable build has Settings → Debug →
+     * inspector enabled — zero effect on production behavior otherwise.
+     */
+    private var debugFabView: android.widget.Button? = null
+    private var debugFabParams: WindowManager.LayoutParams? = null
+    private var debugSheetRoot: View? = null
+    private var debugSheetParams: WindowManager.LayoutParams? = null
+    private var debugSheet: DebugInspectorViews.Sheet? = null
+    private val debugEvents = ArrayDeque<DebugWindowInfo.EventSummary>()
+    private var debugVisibleBeforeCapture = false
+    /**
      * Last deck-probe result for the shown popup page (entry index →
      * per-format button states). Empty until the async probe completes, in
      * which case entries render UNKNOWN first — first paint never waits for
@@ -61,6 +80,10 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var popupAnkiStates: Map<Int, List<AnkiButtonState>> = emptyMap()
     private var popupAnkiJob: Job? = null
     private var popupAnkiGen = 0
+
+    /** Per-entry audio playback states for the shown popup page. */
+    private var popupAudioStates: Map<Int, com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState> =
+        emptyMap()
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
@@ -84,9 +107,22 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (prefs().getBoolean(KEY_SIDE_TAB, false)) {
             showSideTab()
         }
+        // Debug-only: floating window-inspector button (no-op unless a
+        // debuggable build has it enabled in Settings → Debug).
+        if (isDebugInspectorOn()) {
+            showDebugFab()
+        }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Debug-only event log for the window inspector. Production path is
+        // untouched: with the inspector off this stays an empty stub.
+        if (event == null || !isDebugInspectorOn()) return
+        synchronized(debugEvents) {
+            debugEvents.addLast(DebugWindowInfo.summarize(event))
+            while (debugEvents.size > 10) debugEvents.removeFirst()
+        }
+    }
 
     override fun onInterrupt() {}
 
@@ -95,6 +131,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         dismissSelectionOverlay()
         dismissDictionaryPopup()
         dismissToast()
+        removeDebugFab()
+        dismissDebugSheet()
         ocrScope.cancel()
         instance = null
         return super.onUnbind(intent)
@@ -105,6 +143,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         dismissSelectionOverlay()
         dismissDictionaryPopup()
         dismissToast()
+        removeDebugFab()
+        dismissDebugSheet()
         ocrScope.cancel()
         instance = null
         super.onDestroy()
@@ -176,7 +216,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
-                val text = runCatching { app.ocrEngine.recognizeText(crop) }
+                val text = runCatching { app.ocrEngineManager.recognizeText(crop) }
                     .getOrElse {
                         Log.e(TAG, "OCR failed", it)
                         frame.recycle()
@@ -276,11 +316,19 @@ class SideTabAccessibilityService : AccessibilityService() {
         sideTabVisibleBeforeCapture = sideTabView != null
         removeSideTab()
         dismissDictionaryPopup()
+        // Debug-only: keep the inspector out of captures too (null-safe no-op
+        // when the inspector is off, so production behavior is unchanged).
+        debugVisibleBeforeCapture = debugFabView != null || debugSheetRoot != null
+        removeDebugFab()
+        dismissDebugSheet()
     }
 
     private fun restoreSideTab() {
         if (sideTabVisibleBeforeCapture) {
             showSideTab()
+        }
+        if (debugVisibleBeforeCapture) {
+            showDebugFab()
         }
     }
 
@@ -315,6 +363,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         // Fresh lookup: UNKNOWN buttons first, then the deck probe below
         // re-renders with live states (never blocks first paint).
         popupAnkiStates = emptyMap()
+        popupAudioStates = emptyMap()
         val page = renderResultsHtml(results, text)
         schedulePopupAnkiRefresh(results, text)
         page
@@ -341,7 +390,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 renderResultsHtml(results, text)
             }
             if (gen != popupAnkiGen || popupResults !== results) return@launch
-            dictionaryPopupView?.replaceHtml(refreshed.html)
+            dictionaryPopupView?.replaceHtml(refreshed.html, preserveScroll = true)
         }
     }
 
@@ -374,7 +423,11 @@ class SideTabAccessibilityService : AccessibilityService() {
             mediaLoader = { dictName, path ->
                 app.dictionaryManager.getMediaFile(dictName, path)
             },
-            anki = anki
+            anki = anki,
+            audioEnabled = true,
+            audioDebug = true,
+            audioStates = popupAudioStates,
+            scriptsAllowed = app.dictionaryManager::isScriptsAllowed
         )
         return LookupPage(html, results.first().matched.length)
     }
@@ -476,6 +529,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onAnkiAction = { entry, format ->
             handleAnkiAdd(entry, format)
         }
+        view.onAudioAction = { entry ->
+            handleAudioPlay(entry)
+        }
+        view.onAudioDebugOpen = { entry ->
+            showAudioDebug(entry)
+        }
+        view.onAudioDebugPlay = { entry, sourceId, index ->
+            handleAudioDebugPlay(entry, sourceId, index)
+        }
         view.onDrag = { deltaX, deltaY ->
             val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
             val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
@@ -552,15 +614,27 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Runs the Anki add flow for an add-button tap in the popup WebView.
-     * Feedback is a toast (mirrors the Search tab). A successful add proves
-     * presence, so the button flips to ADDED immediately (same page,
+     * Runs the Anki add flow for an add-button tap in the popup WebView. The
+     * button is patched in place through our own page scripts (throbber →
+     * final icon, no reload, no scroll jump); failures restore the previous
+     * state. Feedback is a toast (mirrors the Search tab). A successful add
+     * proves presence, so the button flips to ADDED immediately (same page,
      * back-stack untouched) instead of waiting for the next probe.
      */
     private fun handleAnkiAdd(entryIndex: Int, formatIndex: Int) {
         val entry = popupResults.getOrNull(entryIndex) ?: return
         val query = popupQuery
+        val formats = app.ankiManager.settings.value.cardFormats
+        val format = formats.getOrNull(formatIndex) ?: return
+        val prior = popupAnkiStates[entryIndex]?.firstOrNull { it.formatIndex == formatIndex }
         ocrScope.launch {
+            patchPopupAnki(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                formatIndex,
+                AnkiButtonState(formatIndex, ButtonMode.LOADING, false, null),
+                format.name,
+                format.icon,
+                addAnyway = null
+            ))
             try {
                 val result = app.ankiManager.addEntry(
                     entry,
@@ -578,35 +652,194 @@ class SideTabAccessibilityService : AccessibilityService() {
                     is AnkiAddResult.Added,
                     is AnkiAddResult.AddedDuplicate,
                     is AnkiAddResult.Overwritten,
-                    AnkiAddResult.DuplicatePrevented -> flipPopupToAdded(entryIndex, formatIndex, entry)
-                    is AnkiAddResult.Error -> Unit
+                    AnkiAddResult.DuplicatePrevented -> {
+                        if (popupResults.getOrNull(entryIndex) !== entry) return@launch
+                        val (mode, anyway) = AnkiDuplicateChecker.presentModes(
+                            app.ankiManager.settings.value.duplicateBehavior
+                        )
+                        putPopupAnki(entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                            formatIndex,
+                            AnkiButtonState(formatIndex, mode, false, anyway),
+                            format.name,
+                            format.icon,
+                            addAnyway = anyway
+                        ))
+                    }
+                    is AnkiAddResult.Error -> {
+                        val restored = if (prior != null) {
+                            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                                formatIndex, prior, format.name, format.icon,
+                                addAnyway = prior.addAnyway
+                            )
+                        } else {
+                            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                                formatIndex,
+                                AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
+                                format.name,
+                                format.icon,
+                                addAnyway = null
+                            )
+                        }
+                        patchPopupAnki(entry, entryIndex, restored)
+                    }
                 }
                 toast(message)
             } catch (e: Throwable) {
                 Log.e(TAG, "Anki add failed", e)
+                patchPopupAnki(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                    formatIndex,
+                    prior ?: AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
+                    format.name,
+                    format.icon,
+                    addAnyway = prior?.addAnyway
+                ))
                 toast("Anki add failed: ${e.message ?: "unknown error"}")
             }
         }
     }
 
-    /** Marks one popup button ADDED after its note proved present. */
-    private suspend fun flipPopupToAdded(
+    /** Puts one popup button cell (state map) and patches it in place. */
+    private fun putPopupAnki(
         entryIndex: Int,
-        formatIndex: Int,
-        entry: LookupResult
-    ) = withContext(Dispatchers.Default) {
-        if (popupResults.getOrNull(entryIndex) !== entry) return@withContext
-        val (mode, anyway) = AnkiDuplicateChecker.presentModes(
-            app.ankiManager.settings.value.duplicateBehavior
-        )
+        button: com.du.mangajisho.anki.AnkiButtonRenderer.Button
+    ) {
         val cells = popupAnkiStates[entryIndex].orEmpty().toMutableList()
-        val cell = AnkiButtonState(formatIndex, mode, false, anyway)
-        val at = cells.indexOfFirst { it.formatIndex == formatIndex }
+        val cell = AnkiButtonState(button.formatIndex, button.state.mode, false, button.state.addAnyway)
+        val at = cells.indexOfFirst { it.formatIndex == button.formatIndex }
         if (at >= 0) cells[at] = cell else cells.add(cell)
         popupAnkiStates = popupAnkiStates + (entryIndex to cells)
-        val results = popupResults
-        if (results.getOrNull(entryIndex) !== entry) return@withContext
-        dictionaryPopupView?.replaceHtml(renderResultsHtml(results, popupQuery).html)
+        dictionaryPopupView?.patchAnkiButton(
+            entryIndex, button.formatIndex,
+            com.du.mangajisho.anki.AnkiButtonRenderer.renderButton(entryIndex, button)
+        )
+    }
+
+    /** Patches one popup button in place (identity-guarded, no reload). */
+    private fun patchPopupAnki(
+        entry: LookupResult,
+        entryIndex: Int,
+        button: com.du.mangajisho.anki.AnkiButtonRenderer.Button
+    ) {
+        if (popupResults.getOrNull(entryIndex) !== entry) return
+        putPopupAnki(entryIndex, button)
+    }
+
+    /**
+     * Plays an entry's pronunciation audio for a play-button tap in the popup
+     * WebView. The button is patched in place (throbber → speaker/crossed
+     * speaker, no reload, no scroll jump); the next tap retries. Failures
+     * surface as an overlay toast (system toasts are suppressed while the app
+     * is backgrounded).
+     */
+    private fun handleAudioPlay(entryIndex: Int) {
+        val entry = popupResults.getOrNull(entryIndex) ?: return
+        val expression = entry.term.expression.ifEmpty { entry.matched }
+        val reading = entry.term.reading.ifEmpty { expression }
+        ocrScope.launch {
+            try {
+                setPopupAudioState(
+                    entry, entryIndex,
+                    com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.LOADING
+                )
+                val ok = app.audioManager.play(expression, reading)
+                setPopupAudioState(
+                    entry, entryIndex,
+                    if (ok) {
+                        com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.IDLE
+                    } else {
+                        toast(app.audioManager.lastError.value ?: "No audio found")
+                        app.audioManager.clearError()
+                        com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.ERROR
+                    }
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "Audio play failed", e)
+                setPopupAudioState(
+                    entry, entryIndex,
+                    com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.ERROR
+                )
+                toast("Audio failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /** Updates one popup entry's audio state and patches its button in place. */
+    private fun setPopupAudioState(
+        entry: LookupResult,
+        entryIndex: Int,
+        state: com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState
+    ) {
+        if (popupResults.getOrNull(entryIndex) !== entry) return
+        popupAudioStates = popupAudioStates + (entryIndex to state)
+        dictionaryPopupView?.patchAudioButton(
+            entryIndex,
+            com.du.mangajisho.audio.AudioButtonRenderer.renderButton(entryIndex, state)
+        )
+    }
+
+    /**
+     * Shows the per-source audio debug view for a popup entry (pushed onto
+     * the popup back-stack; header back returns to the results).
+     */
+    private fun showAudioDebug(entryIndex: Int) {
+        val entry = popupResults.getOrNull(entryIndex) ?: return
+        ocrScope.launch {
+            try {
+                val expression = entry.term.expression.ifEmpty { entry.matched }
+                val reading = entry.term.reading.ifEmpty { expression }
+                val debugSources = withContext(Dispatchers.Default) {
+                    app.audioManager.sources.value.map { state ->
+                        app.audioManager.getAudioInfosDetailed(expression, reading, state.type).fold(
+                            onSuccess = { infos ->
+                                com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
+                                    state.type, state.enabled, infos, null
+                                )
+                            },
+                            onFailure = { e ->
+                                com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
+                                    state.type, state.enabled, null, e.message ?: e.toString()
+                                )
+                            }
+                        )
+                    }
+                }
+                val html = com.du.mangajisho.audio.AudioDebugPageBuilder.build(
+                    expression, reading, entryIndex, debugSources,
+                    darkMode = true, backgroundColor = POPUP_BG
+                )
+                dictionaryPopupView?.showDebug(html)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Audio debug failed", e)
+                toast("Audio debug failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /**
+     * Plays one debug-view recording for a popup entry.
+     */
+    private fun handleAudioDebugPlay(entryIndex: Int, sourceId: String, urlIndex: Int) {
+        val entry = popupResults.getOrNull(entryIndex) ?: return
+        val type = com.du.mangajisho.audio.AudioSourceType.fromId(sourceId) ?: return
+        ocrScope.launch {
+            try {
+                val expression = entry.term.expression.ifEmpty { entry.matched }
+                val reading = entry.term.reading.ifEmpty { expression }
+                val infos = app.audioManager.getAudioInfos(expression, reading, type)
+                val info = infos.getOrNull(urlIndex)
+                if (info == null) {
+                    toast("Recording not found")
+                    return@launch
+                }
+                if (!app.audioManager.playInfo(info.url, type)) {
+                    toast(app.audioManager.lastError.value ?: "Audio playback failed")
+                    app.audioManager.clearError()
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Audio debug play failed", e)
+                toast("Audio failed: ${e.message ?: "unknown error"}")
+            }
+        }
     }
 
     /**
@@ -652,6 +885,208 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
         selectionOverlayView = null
         selectionOverlayParams = null
+    }
+
+    // -----------------------------------------------------------------------
+    // Debug-only window inspector (floating DBG button → bottom sheet).
+    // Every entry point is gated on isDebugInspectorOn(): a debuggable build
+    // with Settings → Debug → inspector enabled. Release builds and the
+    // inspector-off state never reach this code.
+    // -----------------------------------------------------------------------
+
+    private fun isDebuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun isDebugInspectorOn(): Boolean =
+        isDebuggable() && prefs().getBoolean(KEY_DEBUG_INSPECTOR, false)
+
+    fun setDebugInspectorVisible(visible: Boolean) {
+        if (visible) {
+            showDebugFab()
+        } else {
+            removeDebugFab()
+            dismissDebugSheet()
+        }
+    }
+
+    private fun showDebugFab() {
+        if (debugFabView != null || !isDebuggable()) return
+        val size = dpInt(DEBUG_FAB_DP)
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = screenWidth() - size
+            y = (screenHeight() * 0.7f).toInt()
+        }
+        val fab = DebugInspectorViews.createFab(this)
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var baseX = 0
+        var baseY = 0
+        var dragging = false
+        fab.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    baseX = params.x
+                    baseY = params.y
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging &&
+                        (abs(ev.rawX - downX) > slop || abs(ev.rawY - downY) > slop)
+                    ) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        params.x = baseX + (ev.rawX - downX).toInt()
+                        params.y = baseY + (ev.rawY - downY).toInt()
+                        runCatching { windowManager.updateViewLayout(fab, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) showDebugSheet()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+        try {
+            windowManager.addView(fab, params)
+            debugFabView = fab
+            debugFabParams = params
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add debug fab", e)
+        }
+    }
+
+    private fun removeDebugFab() {
+        debugFabView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        debugFabView = null
+        debugFabParams = null
+    }
+
+    private fun showDebugSheet() {
+        if (debugSheetRoot != null) {
+            refreshDebugSheet()
+            return
+        }
+        if (!isDebuggable()) return
+        val height = (screenHeight() * 0.65f).toInt().coerceAtLeast(dpInt(320))
+        val params = WindowManager.LayoutParams(
+            screenWidth(),
+            height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            // Focusable (unlike the fab): the Ctrl+F field needs IME input.
+            // NOT_TOUCH_MODAL keeps touches outside the sheet working.
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = 0
+        }
+        val sheet = DebugInspectorViews.createSheet(
+            this,
+            onRefresh = { refreshDebugSheet() },
+            onClose = { dismissDebugSheet() }
+        )
+        try {
+            windowManager.addView(sheet.root, params)
+            debugSheetRoot = sheet.root
+            debugSheetParams = params
+            debugSheet = sheet
+            refreshDebugSheet()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add debug sheet", e)
+            debugSheetRoot = null
+            debugSheetParams = null
+            debugSheet = null
+        }
+    }
+
+    private fun refreshDebugSheet() {
+        debugSheet?.setText(snapshotDebugInfo())
+    }
+
+    private fun dismissDebugSheet() {
+        debugSheetRoot?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        debugSheetRoot = null
+        debugSheetParams = null
+        debugSheet = null
+    }
+
+    /** Current-window snapshot: window list, recent events, node tree if available. */
+    private fun snapshotDebugInfo(): String {
+        val out = StringBuilder()
+        out.appendLine("=== MangaJisho window inspector (DEBUG) ===")
+        out.append(DebugWindowInfo.formatWindows(runCatching { windows }.getOrNull(), packageName))
+        val events = synchronized(debugEvents) { debugEvents.toList() }
+        out.append(DebugWindowInfo.formatEvents(events))
+        val (root, source) = activeRoot()
+        if (root == null) {
+            out.appendLine("--- active window content ---")
+            out.appendLine("(unavailable — foreground app exposed no node tree)")
+        } else {
+            try {
+                out.append(DebugWindowInfo.dumpNode(root, source))
+            } finally {
+                runCatching { root.recycle() }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun isOwnNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean =
+        runCatching { node.packageName }.getOrNull()?.toString() == packageName
+
+    /**
+     * Active window's node tree, skipping our own overlay windows (the
+     * focusable sheet would otherwise be the "active window" and the
+     * inspector would dump itself). Prefers [rootInActiveWindow], falling
+     * back to each window's own root (active first) — the service-level root
+     * is transiently null on some builds even when window roots work. A null
+     * from both means the foreground window genuinely exposes nothing (e.g. a
+     * secure/DRM window, or a reader with its "secure screen" option on).
+     */
+    private fun activeRoot(): Pair<android.view.accessibility.AccessibilityNodeInfo?, String> {
+        runCatching { rootInActiveWindow }.getOrNull()?.let {
+            if (!isOwnNode(it)) return it to "active-root"
+            runCatching { it.recycle() }
+        }
+        val wins = runCatching { windows }.getOrNull().orEmpty()
+            .sortedWith(compareBy({ !it.isActive }, { !it.isFocused }))
+        for (w in wins) {
+            val r = runCatching { w.root }.getOrNull() ?: continue
+            if (isOwnNode(r)) {
+                runCatching { r.recycle() }
+                continue
+            }
+            return r to "window-${w.id}"
+        }
+        return null to ""
     }
 
     private fun prefs() =
@@ -833,10 +1268,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
         const val KEY_POPUP_STYLE = "popup_style"
         const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
+        const val KEY_DEBUG_INSPECTOR = "debug_window_inspector"
         const val POPUP_STYLE_FLOATING = "floating"
         const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"
 
         private const val POPUP_BG = "#1E1E1E"
+        private const val DEBUG_FAB_DP = 56
         private const val PERMISSION_TIMEOUT_MS = 20_000L
         private const val HIDE_SETTLE_MS = 150L
         private const val SELECTION_DEBOUNCE_MS = 220L
@@ -845,8 +1282,11 @@ class SideTabAccessibilityService : AccessibilityService() {
         var instance: SideTabAccessibilityService? = null
             private set
 
-        fun isEnabled(context: android.content.Context): Boolean {
-            val expectedComponent = android.content.ComponentName(
+        /** True for debug builds — gates the Settings → Debug menu. */
+        fun isDebuggable(context: android.content.Context): Boolean =
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+        fun isEnabled(context: android.content.Context): Boolean {            val expectedComponent = android.content.ComponentName(
                 context,
                 SideTabAccessibilityService::class.java
             )

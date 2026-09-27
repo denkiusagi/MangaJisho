@@ -40,9 +40,11 @@ object AnkiNoteBuilder {
         tagResolver: (dictName: String, tagName: String) -> DictionaryTagInfo? = { _, _ -> null },
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null },
         templateSource: String,
-        engine: AnkiTemplateEngine = AnkiTemplateEngine()
+        engine: AnkiTemplateEngine = AnkiTemplateEngine(),
+        // Passed through to [buildTemplateData] for the `{audio}` marker.
+        audioFileName: String? = null
     ): BuildResult {
-        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader)
+        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader, audioFileName)
         val errors = mutableListOf<String>()
         val fields = LinkedHashMap<String, String>()
         withContext(Dispatchers.Default) {

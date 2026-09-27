@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.AnkiAddResult
 import com.du.mangajisho.anki.AnkiButtonState
+import com.du.mangajisho.anki.ButtonMode
 import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiNoteContext
@@ -35,7 +36,9 @@ data class SearchUiState(
     val html: String? = null,
     val error: String? = null,
     val importProgress: DictionaryImportProgress? = null,
-    val canGoBack: Boolean = false
+    val canGoBack: Boolean = false,
+    /** Audio debug page replacing [html] (null = results showing). */
+    val debugHtml: String? = null
 )
 
 class SearchViewModel(
@@ -46,10 +49,18 @@ class SearchViewModel(
 
     private val ankiManager: AnkiManager = (context.applicationContext as MangaJishoApp).ankiManager
 
+    private val audioManager: com.du.mangajisho.audio.AudioManager =
+        (context.applicationContext as MangaJishoApp).audioManager
+
     /** Latest Anki add feedback (toast text); null when nothing to show. */
     val ankiMessage = ankiManager.lastResult
 
     fun clearAnkiMessage() = ankiManager.clearResult()
+
+    /** Latest audio failure (toast text); null when nothing to show. */
+    val audioMessage = audioManager.lastError
+
+    fun clearAudioMessage() = audioManager.clearError()
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
@@ -67,6 +78,10 @@ class SearchViewModel(
      */
     private var ankiStates: Map<Int, List<AnkiButtonState>> = emptyMap()
     private var ankiRefreshJob: Job? = null
+
+    /** Per-entry audio playback states (spinner / crossed speaker). */
+    private var audioStates: Map<Int, com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState> =
+        emptyMap()
 
     /** Previous queries from followed dictionary links (for the back button). */
     private val queryHistory = ArrayDeque<String>()
@@ -175,9 +190,10 @@ fun loadDictionaries() {
         searchJob?.cancel()
         ankiRefreshJob?.cancel()
         ankiStates = emptyMap()
+        audioStates = emptyMap()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
-            _uiState.value = _uiState.value.copy(searching = false, results = emptyList(), html = null)
+            _uiState.value = _uiState.value.copy(searching = false, results = emptyList(), html = null, debugHtml = null)
             return
         }
         searchJob = viewModelScope.launch {
@@ -187,7 +203,8 @@ fun loadDictionaries() {
             _uiState.value = _uiState.value.copy(
                 searching = false,
                 results = results,
-                html = html
+                html = html,
+                debugHtml = null
             )
             refreshAnkiStates(results, trimmed)
         }
@@ -240,21 +257,139 @@ fun loadDictionaries() {
                 mediaLoader = { dictName, path ->
                     manager.getMediaFile(dictName, path)
                 },
-                anki = anki
+                anki = anki,
+                audioEnabled = true,
+                audioDebug = true,
+                audioStates = audioStates,
+                scriptsAllowed = manager::isScriptsAllowed
             )
         }
     }
 
     /**
-     * Handles an Anki add-button tap from the results WebView (wired through
-     * `DictionaryWebViewClient.onAnkiAction`). Feedback surfaces via
-     * [ankiMessage]. A successful add proves presence, so the button flips to
-     * ADDED immediately instead of waiting for the next probe.
+     * Handles a play-audio tap from the results WebView (wired through
+     * `DictionaryWebViewClient.onAudioAction`). Plays the first available
+     * pronunciation across the audio-source priority order; failures surface
+     * via [audioMessage].
      */
-    fun onAnkiAdd(entryIndex: Int, formatIndex: Int) {
+    fun onAudioPlay(
+        entryIndex: Int,
+        onPatchAudio: (com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState) -> Unit
+    ) {
+        val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        val expression = entry.term.expression.ifEmpty { entry.matched }
+        val reading = entry.term.reading.ifEmpty { expression }
+        viewModelScope.launch {
+            setAudioState(
+                entry, entryIndex,
+                com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.LOADING,
+                onPatchAudio
+            )
+            val ok = audioManager.play(expression, reading)
+            setAudioState(
+                entry, entryIndex,
+                if (ok) {
+                    com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.IDLE
+                } else {
+                    com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.ERROR
+                },
+                onPatchAudio
+            )
+        }
+    }
+
+    /** Updates one entry's audio state and patches its button in place. */
+    private fun setAudioState(
+        entry: LookupResult,
+        entryIndex: Int,
+        state: com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState,
+        onPatchAudio: (com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState) -> Unit
+    ) {
+        if (_uiState.value.results.getOrNull(entryIndex) !== entry) return
+        audioStates = audioStates + (entryIndex to state)
+        onPatchAudio(state)
+    }
+
+    /** Opens the per-source audio debug view for an entry (replaces results). */
+    fun onAudioDebugOpen(entryIndex: Int) {
+        val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(debugHtml = buildAudioDebugHtml(entry, entryIndex))
+        }
+    }
+
+    /** Plays one debug-view recording (failures surface via [audioMessage]). */
+    fun onAudioDebugPlay(entryIndex: Int, sourceId: String, urlIndex: Int) {
+        val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        val type = com.du.mangajisho.audio.AudioSourceType.fromId(sourceId) ?: return
+        val expression = entry.term.expression.ifEmpty { entry.matched }
+        val reading = entry.term.reading.ifEmpty { expression }
+        viewModelScope.launch {
+            val infos = audioManager.getAudioInfos(expression, reading, type)
+            val info = infos.getOrNull(urlIndex) ?: return@launch
+            audioManager.playInfo(info.url, type)
+        }
+    }
+
+    /** Returns from the audio debug view to the results. */
+    fun clearDebug() {
+        _uiState.value = _uiState.value.copy(debugHtml = null)
+    }
+
+    private suspend fun buildAudioDebugHtml(
+        entry: LookupResult,
+        entryIndex: Int
+    ): String = withContext(Dispatchers.Default) {
+        val expression = entry.term.expression.ifEmpty { entry.matched }
+        val reading = entry.term.reading.ifEmpty { expression }
+        val darkMode = (context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val debugSources = audioManager.sources.value.map { state ->
+            audioManager.getAudioInfosDetailed(expression, reading, state.type).fold(
+                onSuccess = { infos ->
+                    com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
+                        state.type, state.enabled, infos, null
+                    )
+                },
+                onFailure = { e ->
+                    com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
+                        state.type, state.enabled, null, e.message ?: e.toString()
+                    )
+                }
+            )
+        }
+        com.du.mangajisho.audio.AudioDebugPageBuilder.build(
+            expression, reading, entryIndex, debugSources, darkMode, backgroundColor
+        )
+    }
+
+    /**
+     * Handles an Anki add-button tap from the results WebView (wired through
+     * `DictionaryWebViewClient.onAnkiAction`). The button is patched in place
+     * through our own page scripts (throbber → final icon, no reload, no
+     * scroll jump); failures restore the previous state. Feedback surfaces
+     * via [ankiMessage]. A successful add proves presence, so the button flips
+     * to ADDED immediately instead of waiting for the next probe.
+     */
+    fun onAnkiAdd(
+        entryIndex: Int,
+        formatIndex: Int,
+        onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit
+    ) {
         val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
         val query = _uiState.value.query
+        val formats = ankiManager.settings.value.cardFormats
+        val format = formats.getOrNull(formatIndex) ?: return
+        val prior = ankiStates[entryIndex]?.firstOrNull { it.formatIndex == formatIndex }
         viewModelScope.launch {
+            setAnkiCell(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                formatIndex,
+                AnkiButtonState(formatIndex, ButtonMode.LOADING, false, null),
+                format.name,
+                format.icon,
+                addAnyway = null
+            ), onPatch)
             when (ankiManager.addEntry(
                 entry,
                 formatIndex,
@@ -263,25 +398,66 @@ fun loadDictionaries() {
                 is AnkiAddResult.Added,
                 is AnkiAddResult.AddedDuplicate,
                 is AnkiAddResult.Overwritten,
-                AnkiAddResult.DuplicatePrevented -> flipToAdded(entryIndex, formatIndex, entry)
-                is AnkiAddResult.Error -> Unit
+                AnkiAddResult.DuplicatePrevented -> {
+                    val current = _uiState.value
+                    if (current.results.getOrNull(entryIndex) !== entry) return@launch
+                    val (mode, anyway) = AnkiDuplicateChecker.presentModes(
+                        ankiManager.settings.value.duplicateBehavior
+                    )
+                    putAnkiButton(entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                        formatIndex,
+                        AnkiButtonState(formatIndex, mode, false, anyway),
+                        format.name,
+                        format.icon,
+                        addAnyway = anyway
+                    ), onPatch)
+                }
+                is AnkiAddResult.Error -> {
+                    // Restore the pre-tap state (or an UNKNOWN button when the
+                    // probe never produced a cell).
+                    val restored = if (prior != null) {
+                        com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                            formatIndex, prior, format.name, format.icon,
+                            addAnyway = prior.addAnyway
+                        )
+                    } else {
+                        com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                            formatIndex,
+                            AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
+                            format.name,
+                            format.icon,
+                            addAnyway = null
+                        )
+                    }
+                    setAnkiCell(entry, entryIndex, restored, onPatch)
+                }
             }
         }
     }
 
-    /** Marks one button ADDED after its note proved present (added/present). */
-    private suspend fun flipToAdded(entryIndex: Int, formatIndex: Int, entry: LookupResult) {
-        val current = _uiState.value
-        if (current.results.getOrNull(entryIndex) !== entry) return
-        val (mode, anyway) = AnkiDuplicateChecker.presentModes(
-            ankiManager.settings.value.duplicateBehavior
-        )
+    /** Puts one button cell (state map) and patches it in place. */
+    private fun putAnkiButton(
+        entryIndex: Int,
+        button: com.du.mangajisho.anki.AnkiButtonRenderer.Button,
+        onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit
+    ) {
         val cells = ankiStates[entryIndex].orEmpty().toMutableList()
-        val cell = AnkiButtonState(formatIndex, mode, false, anyway)
-        val at = cells.indexOfFirst { it.formatIndex == formatIndex }
+        val cell = AnkiButtonState(button.formatIndex, button.state.mode, false, button.state.addAnyway)
+        val at = cells.indexOfFirst { it.formatIndex == button.formatIndex }
         if (at >= 0) cells[at] = cell else cells.add(cell)
         ankiStates = ankiStates + (entryIndex to cells)
-        _uiState.value = current.copy(html = buildHtml(current.results))
+        onPatch(button)
+    }
+
+    /** Sets one button cell and patches it in place (identity-guarded). */
+    private suspend fun setAnkiCell(
+        entry: LookupResult,
+        entryIndex: Int,
+        button: com.du.mangajisho.anki.AnkiButtonRenderer.Button,
+        onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit
+    ) {
+        if (_uiState.value.results.getOrNull(entryIndex) !== entry) return
+        putAnkiButton(entryIndex, button, onPatch)
     }
 
     companion object {

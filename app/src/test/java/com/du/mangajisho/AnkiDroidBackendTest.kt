@@ -7,6 +7,7 @@ import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.DroidNote
 import com.du.mangajisho.anki.backend.DroidProvider
 import com.du.mangajisho.anki.backend.buildDroidDuplicateQuery
+import com.du.mangajisho.anki.backend.droidBase64Decode
 import com.du.mangajisho.anki.backend.escapeDroidQuery
 import com.du.mangajisho.anki.backend.joinFields
 import com.du.mangajisho.anki.backend.mapFieldsToModelOrder
@@ -33,6 +34,9 @@ private class FakeDroidProvider(
     var movedCards: MutableList<Pair<Long, Long>> = mutableListOf()
     var syncedPackage: String? = null
     var browserResults: List<Long> = emptyList()
+    var lastMediaBytes: ByteArray? = null
+    var lastMediaName: String? = null
+    var lastMediaExt: String? = null
 
     override fun providerPackage(): String? = if (installed) "com.ichi2.anki" else null
     override fun specVersion(): Int = if (installed) 2 else -1
@@ -70,6 +74,13 @@ private class FakeDroidProvider(
     override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
         lastBrowserQuery = query
         return browserResults
+    }
+
+    override fun insertMedia(bytes: ByteArray, preferredName: String, extension: String): String {
+        lastMediaBytes = bytes
+        lastMediaName = preferredName
+        lastMediaExt = extension
+        return "$preferredName.$extension"
     }
 
     override fun sendSync(ankiDroidPackage: String) {
@@ -245,11 +256,30 @@ class AnkiDroidBackendTest {
         assertTrue(backend.capabilities.canCheckDuplicates)
         assertTrue(backend.capabilities.canAddNotes)
         assertTrue(backend.capabilities.canSync)
+        assertTrue(backend.capabilities.canStoreMedia)
         try {
-            backend.storeMediaFile("x.png", "eA==")
+            backend.suspend(listOf(1L))
             fail("expected AnkiException")
         } catch (e: AnkiException) {
             assertEquals(AnkiException.Kind.UNSUPPORTED, e.kind)
+        }
+    }
+
+    @Test
+    fun storeMediaFilePassesBytesThrough() = runBlocking {
+        droidBase64Decode = { java.util.Base64.getDecoder().decode(it) }
+        try {
+            val provider = FakeDroidProvider()
+            val backend = AnkiDroidBackend(provider)
+            val base = "mangajisho_audio_jpod101_20260926_063049_451"
+            val stored = backend.storeMediaFile("$base.mp3", "eA==")
+            // Single extension: preferred carries none, ext travels separately.
+            assertEquals("$base.mp3", stored)
+            assertEquals(base, provider.lastMediaName)
+            assertEquals("mp3", provider.lastMediaExt)
+            assertTrue(provider.lastMediaBytes!!.contentEquals(byteArrayOf(0x78.toByte())))
+        } finally {
+            droidBase64Decode = { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }
         }
     }
 }
