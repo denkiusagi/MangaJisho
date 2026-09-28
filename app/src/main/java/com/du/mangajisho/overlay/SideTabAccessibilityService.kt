@@ -64,6 +64,14 @@ class SideTabAccessibilityService : AccessibilityService() {
      * underneath). The view reference is kept so it can be re-attached.
      */
     private var selectionOverlayHidden = false
+    /**
+     * On-screen origin of the selection overlay window. Accessibility overlay
+     * windows are inset by the display cutout even with FLAG_LAYOUT_IN_SCREEN,
+     * so the view-local selection rect is shifted from the full-screen
+     * screenshot's coordinates by this amount; crops must compensate.
+     */
+    private var selectionOverlayOffsetX = 0
+    private var selectionOverlayOffsetY = 0
     private var dictionaryPopupView: DictionaryPopupView? = null
     private var dictionaryPopupParams: WindowManager.LayoutParams? = null
     private var popupDragBaseX: Int? = null
@@ -208,7 +216,19 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onCancel = {
             (onCancel ?: { dismissSelectionOverlay() }).invoke()
         }
-        view.onConfirm = onConfirm
+        view.onConfirm = { rect ->
+            // The overlay window is inset by the display cutout (even with
+            // FLAG_LAYOUT_IN_SCREEN), so its local coordinates are shifted from
+            // the full-screen screenshot's by the window's on-screen origin.
+            // Record that offset so the crop can be aligned to the screenshot;
+            // the popup keeps using view-local coords (its own window has the
+            // same inset, so it lines up with the selection).
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            selectionOverlayOffsetX = location[0]
+            selectionOverlayOffsetY = location[1]
+            onConfirm(rect)
+        }
 
         try {
             windowManager.addView(view, params)
@@ -306,7 +326,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 }
 
                 val anchor = pendingRect
-                val crop = anchor?.let { cropToRect(frame, it) }
+                val crop = anchor?.let { cropToRect(frame, selectionToFrameRect(it)) }
                 if (crop == null) {
                     frame.recycle()
                     toast("Invalid selection")
@@ -484,6 +504,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         val bottom = rect.bottom.coerceIn(top + 1, h)
         return Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
     }
+
+    /**
+     * Shifts a selection-overlay-local rect into full-screen screenshot
+     * coordinates. The overlay window is inset by the display cutout, so its
+     * (0,0) is below the screenshot's; without this the crop lands too high and
+     * clips the lower part of the selection.
+     */
+    private fun selectionToFrameRect(rect: Rect): Rect =
+        Rect(rect).apply { offset(selectionOverlayOffsetX, selectionOverlayOffsetY) }
 
     /**
      * A rendered result page plus the length (in characters) of the longest
@@ -951,7 +980,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             try {
                 val frame = captureScreenFrame()
                 if (frame != null) {
-                    val crop = cropToScreenshot(frame, rect)
+                    val crop = cropToScreenshot(frame, selectionToFrameRect(rect))
                     frame.recycle()
                     if (crop != null) {
                         val screenshotSettings = app.ankiManager.settings.value

@@ -1,6 +1,7 @@
 package com.du.mangajisho
 
 import com.du.mangajisho.ocr.LensProto
+import com.du.mangajisho.ocr.OcrTextPostprocessor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -165,6 +166,44 @@ class LensOcrTest {
         )
 
         assertEquals("すなお\n素直に \n―あやまるしか", LensProto.fullText(paragraphs))
+    }
+
+    // ------------------------------------------------------------------
+    // multi-line paragraphs (soft wraps must not become newlines)
+    // ------------------------------------------------------------------
+
+    /**
+     * Live `v1/crupload` responses for the two `screenshots/example_crop_*.jpg`
+     * regressions. Both images render one sentence over two visual lines, but
+     * Lens groups those lines into a single *paragraph*; the lines must be
+     * concatenated, not newline-separated, or the OCR output is cut at the
+     * first wrap ("氷の姫は小さな陽だま").
+     */
+    @Test
+    fun joinedSoftWrappedLines() {
+        val postprocessor = OcrTextPostprocessor()
+
+        // Tight crop: 1 paragraph, 2 soft-wrapped lines -> one sentence.
+        val crop1 = LensProto.parseResponse(resource("lens_crop1_resp.bin"))
+        assertEquals(1, crop1.size)
+        assertEquals(2, crop1[0].lines.size)
+        assertEquals("氷の姫は小さな陽だまりでとかされたい", LensProto.fullText(crop1))
+        assertEquals(
+            "氷の姫は小さな陽だまりでとかされたい",
+            postprocessor.postprocess(LensProto.fullText(crop1))
+        )
+
+        // Padded crop: same paragraph plus a separate English paragraph, which
+        // stays a newline (distinct text block) but must not be dropped.
+        val crop2 = LensProto.parseResponse(resource("lens_crop2_resp.bin"))
+        assertEquals(2, crop2.size)
+        assertEquals(2, crop2[0].lines.size)
+        assertEquals(1, crop2[1].lines.size)
+        assertEquals("氷の姫は小さな陽だまりでとかされたい \nUnknown author", LensProto.fullText(crop2))
+        assertEquals(
+            "氷の姫は小さな陽だまりでとかされたい\nUnknown author",
+            postprocessor.postprocess(LensProto.fullText(crop2))
+        )
     }
 
     @Test

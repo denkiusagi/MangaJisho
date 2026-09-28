@@ -1630,6 +1630,9 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
     var inspectorEnabled by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, false))
     }
+    var ocrDebugCapture by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, false))
+    }
 
     SettingsScaffold(title = "Debug", onBack = onBack) {
         Column(
@@ -1654,6 +1657,25 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
                                     .putBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, enabled)
                                     .apply()
                                 SideTabAccessibilityService.instance?.setDebugInspectorVisible(enabled)
+                            }
+                        )
+                    }
+                )
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                ListItem(
+                    headlineContent = { Text("Save OCR crops") },
+                    supportingContent = {
+                        Text("Save the exact image sent to the OCR engine to Pictures/MangaJishoDebug, to compare against a reference OCR app.")
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = ocrDebugCapture,
+                            onCheckedChange = { enabled ->
+                                ocrDebugCapture = enabled
+                                prefs.edit()
+                                    .putBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, enabled)
+                                    .apply()
                             }
                         )
                     }
