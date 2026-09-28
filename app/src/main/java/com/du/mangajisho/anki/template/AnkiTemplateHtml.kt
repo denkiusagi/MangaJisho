@@ -1,5 +1,6 @@
 package com.du.mangajisho.anki.template
 
+import com.du.mangajisho.dictionary.GlossaryHtmlRenderer
 import com.du.mangajisho.dictionary.JapaneseText
 import java.util.Locale
 
@@ -194,8 +195,11 @@ internal object AnkiTemplateHtml {
         mediaBytes: (String, String) -> ByteArray?,
         language: String?
     ): String {
-        val href = node["href"] as? String ?: ""
-        val internal = href.startsWith("?")
+        val rawHref = node["href"] as? String ?: ""
+        // Anki cards never opt into dictionary scripts: script-capable hrefs
+        // are always stripped here (see GlossaryHtmlRenderer.sanitizeHref).
+        val href = GlossaryHtmlRenderer.sanitizeHref(rawHref).orEmpty()
+        val internal = rawHref.trim { it <= ' ' }.startsWith("?")
         var lang = language
         val nodeLang = node["lang"] as? String ?: ""
         if (nodeLang.isNotEmpty()) lang = nodeLang

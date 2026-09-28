@@ -39,13 +39,17 @@ import kotlin.math.min
 class MangaOcrEngine(
     private val context: Context,
     private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor()
-) {
+) : OcrEngine {
+
+    override val id: String get() = OcrEngineManager.ENGINE_MANGA
+    override val displayName: String get() = "Manga OCR Lite"
+    override val shortDescription: String get() = "Fast Japanese manga OCR, fully offline"
 
     private val inferenceMutex = Mutex()
     private var initialized = false
 
     /** True once the TFLite models are loaded and ready to recognize text. */
-    val isReady: Boolean get() = initialized
+    override val isReady: Boolean get() = initialized
 
     // Encoder buffers
     private lateinit var encoderModel: CompiledModel
@@ -150,7 +154,7 @@ class MangaOcrEngine(
     }
 
     /** Ensures the models are loaded. Safe to call repeatedly; blocks until ready. */
-    suspend fun ensureInitialized() {
+    override suspend fun ensureInitialized() {
         if (initialized) return
         inferenceMutex.withLock {
             if (!initialized) {
@@ -268,7 +272,7 @@ class MangaOcrEngine(
      * greedily until EOS or the max sequence length. Runs on a background
      * dispatcher (inference is CPU-heavy).
      */
-    suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.Default) {
+    override suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.Default) {
         ensureInitialized()
         inferenceMutex.withLock {
             require(!image.isRecycled) { "Input bitmap is recycled" }
@@ -440,7 +444,7 @@ class MangaOcrEngine(
         return text.toString()
     }
 
-    fun close() {
+    override fun close() {
         initialized = false
         closeInternal()
     }

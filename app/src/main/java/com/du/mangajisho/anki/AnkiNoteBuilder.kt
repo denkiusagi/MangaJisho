@@ -3,6 +3,7 @@ package com.du.mangajisho.anki
 import com.du.mangajisho.anki.backend.getRootDeckName
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.DictionaryMediaRequirement
+import com.du.mangajisho.anki.template.SentenceFuriganaResolver
 import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.dictionary.DictionaryTagInfo
 import de.manhhao.hoshi.LookupResult
@@ -15,9 +16,9 @@ import kotlinx.coroutines.withContext
  * rendered through the Handlebars engine ([AnkiTemplateEngine]) against
  * Yomitan-shaped data ([buildTemplateData]).
  *
- * Dictionary media is pre-resolved (Phase 1 collects `dictionaryMedia` only;
- * screenshot/clipboard/audio land in Phase 2/3) so rendering itself is
- * synchronous and pure.
+ * Dictionary media is pre-resolved (screenshot/audio filenames are passed in
+ * by the add flow, which uploads them first — Yomitan's injectAnkiNoteMedia
+ * path) so rendering itself is synchronous and pure.
  */
 object AnkiNoteBuilder {
 
@@ -40,9 +41,15 @@ object AnkiNoteBuilder {
         tagResolver: (dictName: String, tagName: String) -> DictionaryTagInfo? = { _, _ -> null },
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray? = { _, _ -> null },
         templateSource: String,
-        engine: AnkiTemplateEngine = AnkiTemplateEngine()
+        engine: AnkiTemplateEngine = AnkiTemplateEngine(),
+        // Passed through to [buildTemplateData] for the `{audio}` marker.
+        audioFileName: String? = null,
+        // Passed through to [buildTemplateData] for the `{screenshot}` marker.
+        screenshotFileName: String? = null,
+        // Passed through to [buildTemplateData] for `{sentence-furigana}`.
+        furiganaResolver: SentenceFuriganaResolver? = null
     ): BuildResult {
-        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader)
+        val build = buildTemplateData(entry, context, dictionaryCss, tagResolver, mediaLoader, audioFileName, screenshotFileName, furiganaResolver)
         val errors = mutableListOf<String>()
         val fields = LinkedHashMap<String, String>()
         withContext(Dispatchers.Default) {

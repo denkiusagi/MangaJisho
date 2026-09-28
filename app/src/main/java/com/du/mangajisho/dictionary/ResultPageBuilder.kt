@@ -38,7 +38,19 @@ object ResultPageBuilder {
         mediaLoader: suspend (dictName: String, path: String) -> ByteArray?,
         // Null (default) = no Anki HTML emitted; the page is byte-identical to
         // before. Hosts pass a context to render per-entry add buttons.
-        anki: com.du.mangajisho.anki.AnkiRenderContext? = null
+        anki: com.du.mangajisho.anki.AnkiRenderContext? = null,
+        // When true every entry gets a play-audio button to the right of the
+        // Anki buttons (same `.actions` row, Yomitan's play-audio position).
+        audioEnabled: Boolean = false,
+        // Debug button left of the Anki buttons: opens the per-source audio
+        // debug view (all endpoints, playable).
+        audioDebug: Boolean = false,
+        // Per-entry audio playback states (spinner while loading, crossed
+        // speaker on failure). Empty = all idle.
+        audioStates: Map<Int, com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState> = emptyMap(),
+        // Per-dictionary script trust (verbatim glossary hrefs for opted-in
+        // dictionaries; everything else is sanitized). Default strips all.
+        scriptsAllowed: (dictName: String) -> Boolean = { false }
     ): String {
         val scopedCss = StringBuilder()
         dictionaryCss.forEach { (dictName, css) ->
@@ -54,7 +66,7 @@ object ResultPageBuilder {
             metaCache.getOrPut(dictName) { dictionaryMeta(dictName) }
         }
         results.forEachIndexed { index, result ->
-            body.append(buildResult(result, index, tagResolver, cachedMeta, mediaLoader, anki))
+            body.append(buildResult(result, index, tagResolver, cachedMeta, mediaLoader, anki, audioEnabled, audioDebug, audioStates, scriptsAllowed))
         }
 
         val vars = if (darkMode) darkVars(backgroundColor) else lightVars(backgroundColor)
@@ -950,7 +962,7 @@ object ResultPageBuilder {
             display: flex;
             flex-flow: row nowrap;
             align-items: start;
-            gap: 4px;
+            gap: 8px;
         }
         .action-button-container {
             display: flex;
@@ -1060,12 +1072,89 @@ object ResultPageBuilder {
             width: 10px;
             height: 10px;
         }
+        /* Play-audio button: same 22px tonal circle, right of the Anki
+           buttons in the same `.actions` row (Yomitan's play-audio spot). */
+        .entry-header .actions {
+            gap: 8px;
+        }
+        .audio-button-container {
+            display: flex;
+            position: relative;
+        }
+        .mj-audio-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            text-decoration: none;
+            cursor: pointer;
+            background-color: rgba(128, 128, 128, 0.18);
+            border-radius: 50%;
+            color: var(--text-color);
+            position: relative;
+        }
+        .mj-audio-button[data-mode=loading] {
+            cursor: default;
+        }
+        .mj-audio-button[data-mode=error]::after {
+            content: '✕';
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #d9534f;
+            font-size: 15px;
+            font-weight: bold;
+            line-height: 1;
+            pointer-events: none;
+        }
+        /* Indeterminate throbber (pure CSS, no JS): spinning ring. */
+        @keyframes mj-spin {
+            to { transform: rotate(360deg); }
+        }
+        .mj-spinner {
+            width: 12px;
+            height: 12px;
+            display: block;
+            border-radius: 50%;
+            border: 2px solid rgba(128, 128, 128, 0.35);
+            border-top-color: currentColor;
+            animation: mj-spin 0.7s linear infinite;
+        }
+        .mj-anki-button[data-mode=loading] {
+            cursor: default;
+        }
+        .mj-audio-glyph {
+            width: 13px;
+            height: 13px;
+            display: block;
+        }
+        .mj-audio-debug-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            text-decoration: none;
+            cursor: pointer;
+            background-color: rgba(128, 128, 128, 0.18);
+            border-radius: 50%;
+            color: var(--text-color);
+        }
+        .mj-audio-debug-glyph {
+            width: 13px;
+            height: 13px;
+            display: block;
+        }
 
         ${scopedCss}
         </style>
         </head>
         <body>
         ${body}
+        $MJ_UI_SCRIPT
         </body>
         </html>
         """.trimIndent()
@@ -1141,13 +1230,48 @@ object ResultPageBuilder {
 
     // ---- Entry ----
 
+    /**
+     * Our own UI scripts — the only JavaScript that runs on result pages by
+     * default (dictionary scripts are stripped unless the user trusts the
+     * dictionary). Hosts call these through `evaluateJavascript` with
+     * server-rendered button markup (same renderers as first paint, so the
+     * patched DOM is identical to a rebuilt page): button state changes apply
+     * in place with no reload and no scroll jump. `entry`/`format` are host
+     * integers; `html` must be passed as a quoted JS string.
+     */
+    private const val MJ_UI_SCRIPT = """
+        <script>
+        window.mjPatchAnki = function(entry, format, html) {
+            try {
+                var scope = document.querySelector('.note-actions-container[data-entry="' + entry + '"]');
+                if (!scope) return false;
+                var box = scope.querySelector('.action-button-container[data-card-format-index="' + format + '"]');
+                if (!box) return false;
+                box.innerHTML = html;
+                return true;
+            } catch (e) { return false; }
+        };
+        window.mjPatchAudio = function(entry, html) {
+            try {
+                var boxes = document.querySelectorAll('.audio-button-container[data-entry="' + entry + '"]');
+                for (var i = 0; i < boxes.length; i++) boxes[i].innerHTML = html;
+                return boxes.length > 0;
+            } catch (e) { return false; }
+        };
+        </script>
+    """
+
     private suspend fun buildResult(
         result: LookupResult,
         index: Int,
         tagResolver: (String, String) -> DictionaryTagInfo?,
         dictionaryMeta: (String) -> List<String>,
         mediaLoader: suspend (String, String) -> ByteArray?,
-        anki: com.du.mangajisho.anki.AnkiRenderContext? = null
+        anki: com.du.mangajisho.anki.AnkiRenderContext? = null,
+        audioEnabled: Boolean = false,
+        audioDebug: Boolean = false,
+        audioStates: Map<Int, com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState> = emptyMap(),
+        scriptsAllowed: (String) -> Boolean = { false }
     ): String {
         val term = result.term
         val glossaryCount = term.glossaries.size
@@ -1166,13 +1290,39 @@ object ResultPageBuilder {
 
         sb.append("<div class=\"entry-header\">")
         // Additive-only: Anki buttons float top-right of the entry header,
-        // like Yomitan's `.actions` (first child, before the headword).
-        // Skipped entirely when no context is passed (default).
-        if (anki?.enabled == true) {
-            val buttons = runCatching { anki.buttonsForEntry(index) }.getOrDefault(emptyList())
-            if (buttons.isNotEmpty()) {
-                sb.append(com.du.mangajisho.anki.AnkiButtonRenderer.renderContainer(index, buttons))
+        // like Yomitan's `.actions` (first child, before the headword),
+        // with the audio debug button to their left and the play-audio
+        // button to their right. Skipped entirely when none is enabled
+        // (default).
+        val ankiButtons = if (anki?.enabled == true) {
+            runCatching { anki.buttonsForEntry(index) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        if (ankiButtons.isNotEmpty() || audioEnabled || audioDebug) {
+            sb.append("<div class=\"actions\">")
+            if (audioDebug) {
+                sb.append("<div class=\"audio-button-container\" data-entry=\"")
+                    .append(index).append("\">")
+                sb.append(com.du.mangajisho.audio.AudioButtonRenderer.renderDebugButton(index))
+                sb.append("</div>")
             }
+            if (ankiButtons.isNotEmpty()) {
+                sb.append(com.du.mangajisho.anki.AnkiButtonRenderer.renderInner(index, ankiButtons))
+            }
+            if (audioEnabled) {
+                sb.append("<div class=\"audio-button-container\" data-entry=\"")
+                    .append(index).append("\">")
+                sb.append(
+                    com.du.mangajisho.audio.AudioButtonRenderer.renderButton(
+                        index,
+                        audioStates[index]
+                            ?: com.du.mangajisho.audio.AudioButtonRenderer.AudioPlayState.IDLE
+                    )
+                )
+                sb.append("</div>")
+            }
+            sb.append("</div>")
         }
         sb.append(buildHeadword(result, tagResolver))
         sb.append("</div>")
@@ -1200,7 +1350,7 @@ object ResultPageBuilder {
         sb.append("<ol class=\"entry-body-section-content definition-list\" data-count=\"")
             .append(glossaryCount).append("\">")
         term.glossaries.forEachIndexed { i, entry ->
-            sb.append(buildDefinitionItem(entry, i, tagResolver, dictionaryMeta, mediaLoader))
+            sb.append(buildDefinitionItem(entry, i, tagResolver, dictionaryMeta, mediaLoader, scriptsAllowed))
         }
         sb.append("</ol></div>")
 
@@ -1569,7 +1719,8 @@ object ResultPageBuilder {
         index: Int,
         tagResolver: (String, String) -> DictionaryTagInfo?,
         dictionaryMeta: (String) -> List<String>,
-        mediaLoader: suspend (String, String) -> ByteArray?
+        mediaLoader: suspend (String, String) -> ByteArray?,
+        scriptsAllowed: (String) -> Boolean = { false }
     ): String {
         val sb = StringBuilder()
         sb.append("<li class=\"definition-item\" data-index=\"").append(index).append("\"")
@@ -1595,7 +1746,10 @@ object ResultPageBuilder {
         val items = GlossaryHtmlRenderer.parseItems(entry.glossary)
         val rendered = mutableListOf<Pair<Any?, String>>()
         for (item in items) {
-            val html = GlossaryHtmlRenderer.renderGlossContent(entry.dictName, item, mediaLoader)
+            val html = GlossaryHtmlRenderer.renderGlossContent(
+                entry.dictName, item, mediaLoader = mediaLoader,
+                allowScripts = scriptsAllowed(entry.dictName)
+            )
             if (html != null) rendered.add(item to html)
         }
         sb.append("<ul class=\"gloss-list\" data-count=\"").append(rendered.size).append("\">")

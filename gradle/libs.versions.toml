@@ -14,6 +14,7 @@ activityCompose = "1.8.0"
 kotlin = "2.2.10"
 composeBom = "2026.02.01"
 litert = "2.2.0"
+onnxruntime = "1.30.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -39,6 +40,9 @@ json = { group = "org.json", name = "json", version.ref = "json" }
 # Anki field templates. Pure JVM, no native libs.
 handlebars = { group = "com.github.jknack", name = "handlebars", version.ref = "handlebars" }
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
+# Full build (all ops incl. MatMulNBits for the int4 Baberu vision model).
+# onnxruntime-mobile's reduced op set is untested here, so stay on full.
+onnxruntime = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

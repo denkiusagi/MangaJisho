@@ -66,7 +66,11 @@ interface AnkiBackend {
      */
     suspend fun findDuplicates(note: AnkiNote, scope: DuplicateScope): List<Long>
     suspend fun notesInfo(noteIds: List<Long>): List<JSONObject>
-    suspend fun storeMediaFile(fileName: String, dataBase64: String)
+    /**
+     * Stores a media file (audio/images for field HTML) and returns the
+     * effective filename to reference (backends may rename on collision).
+     */
+    suspend fun storeMediaFile(fileName: String, dataBase64: String): String
     suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>)
     suspend fun suspend(noteIds: List<Long>)
     suspend fun guiBrowse(noteIds: List<Long>)

@@ -17,6 +17,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // libonnxruntime.so is large per ABI; arm64 covers all modern phones and
+        // x86_64 covers the emulator. Revisit if 32-bit support is ever needed.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -32,6 +38,10 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    // Quantized ONNX weights are high-entropy; skip compression CPU/time.
+    aaptOptions {
+        noCompress += "onnx"
     }
 }
 
@@ -55,6 +65,7 @@ dependencies {
         exclude(group = "org.openjdk.nashorn", module = "nashorn-core")
     }
     implementation(libs.litert)
+    implementation(libs.onnxruntime)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests (shadows android.jar's stub so the

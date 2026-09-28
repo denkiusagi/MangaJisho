@@ -90,6 +90,14 @@ class DictionaryManager(
 
     private val _dictionaries = MutableStateFlow<List<ImportedDictionary>>(emptyList())
 
+    /**
+     * Dictionary titles whose scripts are trusted (their glossary hrefs are
+     * kept verbatim instead of sanitized). Default off; persisted in [prefs].
+     * Keyed by title because the renderer resolves tags/links by title.
+     */
+    private val _scriptsAllowed = MutableStateFlow(readScriptsAllowed(prefs))
+    val scriptsAllowed: StateFlow<Set<String>> = _scriptsAllowed.asStateFlow()
+
     private val _importProgress = MutableStateFlow<DictionaryImportProgress?>(null)
     private val _importFailures = MutableStateFlow<List<DictionaryImportFailure>>(emptyList())
 
@@ -115,6 +123,24 @@ class DictionaryManager(
 
     /** All tag metadata for a dictionary, or null when its tag bank wasn't loaded. */
     fun getTags(dictName: String): Map<String, DictionaryTagInfo>? = tagSnapshot[dictName]
+
+    /** Whether [title]'s dictionary scripts are trusted (default false). */
+    fun isScriptsAllowed(title: String): Boolean = _scriptsAllowed.value.contains(title)
+
+    /**
+     * Trusts or untrusts a dictionary's scripts. Takes effect on the next
+     * render (open results re-render on the next search/lookup).
+     */
+    fun setScriptsAllowed(title: String, allowed: Boolean) {
+        val next = if (allowed) {
+            _scriptsAllowed.value + title
+        } else {
+            _scriptsAllowed.value - title
+        }
+        if (next == _scriptsAllowed.value) return
+        _scriptsAllowed.value = next
+        persistScriptsAllowed(next)
+    }
 
     /**
      * Lines for a dictionary tag's tooltip, mirroring Yomitan's
@@ -666,5 +692,24 @@ class DictionaryManager(
         private const val KEY_ORDER = "dict_order"
         private const val KEY_DISABLED = "dict_disabled"
         private const val KEY_META = "dict_meta"
+        private const val KEY_SCRIPTS = "dict_scripts"
+
+        private fun readScriptsAllowed(prefs: SharedPreferences): Set<String> {
+            return try {
+                prefs.getString(KEY_SCRIPTS, null)?.let { raw ->
+                    JSONArray(raw).let { arr ->
+                        (0 until arr.length()).map { arr.getString(it) }.toSet()
+                    }
+                } ?: emptySet()
+            } catch (e: Exception) {
+                emptySet()
+            }
+        }
+    }
+
+    private fun persistScriptsAllowed(titles: Set<String>) {
+        prefs.edit()
+            .putString(KEY_SCRIPTS, JSONArray(titles.toList()).toString())
+            .apply()
     }
 }

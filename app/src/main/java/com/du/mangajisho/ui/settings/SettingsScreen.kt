@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -43,12 +44,14 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +59,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -97,6 +101,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.ocr.OcrEngineManager
+import com.du.mangajisho.audio.AudioSourceState
 import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
@@ -122,7 +128,7 @@ private enum class SettingsCategory(
     ),
     OCR(
         "OCR",
-        "On-device Japanese text recognition",
+        "On-device manga text recognition",
         Icons.Filled.DocumentScanner
     ),
     OVERLAY(
@@ -134,6 +140,17 @@ private enum class SettingsCategory(
         "Anki",
         "Send words to Anki as flashcards",
         Icons.Filled.School
+    ),
+    AUDIO(
+        "Audio",
+        "Pronunciation audio sources and their priority",
+        Icons.Filled.VolumeUp
+    ),
+    // Debug-only: hidden from the list in non-debuggable builds.
+    DEBUG(
+        "Debug",
+        "Window inspector and diagnostics",
+        Icons.Filled.BugReport
     )
 }
 
@@ -148,6 +165,11 @@ fun SettingsScreen(
 ) {
     // Stored as a name string: rememberSaveable has no built-in saver for enums.
     var openCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    // Debug-only category: only reachable in debuggable builds.
+    val context = LocalContext.current
+    val debuggable = remember {
+        SideTabAccessibilityService.isDebuggable(context.applicationContext)
+    }
     // System back inside a sub-screen returns to the Settings root instead
     // of leaving the app.
     BackHandler(enabled = openCategory != null) {
@@ -171,6 +193,16 @@ fun SettingsScreen(
         SettingsCategory.OCR -> OcrSettingsScreen(onBack = goBack)
         SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
         SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
+        SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
+        // Unreachable in release builds (no entry shown); fall back to root.
+        SettingsCategory.DEBUG -> if (debuggable) {
+            DebugSettingsScreen(onBack = goBack)
+        } else {
+            SettingsRoot(
+                modifier = modifier,
+                onOpen = { openCategory = it.name }
+            )
+        }
     }
 }
 
@@ -179,6 +211,13 @@ private fun SettingsRoot(
     modifier: Modifier = Modifier,
     onOpen: (SettingsCategory) -> Unit
 ) {
+    // Debug-only: the Debug entry only exists in debuggable builds, so the
+    // release list is exactly what it was before.
+    val context = LocalContext.current
+    val visible = remember {
+        val debuggable = SideTabAccessibilityService.isDebuggable(context.applicationContext)
+        SettingsCategory.entries.filter { it != SettingsCategory.DEBUG || debuggable }
+    }
     Scaffold(
         modifier = modifier.fillMaxSize()
     ) { innerPadding ->
@@ -197,7 +236,7 @@ private fun SettingsRoot(
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SettingsCategory.entries.forEach { category ->
+                visible.forEach { category ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { onOpen(category) }
@@ -317,7 +356,7 @@ private fun DictionariesScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Higher up means higher priority.",
+                            "Higher up means higher priority. The JS chip trusts a dictionary's scripts (off by default — only enable for dictionaries you trust).",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -457,6 +496,11 @@ private fun DictionariesScreen(
                             },
                             onToggle = { viewModel.setEnabled(dict.storagePath, it) },
                             onDelete = { pendingDelete = dict },
+                            scriptsOn = dictTitle(dict) in state.scriptsAllowed,
+                            onScriptsToggle = {
+                                val title = dictTitle(dict)
+                                viewModel.setScriptsAllowed(title, title !in state.scriptsAllowed)
+                            },
                             // The dragged row follows the finger via a manual
                             // offset: give it no placement animation, or it
                             // jumps. Siblings keep animating.
@@ -482,7 +526,12 @@ private fun DictionariesScreen(
                                 dict = dict,
                                 dragHandle = null,
                                 onToggle = { viewModel.setEnabled(dict.storagePath, it) },
-                                onDelete = { pendingDelete = dict }
+                                onDelete = { pendingDelete = dict },
+                                scriptsOn = dictTitle(dict) in state.scriptsAllowed,
+                                onScriptsToggle = {
+                                    val title = dictTitle(dict)
+                                    viewModel.setScriptsAllowed(title, title !in state.scriptsAllowed)
+                                }
                             )
                         }
                     }
@@ -555,6 +604,8 @@ private fun DraggableDictionaryRow(
     onDrop: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
+    scriptsOn: Boolean = false,
+    onScriptsToggle: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var dragOffset by remember(dict.storagePath) { mutableFloatStateOf(0f) }
@@ -645,7 +696,9 @@ private fun DraggableDictionaryRow(
                 }
             },
             onToggle = onToggle,
-            onDelete = onDelete
+            onDelete = onDelete,
+            scriptsOn = scriptsOn,
+            onScriptsToggle = onScriptsToggle
         )
     }
 }
@@ -678,7 +731,9 @@ private fun DictionaryRowContent(
     dict: ImportedDictionary,
     dragHandle: (@Composable () -> Unit)?,
     onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    scriptsOn: Boolean = false,
+    onScriptsToggle: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -715,6 +770,17 @@ private fun DictionaryRowContent(
                 kindLabel(dict.kind),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        // Per-dictionary script trust (default off): opted-in dictionaries
+        // keep script-capable glossary hrefs verbatim instead of sanitized.
+        // Only enable for dictionaries you trust.
+        if (onScriptsToggle != null) {
+            FilterChip(
+                selected = scriptsOn,
+                onClick = onScriptsToggle,
+                label = { Text("JS") },
+                modifier = Modifier.padding(end = 4.dp)
             )
         }
         IconButton(
@@ -793,6 +859,13 @@ private fun kindLabel(kind: DictionaryKind): String = when (kind) {
     DictionaryKind.FREQUENCY -> "Frequency"
     DictionaryKind.PITCH -> "Pitch accent"
 }
+
+/**
+ * Renderer-side dictionary title: `storageDir/<title>`, matching the names
+ * hoshidicts reports for glossary sections (and the script-trust keys).
+ */
+private fun dictTitle(dict: ImportedDictionary): String =
+    java.io.File(dict.storagePath).name
 
 @Composable
 private fun ImportFailureRow(
@@ -947,8 +1020,27 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
 @Composable
 private fun OcrSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val engineReady = remember {
-        (context.applicationContext as MangaJishoApp).ocrEngine.isReady
+    val app = remember { context.applicationContext as MangaJishoApp }
+    val manager = remember { app.ocrEngineManager }
+    val selected by manager.selected.collectAsState()
+    val scope = rememberCoroutineScope()
+    // Observable mirror of each engine's isReady (not itself observable), so
+    // status lines refresh after a background warm-up finishes.
+    var readyIds by remember {
+        mutableStateOf(manager.engines().filter { it.isReady }.map { it.id }.toSet())
+    }
+    var warmingEngine by remember { mutableStateOf<String?>(null) }
+    fun selectEngine(id: String) {
+        manager.setSelected(id)
+        val engine = manager.engineById(id)
+        if (!engine.isReady && warmingEngine != id) {
+            warmingEngine = id
+            scope.launch {
+                runCatching { engine.ensureInitialized() }
+                readyIds = manager.engines().filter { it.isReady }.map { it.id }.toSet()
+                warmingEngine = null
+            }
+        }
     }
 
     SettingsScaffold(title = "OCR", onBack = onBack) {
@@ -960,45 +1052,88 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     Text(
-                        "On-device manga OCR",
-                        style = MaterialTheme.typography.titleMedium
+                        "OCR engine",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                     )
-                    Text(
-                        "manga-ocr-mobile (v1_fp16), bundled with the app. " +
-                            "Recognition runs fully offline on your device.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    manager.engines().forEach { engine ->
+                        val warming = warmingEngine == engine.id
+                        val ready = engine.id in readyIds
+                        ListItem(
+                            headlineContent = { Text(engine.displayName) },
+                            supportingContent = {
+                                Text(
+                                    engine.shortDescription + "\n" + when {
+                                        ready -> "Loaded and ready"
+                                        warming -> "Loading…"
+                                        else -> "Loads on first use"
+                                    }
+                                )
+                            },
+                            leadingContent = {
+                                RadioButton(
+                                    selected = selected == engine.id,
+                                    onClick = { selectEngine(engine.id) }
+                                )
+                            },
+                            modifier = Modifier.toggleable(
+                                value = selected == engine.id,
+                                role = Role.RadioButton,
+                                onValueChange = { selectEngine(engine.id) }
+                            )
+                        )
+                    }
                 }
             }
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    ListItem(
-                        headlineContent = { Text("Engine status") },
-                        supportingContent = {
-                            Text(
-                                if (engineReady) {
-                                    "Loaded and ready"
-                                } else {
-                                    "Loads on first use"
-                                }
-                            )
-                        }
+                    val details = when (selected) {
+                        OcrEngineManager.ENGINE_LENS -> listOf(
+                            "Model" to "Google Lens (cloud, no on-device model)",
+                            "Runtime" to "HTTPS upload, ~1s per lookup",
+                            "Text" to "Japanese + others (horizontal and vertical)"
+                        )
+                        OcrEngineManager.ENGINE_BABERU -> listOf(
+                            "Model" to "Baberu OCR (115M, vision_int4 + int8 decoders, ~121 MB bundled)",
+                            "Runtime" to "ONNX Runtime, CPU",
+                            "Text" to "Japanese, Chinese, English (horizontal and vertical)"
+                        )
+                        else -> listOf(
+                            "Model" to "manga-ocr-mobile (v1_fp16), bundled with the app",
+                            "Runtime" to "LiteRT, CPU",
+                            "Text" to "Japanese (horizontal and vertical)"
+                        )
+                    }
+                    details.forEachIndexed { index, (label, value) ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            supportingContent = { Text(value) }
+                        )
+                    }
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val online = selected == OcrEngineManager.ENGINE_LENS
+                    Text(
+                        if (online) "Online OCR" else "On-device OCR",
+                        style = MaterialTheme.typography.titleMedium
                     )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        headlineContent = { Text("Runtime") },
-                        supportingContent = { Text("LiteRT, CPU") }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        headlineContent = { Text("Text") },
-                        supportingContent = { Text("Japanese (horizontal and vertical)") }
+                    Text(
+                        if (online) {
+                            "Each lookup uploads the selected region to Google Lens " +
+                                "and needs an internet connection."
+                        } else {
+                            "Recognition runs fully offline on your device."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1029,6 +1164,16 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 SideTabAccessibilityService.KEY_SIDE_TAB_SIZE,
                 SideTabView.SIZE_DP
             ).toFloat()
+        )
+    }
+    var showConfirm by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM, true)
+        )
+    }
+    var tapOutsideClose by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE, false)
         )
     }
 
@@ -1177,6 +1322,355 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text("Reset handle position")
                     }
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Text(
+                        "Selection",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                    ListItem(
+                        headlineContent = { Text("Confirm button") },
+                        supportingContent = {
+                            Text("Show a Confirm button after selecting. When off, releasing a drag runs OCR immediately.")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = showConfirm,
+                                onCheckedChange = { enabled ->
+                                    showConfirm = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM,
+                                            enabled
+                                        )
+                                        .apply()
+                                }
+                            )
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    ListItem(
+                        headlineContent = { Text("Tap outside to close") },
+                        supportingContent = {
+                            Text("When the Confirm button is shown, a quick tap outside the selection closes the overlay. Dragging still starts a new selection.")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = tapOutsideClose,
+                                enabled = showConfirm,
+                                onCheckedChange = { enabled ->
+                                    tapOutsideClose = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE,
+                                            enabled
+                                        )
+                                        .apply()
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Audio (pronunciation sources + priority)
+// ---------------------------------------------------------------------------
+
+/**
+ * Audio source priority, using the same widget as the dictionary priority
+ * list: dotted grip drag-reorder (top = highest priority) plus an
+ * enable switch per source. The play-audio button and Anki `{audio}` both
+ * use the first enabled source that has a recording.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AudioSourcesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val audioManager = remember {
+        (context.applicationContext as MangaJishoApp).audioManager
+    }
+    val sources by audioManager.sources.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    // Same drag pattern as the dictionary list: freeze scrolling while an
+    // item is picked up, swap a synchronous local working order under the
+    // finger, dispatch a single manager move on drop.
+    var draggedId by remember { mutableStateOf<String?>(null) }
+    val dragging = draggedId != null
+
+    val localOrder = remember { mutableStateListOf<AudioSourceState>() }
+    if (draggedId == null && localOrder != sources) {
+        // Full-equality (not just ids): toggles keep their position, so an
+        // id-only comparison would never pick up enable changes and the
+        // switches would look dead.
+        localOrder.clear()
+        localOrder.addAll(sources)
+    }
+    val listState = rememberLazyListState()
+    val latestSources by rememberUpdatedState(sources)
+
+    SettingsScaffold(title = "Audio", onBack = onBack) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            userScrollEnabled = !dragging
+        ) {
+            item(key = "about") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            "Pronunciation audio",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Higher up means higher priority. The play button and Anki {audio} use the first source with a recording.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            item(key = "priority-header") {
+                SectionHeader(
+                    title = "Priority (top = highest)",
+                    subtitle = "Drag the dotted handle to reorder"
+                )
+            }
+            items(localOrder, key = { it.type.id }) { source ->
+                val isDragged = source.type.id == draggedId
+                DraggableAudioRow(
+                    source = source,
+                    localOrder = localOrder,
+                    listState = listState,
+                    isDragged = isDragged,
+                    onGrabStateChanged = { id -> draggedId = id },
+                    onSwap = { fromPos, toPos ->
+                        localOrder.add(toPos, localOrder.removeAt(fromPos))
+                    },
+                    onDrop = {
+                        val ids = latestSources.map { it.type.id }
+                        if (localOrder.map { it.type.id }.toSet() == ids.toSet()) {
+                            val from = ids.indexOf(source.type.id)
+                            val to = localOrder.indexOfFirst { it.type.id == source.type.id }
+                            if (from >= 0 && to >= 0 && from != to) {
+                                scope.launch { audioManager.move(from, to) }
+                            }
+                        }
+                        draggedId = null
+                    },
+                    onToggle = { enabled ->
+                        scope.launch { audioManager.setEnabled(source.type, enabled) }
+                    },
+                    modifier = if (isDragged) Modifier else Modifier.animateItem()
+                )
+            }
+        }
+    }
+}
+
+/**
+ * An audio source row with the same dotted drag grip and compact switch as a
+ * dictionary row (no delete action — the four sources are fixed).
+ */
+@Composable
+private fun DraggableAudioRow(
+    source: AudioSourceState,
+    localOrder: List<AudioSourceState>,
+    listState: LazyListState,
+    isDragged: Boolean,
+    onGrabStateChanged: (String?) -> Unit,
+    onSwap: (fromPos: Int, toPos: Int) -> Unit,
+    onDrop: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var dragOffset by remember(source.type.id) { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    var decayJob by remember(source.type.id) { mutableStateOf<Job?>(null) }
+    val latestOrder by rememberUpdatedState(localOrder)
+    val latestList by rememberUpdatedState(listState)
+    val latestSwap by rememberUpdatedState(onSwap)
+    val latestDrop by rememberUpdatedState(onDrop)
+    val latestGrab by rememberUpdatedState(onGrabStateChanged)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                if (dragOffset != 0f) {
+                    translationY = dragOffset
+                    shadowElevation = 12.dp.toPx()
+                }
+            }
+            .zIndex(if (isDragged || dragOffset != 0f) 1f else 0f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(end = 4.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.pointerInput(source.type.id) {
+                        detectDragGestures(
+                            onDragStart = {
+                                decayJob?.cancel()
+                                dragOffset = 0f
+                                latestGrab(source.type.id)
+                            },
+                            onDragEnd = {
+                                latestDrop()
+                                decayJob = scope.launch {
+                                    animate(dragOffset, 0f, animationSpec = tween(180)) { value, _ ->
+                                        dragOffset = value
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                decayJob?.cancel()
+                                dragOffset = 0f
+                                latestGrab(null)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                var newOffset = dragOffset + dragAmount.y
+                                val order = latestOrder
+                                val myPos = order.indexOfFirst { it.type.id == source.type.id }
+                                if (myPos >= 0 && newOffset != 0f) {
+                                    val dir = if (newOffset > 0) 1 else -1
+                                    val neighborPos = myPos + dir
+                                    if (neighborPos in order.indices) {
+                                        val infos = latestList.layoutInfo.visibleItemsInfo
+                                        val mine = infos.find { it.key == source.type.id }
+                                        val neighbor = infos.find {
+                                            it.key == order[neighborPos].type.id
+                                        }
+                                        if (mine != null && neighbor != null) {
+                                            val myCenter = mine.offset + mine.size / 2f
+                                            val neighborCenter = neighbor.offset + neighbor.size / 2f
+                                            val fingerCenter = myCenter + newOffset
+                                            val crossed = if (dir > 0) {
+                                                fingerCenter >= (myCenter + neighborCenter) / 2f
+                                            } else {
+                                                fingerCenter <= (myCenter + neighborCenter) / 2f
+                                            }
+                                            if (crossed) {
+                                                latestSwap(myPos, neighborPos)
+                                                newOffset -= (neighborCenter - myCenter)
+                                            }
+                                        }
+                                    }
+                                }
+                                dragOffset = newOffset
+                            }
+                        )
+                    }
+                ) {
+                    DragGrip()
+                }
+            }
+            CompactSwitch(
+                checked = source.enabled,
+                onCheckedChange = onToggle
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    source.type.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (source.enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Text(
+                    source.type.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Debug (debuggable builds only — never shown in release)
+// ---------------------------------------------------------------------------
+
+/**
+ * Debug-only settings: floating window-inspector button. Additive only —
+ * production settings and service behavior are untouched.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DebugSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences(SideTabAccessibilityService.PREFS_NAME, 0)
+    }
+    var inspectorEnabled by remember {
+        mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, false))
+    }
+
+    SettingsScaffold(title = "Debug", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                ListItem(
+                    headlineContent = { Text("Window inspector button") },
+                    supportingContent = {
+                        Text("Floating debug button over any app. Tap it to show the current window info and contents in a bottom sheet.")
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = inspectorEnabled,
+                            onCheckedChange = { enabled ->
+                                inspectorEnabled = enabled
+                                prefs.edit()
+                                    .putBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, enabled)
+                                    .apply()
+                                SideTabAccessibilityService.instance?.setDebugInspectorVisible(enabled)
+                            }
+                        )
+                    }
+                )
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "About the contents section",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Node contents come from the accessibility node tree (canRetrieveWindowContent is on). Window metadata and recent events are shown alongside.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

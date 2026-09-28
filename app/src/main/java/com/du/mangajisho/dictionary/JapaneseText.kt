@@ -268,6 +268,88 @@ object JapaneseText {
         return segments
     }
 
+    /**
+     * Codepoint-safe common-prefix length in UTF-16 units (port of Yomitan's
+     * `getStemLength` in `japanese.js`).
+     */
+    fun getStemLength(text1: String, text2: String): Int {
+        val minLength = minOf(text1.length, text2.length)
+        if (minLength == 0) return 0
+        var i = 0
+        while (true) {
+            val cp1 = text1.codePointAt(i)
+            val cp2 = text2.codePointAt(i)
+            if (cp1 != cp2) break
+            val charLen = Character.charCount(cp1)
+            i += charLen
+            if (i >= minLength) {
+                if (i > minLength) i -= charLen
+                break
+            }
+        }
+        return i
+    }
+
+    /**
+     * Port of Yomitan's `distributeFuriganaInflected(term, reading, source)`:
+     * distributes [reading] over the inflected surface [source] (e.g. term
+     * 食べる + reading たべる + source 食べた → 食/た + べた/""). Used by the
+     * scanning-parser path behind `{sentence-furigana}`.
+     */
+    fun distributeFuriganaInflected(term: String, reading: String, source: String): List<FuriganaSegment> {
+        val termNormalized = convertKatakanaToHiragana(term)
+        val readingNormalized = convertKatakanaToHiragana(reading)
+        val sourceNormalized = convertKatakanaToHiragana(source)
+
+        var mainText = term
+        var stemLength = getStemLength(termNormalized, sourceNormalized)
+        var readingVar = reading
+
+        // Check if source is derived from the reading instead of the term.
+        val readingStemLength = getStemLength(readingNormalized, sourceNormalized)
+        if (readingStemLength > 0 && readingStemLength >= stemLength) {
+            mainText = readingVar
+            stemLength = readingStemLength
+            readingVar = source.substring(0, stemLength.coerceAtMost(source.length)) +
+                readingVar.substring(stemLength.coerceAtMost(readingVar.length))
+        }
+
+        val segments = mutableListOf<FuriganaSegment>()
+        if (stemLength > 0) {
+            mainText = source.substring(0, stemLength.coerceAtMost(source.length)) +
+                mainText.substring(stemLength.coerceAtMost(mainText.length))
+            val distributed = distributeFurigana(mainText, readingVar)
+            var consumed = 0
+            for (segment in distributed) {
+                val start = consumed
+                consumed += segment.text.length
+                if (consumed < stemLength) {
+                    segments.add(segment)
+                } else if (consumed == stemLength) {
+                    segments.add(segment)
+                    break
+                } else {
+                    if (start < stemLength) {
+                        segments.add(FuriganaSegment(mainText.substring(start, stemLength), ""))
+                    }
+                    break
+                }
+            }
+        }
+
+        if (stemLength < source.length) {
+            val remainder = source.substring(stemLength)
+            val last = segments.lastOrNull()
+            if (last != null && last.reading.isEmpty()) {
+                segments[segments.size - 1] = last.copy(text = last.text + remainder)
+            } else {
+                segments.add(FuriganaSegment(remainder, ""))
+            }
+        }
+
+        return segments
+    }
+
     // ---- Morae + pitch (mirrors getKanaMorae / isMoraPitchHigh) ----
 
     private val smallKana = "ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ".toSet()

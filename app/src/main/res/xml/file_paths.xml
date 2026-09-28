@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Staged AnkiDroid media (pronunciation audio) shared with AnkiDroid's
+         flashcard provider via one-shot read grants. -->
+    <cache-path name="ankidroid-media" path="ankidroid-media/" />
+</paths>

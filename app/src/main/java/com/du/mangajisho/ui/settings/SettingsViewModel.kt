@@ -25,7 +25,9 @@ data class DictionarySettingsUiState(
     val importProgress: DictionaryImportProgress? = null,
     val error: String? = null,
     val dictionaries: List<ImportedDictionary> = emptyList(),
-    val importFailures: List<DictionaryImportFailure> = emptyList()
+    val importFailures: List<DictionaryImportFailure> = emptyList(),
+    /** Dictionary titles trusted to run scripts (default empty = strip all). */
+    val scriptsAllowed: Set<String> = emptySet()
 )
 
 class SettingsViewModel(
@@ -39,6 +41,11 @@ class SettingsViewModel(
 
     init {
         refresh()
+        viewModelScope.launch {
+            manager.scriptsAllowed.collect { scripts ->
+                _uiState.value = _uiState.value.copy(scriptsAllowed = scripts)
+            }
+        }
         viewModelScope.launch {
             manager.importProgress.collect { progress ->
                 _uiState.value = _uiState.value.copy(importProgress = progress)
@@ -110,6 +117,15 @@ class SettingsViewModel(
             manager.setEnabled(storagePath, enabled)
             _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
         }
+    }
+
+    /**
+     * Trusts/untrusts a dictionary's scripts (kept verbatim instead of
+     * sanitized on the next render). Default off; only enable for
+     * dictionaries you trust.
+     */
+    fun setScriptsAllowed(title: String, allowed: Boolean) {
+        manager.setScriptsAllowed(title, allowed)
     }
 
     /** Drag-reorder: single atomic move + rebuild per gesture. */

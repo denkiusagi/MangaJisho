@@ -80,7 +80,7 @@ data class AnkiNote(
 )
 
 /** Per-button state for the inline add buttons (mirrors display-anki.js). */
-enum class ButtonMode { ADD, ADD_DUPLICATE, OVERWRITE, DISABLED, UNKNOWN, ADDED }
+enum class ButtonMode { ADD, ADD_DUPLICATE, OVERWRITE, DISABLED, UNKNOWN, ADDED, LOADING }
 
 data class AnkiButtonState(
     val formatIndex: Int,

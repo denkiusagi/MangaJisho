@@ -1,0 +1,179 @@
+package com.du.mangajisho
+
+import com.du.mangajisho.anki.AnkiCardFormat
+import com.du.mangajisho.anki.AnkiField
+import com.du.mangajisho.anki.AnkiNoteBuilder
+import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.ScreenshotUpload
+import com.du.mangajisho.anki.screenshotExtension
+import com.du.mangajisho.anki.screenshotFileName
+import com.du.mangajisho.anki.screenshotMimeType
+import com.du.mangajisho.anki.template.AnkiTemplateEngine
+import com.du.mangajisho.anki.template.buildTemplateData
+import com.du.mangajisho.anki.usesScreenshotMarker
+import de.manhhao.hoshi.GlossaryEntry
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Screenshot-for-Anki tests: filename scheme, `{screenshot}` marker
+ * detection, settings persistence of the two prompt toggles, and template
+ * rendering with/without a stored screenshot filename.
+ */
+class AnkiScreenshotTest {
+
+    private val engine = AnkiTemplateEngine()
+
+    private fun entry(): LookupResult = LookupResult(
+        matched = "猫",
+        deinflected = "猫",
+        process = arrayOf(),
+        term = TermResult(
+            "猫",
+            "ねこ",
+            "",
+            0,
+            arrayOf(GlossaryEntry("Jitendex", "[\"cat\"]", "n", "")),
+            arrayOf(),
+            arrayOf()
+        ),
+        preprocessorSteps = 0
+    )
+
+    private fun defaultSource(): String {
+        val candidates = listOf(
+            File("src/main/assets/anki/default-field-templates.handlebars"),
+            File("app/src/main/assets/anki/default-field-templates.handlebars")
+        )
+        return candidates.firstOrNull { it.isFile }?.readText()
+            ?: throw AssertionError("default template asset not found from ${File(".").absolutePath}")
+    }
+
+    // ---- Filename scheme ----
+
+    @Test
+    fun screenshotFileNameScheme() {
+        // Fixed instant: 2026-09-27 00:00:00.000 UTC.
+        val nowMs = 1790467200000L
+        assertEquals(
+            "mangajisho_screenshot_20260927_000000_000.png",
+            screenshotFileName("png", nowMs)
+        )
+        assertEquals(
+            "mangajisho_screenshot_20260927_000000_000.jpg",
+            screenshotFileName("jpeg", nowMs)
+        )
+        // Unknown formats fall back to png (Yomitan parity: never word-named,
+        // always timestamped).
+        assertEquals(
+            "mangajisho_screenshot_20260927_000000_000.png",
+            screenshotFileName("bmp", nowMs)
+        )
+    }
+
+    @Test
+    fun screenshotExtensionAndMime() {
+        assertEquals("png", screenshotExtension("png"))
+        assertEquals("jpg", screenshotExtension("jpeg"))
+        assertEquals("jpg", screenshotExtension("JPG"))
+        assertEquals("png", screenshotExtension(""))
+        assertEquals("image/png", screenshotMimeType("png"))
+        assertEquals("image/jpeg", screenshotMimeType("jpeg"))
+    }
+
+    // ---- Marker detection ----
+
+    @Test
+    fun screenshotMarkerDetection() {
+        assertTrue(usesScreenshotMarker(listOf("{screenshot}")))
+        assertTrue(usesScreenshotMarker(listOf("{expression}", "pic: {screenshot}")))
+        assertFalse(usesScreenshotMarker(listOf("{expression}", "{audio}")))
+        assertFalse(usesScreenshotMarker(emptyList()))
+        // No false positives on near-misses.
+        assertFalse(usesScreenshotMarker(listOf("{screenshots}")))
+        assertFalse(usesScreenshotMarker(listOf("screenshot")))
+    }
+
+    // ---- Settings persistence ----
+
+    @Test
+    fun screenshotTogglesRoundTrip() {
+        val settings = AnkiSettings(
+            screenshotPromptInApp = true,
+            screenshotPromptInPopup = true,
+            screenshotFormat = "jpeg",
+            screenshotQuality = 80
+        )
+        val restored = AnkiSettings.fromJson(settings.toJson().toString())
+        assertTrue(restored.screenshotPromptInApp)
+        assertTrue(restored.screenshotPromptInPopup)
+        assertEquals("jpeg", restored.screenshotFormat)
+        assertEquals(80, restored.screenshotQuality)
+    }
+
+    @Test
+    fun screenshotTogglesDefaultOff() {
+        val restored = AnkiSettings.fromJson(AnkiSettings().toJson().toString())
+        assertFalse(restored.screenshotPromptInApp)
+        assertFalse(restored.screenshotPromptInPopup)
+        // Old payloads without the keys (pre-feature) parse as off.
+        val legacy = AnkiSettings.fromJson("""{"enable":true}""")
+        assertFalse(legacy.screenshotPromptInApp)
+        assertFalse(legacy.screenshotPromptInPopup)
+    }
+
+    // ---- Template rendering ----
+
+    @Test
+    fun screenshotMarkerRendersStoredFile() = runBlocking {
+        val upload = ScreenshotUpload(
+            byteArrayOf(1, 2, 3),
+            "mangajisho_screenshot_20260927_000000_000.png",
+            "image/png"
+        )
+        val build = buildTemplateData(
+            entry(),
+            AnkiNoteContext(fullQuery = "猫"),
+            screenshotFileName = upload.fileName
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{screenshot}", defaultSource(), build, errors)
+        assertTrue(errors.isEmpty())
+        assertTrue(out.contains("""<img src="${upload.fileName}""""))
+    }
+
+    @Test
+    fun screenshotMarkerEmptyWithoutFile() = runBlocking {
+        val build = buildTemplateData(entry(), AnkiNoteContext(fullQuery = "猫"))
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{screenshot}", defaultSource(), build, errors)
+        assertTrue(errors.isEmpty())
+        assertEquals("", out)
+    }
+
+    @Test
+    fun noteBuilderPassesScreenshotThrough() = runBlocking {
+        val format = AnkiCardFormat(
+            deck = "Japanese",
+            model = "Basic",
+            fields = mapOf("Picture" to AnkiField("{screenshot}"))
+        )
+        val built = AnkiNoteBuilder.createNote(
+            entry(),
+            format,
+            AnkiNoteContext(fullQuery = "猫"),
+            emptyList(),
+            templateSource = defaultSource(),
+            screenshotFileName = "shot.png"
+        )
+        assertTrue(built.note.fields["Picture"]!!.contains("shot.png"))
+        assertTrue(built.errors.isEmpty())
+    }
+}

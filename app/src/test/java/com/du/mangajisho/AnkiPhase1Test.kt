@@ -132,7 +132,7 @@ class AnkiPhase1Test {
                 return if (note.deckName == "Japanese") listOf(7L) else emptyList()
             }
             override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = emptyList()
-            override suspend fun storeMediaFile(fileName: String, dataBase64: String) = Unit
+            override suspend fun storeMediaFile(fileName: String, dataBase64: String) = fileName
             override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = Unit
             override suspend fun suspend(noteIds: List<Long>) = Unit
             override suspend fun guiBrowse(noteIds: List<Long>) = Unit
@@ -229,6 +229,48 @@ class AnkiPhase1Test {
             buttons.size,
             html.split("mj-anki-glyph").size - 1
         )
+    }
+
+    @Test
+    fun buttonInnerMatchesContainerContent() {
+        // Patch parity: the JS in-place update must produce exactly what a
+        // full rebuild emits for the same button (all modes incl. throbber).
+        val modes = listOf(
+            com.du.mangajisho.anki.ButtonMode.ADD,
+            com.du.mangajisho.anki.ButtonMode.LOADING,
+            com.du.mangajisho.anki.ButtonMode.ADDED
+        )
+        modes.forEach { mode ->
+            val button = AnkiButtonRenderer.Button(
+                0,
+                com.du.mangajisho.anki.AnkiButtonState(0, mode, disabled = false),
+                "F",
+                com.du.mangajisho.anki.AddNoteIcon.FILLED
+            )
+            val inner = AnkiButtonRenderer.renderButton(0, button)
+            val container = AnkiButtonRenderer.renderContainer(0, listOf(button))
+            assertTrue("mode $mode", container.contains(inner))
+        }
+    }
+
+    @Test
+    fun buttonLoadingStateRendersThrobber() {        val buttons = listOf(
+            AnkiButtonRenderer.Button(
+                0,
+                com.du.mangajisho.anki.AnkiButtonState(
+                    0, com.du.mangajisho.anki.ButtonMode.LOADING, disabled = false
+                ),
+                "MangaJisho",
+                com.du.mangajisho.anki.AddNoteIcon.FILLED
+            )
+        )
+        val html = AnkiButtonRenderer.renderContainer(0, buttons)
+        // Non-clickable throbber: span (not a link), loading mode, CSS spinner.
+        assertTrue(html.contains("data-mode=\"loading\""))
+        assertTrue(html.contains("class=\"mj-spinner\""))
+        assertTrue(html.contains("<span class=\"mj-anki-button\""))
+        assertFalse(html.contains("mangajisho-anki://add"))
+        assertFalse(html.contains("mj-anki-glyph"))
     }
 
     @Test

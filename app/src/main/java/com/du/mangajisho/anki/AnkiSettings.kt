@@ -27,6 +27,15 @@ data class AnkiSettings(
     val forceSync: Boolean = false,
     val screenshotFormat: String = "png",
     val screenshotQuality: Int = 92,
+    /**
+     * Prompt for a screen-region screenshot (via the OCR selection overlay)
+     * when adding an expression to Anki. Separate toggles: adds from the
+     * in-app dictionary page vs adds from the floating popup. The prompt only
+     * fires when the tapped card format actually uses the `{screenshot}`
+     * marker; otherwise the add goes through directly.
+     */
+    val screenshotPromptInApp: Boolean = false,
+    val screenshotPromptInPopup: Boolean = false,
     val useUniversalOverwrite: Boolean = false,
     val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
     /**
@@ -66,6 +75,8 @@ data class AnkiSettings(
         o.put("forceSync", forceSync)
         o.put("screenshotFormat", screenshotFormat)
         o.put("screenshotQuality", screenshotQuality)
+        o.put("screenshotPromptInApp", screenshotPromptInApp)
+        o.put("screenshotPromptInPopup", screenshotPromptInPopup)
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
         o.put("fieldTemplate", fieldTemplate)
@@ -179,6 +190,8 @@ data class AnkiSettings(
                 forceSync = o.optBoolean("forceSync", false),
                 screenshotFormat = o.optString("screenshotFormat", "png"),
                 screenshotQuality = o.optInt("screenshotQuality", 92),
+                screenshotPromptInApp = o.optBoolean("screenshotPromptInApp", false),
+                screenshotPromptInPopup = o.optBoolean("screenshotPromptInPopup", false),
                 useUniversalOverwrite = o.optBoolean("useUniversalOverwrite", false),
                 universalOverwriteMode = enumOf(
                     o.optString("universalOverwriteMode", "OVERWRITE"),

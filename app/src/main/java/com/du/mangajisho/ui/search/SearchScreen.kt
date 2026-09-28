@@ -34,7 +34,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -43,8 +46,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.du.mangajisho.anki.AnkiButtonRenderer
+import com.du.mangajisho.audio.AudioButtonRenderer
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.RESULT_BASE_URL
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 
@@ -62,14 +69,22 @@ fun SearchScreen(
     viewModel: SearchViewModel = viewModel(factory = SearchViewModelFactory(LocalContext.current.applicationContext))
 ) {
     val state by viewModel.uiState.collectAsState()
-    val html = state.html
+    val html = state.debugHtml ?: state.html
     val ankiMessage by viewModel.ankiMessage.collectAsState()
+    val audioMessage by viewModel.audioMessage.collectAsState()
     val toastContext = LocalContext.current
     LaunchedEffect(ankiMessage) {
         val message = ankiMessage
         if (message != null) {
             Toast.makeText(toastContext, message, Toast.LENGTH_SHORT).show()
             viewModel.clearAnkiMessage()
+        }
+    }
+    LaunchedEffect(audioMessage) {
+        val message = audioMessage
+        if (message != null) {
+            Toast.makeText(toastContext, message, Toast.LENGTH_SHORT).show()
+            viewModel.clearAudioMessage()
         }
     }
 
@@ -79,9 +94,22 @@ fun SearchScreen(
     LaunchedEffect(bgColor) {
         viewModel.setBackgroundColor("#%06X".format(bgColor and 0xFFFFFF))
     }
+    var resultWebView by remember { mutableStateOf<WebView?>(null) }
+    val scope = rememberCoroutineScope()
+    val activity = rememberActivity()
 
+    // In-app screenshot add: the ViewModel emits a request, this layer shows
+    // the OCR selection overlay over the whole screen, captures the picked
+    // region via PixelCopy, and reports the bitmap back. The overlay is
+    // hidden for one frame before the copy so it never appears in the shot,
+    // and stays hidden until the add completes (the request clears then).
+    val screenshotRequest by viewModel.screenshotRequest.collectAsState()
+    var captureHiding by remember { mutableStateOf(false) }
+    LaunchedEffect(screenshotRequest) { captureHiding = false }
+
+    Box(modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize()
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -96,7 +124,11 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Look up a word…") },
             leadingIcon = {
-                if (state.canGoBack) {
+                if (state.debugHtml != null) {
+                    IconButton(onClick = viewModel::clearDebug) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                } else if (state.canGoBack) {
                     IconButton(onClick = viewModel::onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
@@ -183,7 +215,27 @@ fun SearchScreen(
                     ResultWebView(
                         html,
                         onLookupTerm = viewModel::onLinkLookup,
-                        onAnkiAction = viewModel::onAnkiAdd
+                        onAnkiAction = { entry, format ->
+                            // Patched in place through our own page scripts
+                            // (no reload, no scroll jump).
+                            viewModel.onAnkiAdd(entry, format) { button ->
+                                resultWebView?.patchAnki(
+                                    entry, format,
+                                    AnkiButtonRenderer.renderButton(entry, button)
+                                )
+                            }
+                        },
+                        onAudioAction = { entry ->
+                            viewModel.onAudioPlay(entry) { state ->
+                                resultWebView?.patchAudio(
+                                    entry, AudioButtonRenderer.renderButton(entry, state)
+                                )
+                            }
+                        },
+                        onAudioDebugOpen = viewModel::onAudioDebugOpen,
+                        onAudioDebugPlay = viewModel::onAudioDebugPlay,
+                        onWebViewCreated = { resultWebView = it },
+                        resetScrollKey = state.query + "|" + (state.debugHtml != null)
                     )
                     when {
                         state.searching -> {
@@ -232,6 +284,32 @@ fun SearchScreen(
         }
     }
     }
+        // Region picker for Anki `{screenshot}` adds (in-app prompt toggle):
+        // sits above everything while a request is pending.
+        if (screenshotRequest != null && !captureHiding) {
+            AnkiScreenshotOverlay(
+                onConfirm = { rect ->
+                    scope.launch {
+                        captureHiding = true
+                        // Let the overlay leave the composition so the copy
+                        // captures the clean window underneath.
+                        withFrameNanos { }
+                        val bitmap = if (activity != null) {
+                            captureWindowRegion(activity, rect)
+                        } else {
+                            null
+                        }
+                        if (bitmap != null) {
+                            viewModel.onScreenshotCaptured(bitmap)
+                        } else {
+                            viewModel.onScreenshotFailed()
+                        }
+                    }
+                },
+                onCancel = { viewModel.onScreenshotCancelled() }
+            )
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -240,11 +318,32 @@ fun ResultWebView(
     html: String?,
     onLookupTerm: (String) -> Unit,
     onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
+    onAudioAction: ((entryIndex: Int) -> Unit)? = null,
+    onAudioDebugOpen: ((entryIndex: Int) -> Unit)? = null,
+    onAudioDebugPlay: ((entryIndex: Int, sourceId: String, urlIndex: Int) -> Unit)? = null,
+    /**
+     * Scroll reset key: when it changes, the next load starts at the top;
+     * otherwise the pre-reload scroll position is restored (state-only
+     * re-renders like probe results never yank the user upward).
+     */
+    resetScrollKey: Any? = null,
+    onWebViewCreated: (WebView) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val latestLookup = rememberUpdatedState(onLookupTerm)
     val latestAnki = rememberUpdatedState(onAnkiAction)
+    val latestAudio = rememberUpdatedState(onAudioAction)
+    val latestDebugOpen = rememberUpdatedState(onAudioDebugOpen)
+    val latestDebugPlay = rememberUpdatedState(onAudioDebugPlay)
+    // See DictionaryPopupView scroll bookkeeping: only nonzero positions are
+    // saved (a page that hasn't laid out yet reports 0), and the generation
+    // guard restores only for the latest load (a superseded finish is
+    // ignored instead of yanking mid-load).
+    val pendingScrollY = remember { mutableStateOf<Int?>(null) }
+    val pendingScrollGen = remember { mutableStateOf(0) }
+    val loadGen = remember { mutableStateOf(0) }
+    val lastResetKey = remember { mutableStateOf<Any?>(null) }
     val webView = remember {
         WebView(context).apply {
             webViewClient = DictionaryWebViewClient(
@@ -254,9 +353,24 @@ fun ResultWebView(
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                     }
                 },
-                onAnkiAction = { entry, format -> latestAnki.value?.invoke(entry, format) }
+                onAnkiAction = { entry, format -> latestAnki.value?.invoke(entry, format) },
+                onAudioAction = { entry -> latestAudio.value?.invoke(entry) },
+                onAudioDebugOpen = { entry -> latestDebugOpen.value?.invoke(entry) },
+                onAudioDebugPlay = { entry, sourceId, index ->
+                    latestDebugPlay.value?.invoke(entry, sourceId, index)
+                },
+                onPageFinished = {
+                    if (pendingScrollY.value != null && pendingScrollGen.value == loadGen.value) {
+                        val y = pendingScrollY.value
+                        pendingScrollY.value = null
+                        post { scrollTo(0, y ?: 0) }
+                    }
+                }
             )
-            settings.javaScriptEnabled = false
+            // JavaScript is ON for our own UI scripts only (in-place button
+            // updates via mjPatchAnki/mjPatchAudio): dictionary scripts are
+            // stripped at render unless the user trusts the dictionary.
+            settings.javaScriptEnabled = true
             settings.textZoom = 100
             // Start transparent so the freshly attached view is invisible until
             // the themed background is applied and real content is loaded.
@@ -268,19 +382,35 @@ fun ResultWebView(
     // while (re)loading the page.
     val bgColor = MaterialTheme.colorScheme.background.toArgb()
     val lastLoaded = remember { mutableStateOf<String?>(null) }
+    val latestCreated = rememberUpdatedState(onWebViewCreated)
     AndroidView(
-        factory = { webView },
+        factory = { webView.also { latestCreated.value(it) } },
         update = {
             it.setBackgroundColor(bgColor)
             val content = html ?: ""
             if (lastLoaded.value != content) {
+                // New query / debug open-close resets to the top; same-query
+                // re-renders (probe, throbbers) keep the scroll position.
+                val reset = lastResetKey.value != resetScrollKey
+                lastResetKey.value = resetScrollKey
+                loadGen.value++
                 val hadContent = !lastLoaded.value.isNullOrEmpty()
                 lastLoaded.value = content
                 if (content.isNotEmpty()) {
+                    if (!reset) {
+                        // Re-stamp the generation even when the view reports 0
+                        // (mid-load): the pending position stays valid.
+                        val cur = it.scrollY
+                        if (cur != 0) pendingScrollY.value = cur
+                        pendingScrollGen.value = loadGen.value
+                    } else {
+                        pendingScrollY.value = null
+                    }
                     // RESULT_BASE_URL gives the document a real origin so
                     // relative ?query= links resolve and reach the client.
                     it.loadDataWithBaseURL(RESULT_BASE_URL, content, "text/html", "utf-8", null)
                 } else if (hadContent) {
+                    pendingScrollY.value = null
                     // Cleared query / no results: drop the previous page so old
                     // results don't linger behind the empty-state message.
                     it.loadUrl("about:blank")
@@ -289,4 +419,23 @@ fun ResultWebView(
         },
         modifier = modifier.fillMaxSize()
     )
+}
+
+/**
+ * In-place button updates through our own page scripts (no reload, so no
+ * scroll jump). Markup is server-rendered with the same renderers as first
+ * paint; entry/format are host integers and the HTML is JS-quoted.
+ */
+private fun WebView.patchAnki(entryIndex: Int, formatIndex: Int, buttonHtml: String) {
+    val quoted = JSONObject.quote(buttonHtml)
+    post {
+        evaluateJavascript("try{mjPatchAnki($entryIndex,$formatIndex,$quoted)}catch(e){}", null)
+    }
+}
+
+private fun WebView.patchAudio(entryIndex: Int, buttonHtml: String) {
+    val quoted = JSONObject.quote(buttonHtml)
+    post {
+        evaluateJavascript("try{mjPatchAudio($entryIndex,$quoted)}catch(e){}", null)
+    }
 }

@@ -6,9 +6,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import com.du.mangajisho.anki.AnkiLog
 import com.du.mangajisho.anki.AnkiNote
 import com.du.mangajisho.anki.DuplicateScope
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -30,8 +32,13 @@ import org.json.JSONObject
  *   then move each `notes/<id>/cards/<ord>` to the deck via `deck_id`);
  * - `notes` accepts Anki browser-syntax searches as the `selection` arg.
  *
- * Not supported by the provider (capability-gated off): suspend, browse,
- * media upload (Phase 2). Decks/models must already exist in AnkiDroid.
+ * Media upload goes through the provider's `media` path (a port of
+ * `AddContentApi.addMediaFromUri`, minus the JitPack dependency): the bytes
+ * are staged in our cache, shared via FileProvider with a read grant to
+ * AnkiDroid, and the provider copies them into `collection.media`, so
+ * `[sound:<file>]` references resolve.
+ *
+ * Not supported by the provider (capability-gated off): suspend, browse.
  */
 class AnkiDroidBackend(
     private val provider: DroidProvider
@@ -44,7 +51,7 @@ class AnkiDroidBackend(
         canSuspend = false,
         canBrowse = false,
         canSync = true,
-        canStoreMedia = false,
+        canStoreMedia = true,
         canListDecksModels = true
     )
 
@@ -159,8 +166,20 @@ class AnkiDroidBackend(
             .put("tags", record.tags.joinToString(" "))
     }
 
-    override suspend fun storeMediaFile(fileName: String, dataBase64: String) {
-        throw AnkiException.unsupported("Media upload to AnkiDroid lands in Phase 2")
+    override suspend fun storeMediaFile(fileName: String, dataBase64: String): String = io {
+        requireUsable()
+        val bytes = try {
+            droidBase64Decode(dataBase64)
+        } catch (e: Exception) {
+            throw AnkiException.ankiError("Invalid media data for $fileName")
+        }
+        if (bytes.isEmpty()) throw AnkiException.ankiError("Empty media data for $fileName")
+        // The provider builds `<preferred>_<random>.<ext-from-mime>` itself,
+        // so the preferred name must NOT carry an extension (it would be
+        // kept verbatim mid-filename: `name.mp3_<rand>.mp3`).
+        val preferred = fileName.substringBeforeLast('.', fileName)
+        val extension = fileName.substringAfterLast('.', "").ifBlank { "mp3" }
+        provider.insertMedia(bytes, preferred, extension)
     }
 
     override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = io {
@@ -276,6 +295,15 @@ interface DroidProvider {
 
     /** Anki browser-syntax search over notes; returns matching note ids. */
     fun findNoteIdsByBrowserQuery(query: String): List<Long>
+
+    /**
+     * Copies [bytes] into AnkiDroid's `collection.media` under [preferredName];
+     * returns the effective collection filename (the provider may rename).
+     * [preferredName] carries no extension (the provider derives it from the
+     * MIME type and appends its own suffix — passing one would double it);
+     * [extension] names the staged file so MIME detection works.
+     */
+    fun insertMedia(bytes: ByteArray, preferredName: String, extension: String): String
 
     fun sendSync(ankiDroidPackage: String)
 }
@@ -460,6 +488,49 @@ class ContentResolverDroidProvider(
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
+
+    /**
+     * Stages [bytes] in our cache, shares them with AnkiDroid through our
+     * FileProvider (one-shot read grant), and inserts them into
+     * `collection.media` — a port of `AddContentApi.addMediaFromUri`. Returns
+     * the effective collection filename (the provider may rename).
+     */
+    override fun insertMedia(bytes: ByteArray, preferredName: String, extension: String): String {
+        val pkg = providerPackage()
+            ?: throw AnkiException.unreachable("AnkiDroid is not installed")
+        if (!hasPermission()) {
+            throw AnkiException.unreachable(
+                "AnkiDroid is installed but MangaJisho lacks access — " +
+                    "grant it in Settings → Anki"
+            )
+        }
+        val safe = preferredName.replace(" ", "_").take(120).ifBlank { "audio" }
+        val ext = extension.trimStart('.').take(10).ifBlank { "mp3" }
+        val dir = File(context.cacheDir, "ankidroid-media").apply { mkdirs() }
+        val file = File(dir, "$safe.$ext")
+        file.writeBytes(bytes)
+        val uri = FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file
+        )
+        context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            val values = ContentValues().apply {
+                put(DroidContract.MediaColumns.FILE_URI, uri.toString())
+                put(DroidContract.MediaColumns.PREFERRED_NAME, safe)
+            }
+            val returned = resolver.insert(DroidContract.MEDIA_URI, values)
+                ?: throw AnkiException.ankiError("AnkiDroid refused the media file")
+            // The provider answers `Uri.fromFile(collection file)`.
+            val effective = returned.lastPathSegment?.takeIf { it.isNotBlank() }
+                ?: throw AnkiException.ankiError("AnkiDroid returned no media filename")
+            AnkiLog.d("AnkiDroid", "insertMedia preferred=$safe returned=$returned effective=$effective")
+            return effective
+        } finally {
+            runCatching {
+                context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
 }
 
 /** URIs/columns of AnkiDroid's flashcard provider (mirrors FlashCardsContract). */
@@ -472,6 +543,18 @@ object DroidContract {
     val NOTES_URI: Uri = Uri.withAppendedPath(BASE_URI, "notes")
     val MODELS_URI: Uri = Uri.withAppendedPath(BASE_URI, "models")
     val DECKS_URI: Uri = Uri.withAppendedPath(BASE_URI, "decks")
+    val MEDIA_URI: Uri = Uri.withAppendedPath(BASE_URI, "media")
+
+    /**
+     * Media insert columns — port of AnkiDroid's `FlashCardsContract.AnkiMedia`
+     * (GPL-3.0-or-later, like the rest of this backend). Inserting
+     * `{FILE_URI, PREFERRED_NAME}` at [MEDIA_URI] copies the file into
+     * `collection.media` and returns its collection `Uri`.
+     */
+    object MediaColumns {
+        const val FILE_URI = "file_uri"
+        const val PREFERRED_NAME = "preferred_name"
+    }
 
     object NoteColumns {
         const val ID = "_id"
@@ -501,6 +584,14 @@ object DroidContract {
 internal const val DROID_FIELD_SEPARATOR = "\u001f"
 
 internal fun joinFields(fields: List<String>): String = fields.joinToString(DROID_FIELD_SEPARATOR)
+
+/**
+ * Base64 decoder, injectable so JVM unit tests can substitute
+ * `java.util.Base64` (android.jar stubs throw at runtime).
+ */
+internal var droidBase64Decode: (String) -> ByteArray = { data ->
+    android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+}
 
 internal fun splitFields(joined: String): List<String> =
     if (joined.isEmpty()) emptyList() else joined.split(DROID_FIELD_SEPARATOR)

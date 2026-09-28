@@ -11,8 +11,10 @@ import android.graphics.RectF
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -20,6 +22,18 @@ class SelectionOverlayView(context: Context) : View(context) {
 
     var onCancel: (() -> Unit)? = null
     var onConfirm: ((Rect) -> Unit)? = null
+
+    /**
+     * When false, no Confirm button is drawn and releasing a valid drag
+     * calls [onConfirm] immediately.
+     */
+    var showConfirmButton: Boolean = true
+
+    /**
+     * When true (and [showConfirmButton] is true), a quick tap outside the
+     * selection dismisses the overlay. Dragging still starts a new selection.
+     */
+    var tapOutsideToClose: Boolean = false
 
     private val density = resources.displayMetrics.density
 
@@ -51,10 +65,26 @@ class SelectionOverlayView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         textSize = dp(14f)
     }
+    private val cornerKnobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFF4CAF50.toInt()
+    }
 
     private val selection = Rect()
     private var hasSelection = false
     private var selecting = false
+
+    // Corner resize: -1 = none, 0 = top-left, 1 = top-right,
+    // 2 = bottom-left, 3 = bottom-right.
+    private var resizingCorner = -1
+
+    // Deferred drag start: a fresh touch waits for movement past touch slop
+    // before becoming a new selection, so a plain tap can dismiss (when
+    // enabled) instead of always destroying the current selection.
+    private var pendingStart = false
+    private var downX = 0f
+    private var downY = 0f
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     // Last finger-following gesture-exclusion rects (coarse bucket), to avoid
     // re-sending identical rects to the window manager on every move event.
@@ -139,20 +169,24 @@ class SelectionOverlayView(context: Context) : View(context) {
                 clearPaint
             )
         }
-        if (hasSelection) {
+        if (hasSelection || selecting) {
             val r = RectF(selection)
             canvas.drawRect(r, borderPaint)
             drawHandles(canvas, r)
 
-            val cw = dp(96f)
-            val ch = dp(40f)
-            val cx = width / 2f - cw / 2f
-            val cy = (r.bottom + dp(16f)).coerceAtMost(h - ch - dp(24f))
-            confirmBtnRect.set(cx, cy, cx + cw, cy + ch)
-            val rb = RectF(confirmBtnRect)
-            canvas.drawRoundRect(rb, dp(20f), dp(20f), confirmPaint)
-            val textY = rb.centerY() - (confirmTextPaint.ascent() + confirmTextPaint.descent()) / 2f
-            canvas.drawText("Confirm", rb.centerX(), textY, confirmTextPaint)
+            if (hasSelection && showConfirmButton) {
+                val cw = dp(96f)
+                val ch = dp(40f)
+                val cx = width / 2f - cw / 2f
+                val cy = (r.bottom + dp(16f)).coerceAtMost(h - ch - dp(24f))
+                confirmBtnRect.set(cx, cy, cx + cw, cy + ch)
+                val rb = RectF(confirmBtnRect)
+                canvas.drawRoundRect(rb, dp(20f), dp(20f), confirmPaint)
+                val textY = rb.centerY() - (confirmTextPaint.ascent() + confirmTextPaint.descent()) / 2f
+                canvas.drawText("Confirm", rb.centerX(), textY, confirmTextPaint)
+            } else {
+                confirmBtnRect.setEmpty()
+            }
         } else {
             confirmBtnRect.setEmpty()
         }
@@ -175,6 +209,28 @@ class SelectionOverlayView(context: Context) : View(context) {
         canvas.drawLine(r.left, r.bottom, r.left + len, r.bottom, handlePaint)
         canvas.drawLine(r.right - len, r.bottom, r.right, r.bottom, handlePaint)
         canvas.drawLine(r.right, r.bottom - len, r.right, r.bottom, handlePaint)
+        // Filled knobs mark the corners as draggable resize targets.
+        val knob = dp(5f)
+        canvas.drawCircle(r.left, r.top, knob, cornerKnobPaint)
+        canvas.drawCircle(r.right, r.top, knob, cornerKnobPaint)
+        canvas.drawCircle(r.left, r.bottom, knob, cornerKnobPaint)
+        canvas.drawCircle(r.right, r.bottom, knob, cornerKnobPaint)
+    }
+
+    /** Corner index under the touch, or -1 when none is near. */
+    private fun findCorner(x: Float, y: Float): Int {
+        if (!hasSelection) return -1
+        val radius = dp(28f)
+        val corners = arrayOf(
+            selection.left.toFloat() to selection.top.toFloat(),
+            selection.right.toFloat() to selection.top.toFloat(),
+            selection.left.toFloat() to selection.bottom.toFloat(),
+            selection.right.toFloat() to selection.bottom.toFloat()
+        )
+        corners.forEachIndexed { index, (cx, cy) ->
+            if (abs(x - cx) <= radius && abs(y - cy) <= radius) return index
+        }
+        return -1
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -186,24 +242,52 @@ class SelectionOverlayView(context: Context) : View(context) {
                     onCancel?.invoke()
                     return true
                 }
-                if (confirmBtnRect.contains(x, y)) {
+                if (showConfirmButton && confirmBtnRect.contains(x, y)) {
                     onConfirm?.invoke(Rect(selection))
                     return true
                 }
-                selecting = true
-                selection.set(x.toInt(), y.toInt(), x.toInt(), y.toInt())
-                hasSelection = false
+                val corner = findCorner(x, y)
+                if (corner >= 0) {
+                    resizingCorner = corner
+                    pendingStart = false
+                    selecting = false
+                    return true
+                }
+                // Defer: a drag past touch slop becomes a new selection,
+                // a plain tap may dismiss (when enabled) instead.
+                pendingStart = true
+                downX = x
+                downY = y
                 updateGestureExclusion(y)
-                invalidate()
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (resizingCorner >= 0) {
+                    resizeCorner(resizingCorner, x, y)
+                    updateGestureExclusion(y)
+                    invalidate()
+                    return true
+                }
+                if (pendingStart) {
+                    if (abs(x - downX) > touchSlop || abs(y - downY) > touchSlop) {
+                        pendingStart = false
+                        selecting = true
+                        selection.set(
+                            min(downX, x).toInt(), min(downY, y).toInt(),
+                            max(downX, x).toInt(), max(downY, y).toInt()
+                        )
+                        hasSelection = false
+                        updateGestureExclusion(y)
+                        invalidate()
+                    }
+                    return true
+                }
                 if (selecting) {
-                    selection.left = min(selection.left, x.toInt())
-                    selection.top = min(selection.top, y.toInt())
-                    selection.right = max(selection.right, x.toInt())
-                    selection.bottom = max(selection.bottom, y.toInt())
+                    selection.set(
+                        min(downX, x).toInt(), min(downY, y).toInt(),
+                        max(downX, x).toInt(), max(downY, y).toInt()
+                    )
                     updateGestureExclusion(y)
                     invalidate()
                 }
@@ -211,10 +295,38 @@ class SelectionOverlayView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (resizingCorner >= 0) {
+                    resizingCorner = -1
+                    if (selection.width() > dp(4f) && selection.height() > dp(4f)) {
+                        hasSelection = true
+                    } else {
+                        hasSelection = false
+                        selection.setEmpty()
+                    }
+                    invalidate()
+                    return true
+                }
+                if (pendingStart) {
+                    pendingStart = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        tapOutsideToClose && showConfirmButton
+                    ) {
+                        val inside = hasSelection && selection.contains(x.toInt(), y.toInt())
+                        if (!inside) {
+                            onCancel?.invoke()
+                            return true
+                        }
+                    }
+                    return true
+                }
                 if (selecting) {
                     selecting = false
                     if (selection.width() > dp(4f) && selection.height() > dp(4f)) {
                         hasSelection = true
+                        if (!showConfirmButton && event.actionMasked == MotionEvent.ACTION_UP) {
+                            onConfirm?.invoke(Rect(selection))
+                            return true
+                        }
                     } else {
                         hasSelection = false
                         selection.setEmpty()
@@ -225,6 +337,32 @@ class SelectionOverlayView(context: Context) : View(context) {
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun resizeCorner(corner: Int, x: Float, y: Float) {
+        val minSize = dp(8f).toInt()
+        val leftBound = 0
+        val topBound = 0
+        val rightBound = width
+        val bottomBound = height
+        when (corner) {
+            0 -> {
+                selection.left = x.toInt().coerceIn(leftBound, selection.right - minSize)
+                selection.top = y.toInt().coerceIn(topBound, selection.bottom - minSize)
+            }
+            1 -> {
+                selection.right = x.toInt().coerceIn(selection.left + minSize, rightBound)
+                selection.top = y.toInt().coerceIn(topBound, selection.bottom - minSize)
+            }
+            2 -> {
+                selection.left = x.toInt().coerceIn(leftBound, selection.right - minSize)
+                selection.bottom = y.toInt().coerceIn(selection.top + minSize, bottomBound)
+            }
+            3 -> {
+                selection.right = x.toInt().coerceIn(selection.left + minSize, rightBound)
+                selection.bottom = y.toInt().coerceIn(selection.top + minSize, bottomBound)
+            }
+        }
     }
 
     /**
