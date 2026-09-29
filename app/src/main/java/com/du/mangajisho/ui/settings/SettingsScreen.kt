@@ -1024,6 +1024,16 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     val manager = remember { app.ocrEngineManager }
     val selected by manager.selected.collectAsState()
     val scope = rememberCoroutineScope()
+    val prefs = remember {
+        context.getSharedPreferences(OcrEngineManager.PREFS_NAME, 0)
+    }
+    var detectionEnabled by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, false))
+    }
+    var detectionLens by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_LENS, false))
+    }
+    var detectorReady by remember { mutableStateOf(manager.isTextDetectorReady()) }
     // Observable mirror of each engine's isReady (not itself observable), so
     // status lines refresh after a background warm-up finishes.
     var readyIds by remember {
@@ -1113,6 +1123,63 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                             supportingContent = { Text(value) }
                         )
                     }
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Text detection (PP-OCRv5)") },
+                        supportingContent = {
+                            val status = when {
+                                !detectionEnabled -> "Off"
+                                detectorReady -> "Model loaded"
+                                else -> "Model loads on first use"
+                            }
+                            Text(
+                                "Detect text lines first, then send each line to the OCR engine " +
+                                    "separately. Helps models that expect a single line.\n$status"
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = detectionEnabled,
+                                onCheckedChange = { enabled ->
+                                    detectionEnabled = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, enabled
+                                        )
+                                        .apply()
+                                    if (enabled && !detectorReady) {
+                                        scope.launch {
+                                            runCatching { manager.ensureTextDetectorReady() }
+                                            detectorReady = manager.isTextDetectorReady()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    )
+                    ListItem(
+                        headlineContent = { Text("Use with Google Lens") },
+                        supportingContent = {
+                            Text("Google Lens already detects text lines, so this is usually unnecessary.")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = detectionLens,
+                                enabled = detectionEnabled,
+                                onCheckedChange = { enabled ->
+                                    detectionLens = enabled
+                                    prefs.edit()
+                                        .putBoolean(
+                                            OcrEngineManager.KEY_TEXT_DETECTION_LENS, enabled
+                                        )
+                                        .apply()
+                                }
+                            )
+                        }
+                    )
                 }
             }
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -1633,6 +1700,9 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
     var ocrDebugCapture by remember {
         mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, false))
     }
+    var detectionCrops by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, false))
+    }
 
     SettingsScaffold(title = "Debug", onBack = onBack) {
         Column(
@@ -1675,6 +1745,25 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
                                 ocrDebugCapture = enabled
                                 prefs.edit()
                                     .putBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, enabled)
+                                    .apply()
+                            }
+                        )
+                    }
+                )
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                ListItem(
+                    headlineContent = { Text("Save text-detection crops") },
+                    supportingContent = {
+                        Text("Save each line crop produced by the PP-OCRv5 text-detection model to Pictures/MangaJishoDebug.")
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = detectionCrops,
+                            onCheckedChange = { enabled ->
+                                detectionCrops = enabled
+                                prefs.edit()
+                                    .putBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, enabled)
                                     .apply()
                             }
                         )

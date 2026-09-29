@@ -4,6 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -22,6 +26,11 @@ import java.util.Locale
 /**
  * Owns both OCR engines and routes recognition to the user-selected one.
  * The selection is persisted in [PREFS_NAME] under [KEY_OCR_ENGINE].
+ *
+ * Optionally runs PP-OCRv5 line detection first ([TextDetector]): when enabled,
+ * the crop is split into individual text lines and each line is sent to the
+ * active engine separately. Google Lens has its own opt-in toggle because it
+ * already detects lines itself.
  */
 class OcrEngineManager(
     context: Context,
@@ -32,6 +41,7 @@ class OcrEngineManager(
     val mangaEngine: MangaOcrEngine by lazy { MangaOcrEngine(appContext) }
     val baberuEngine: BaberuOcrEngine by lazy { BaberuOcrEngine(appContext) }
     val lensEngine: LensOcrEngine by lazy { LensOcrEngine() }
+    val textDetector: TextDetector by lazy { TextDetector(appContext) }
 
     private val _selected = MutableStateFlow(selectedId())
     val selected: StateFlow<String> = _selected.asStateFlow()
@@ -56,6 +66,21 @@ class OcrEngineManager(
         _selected.value = normalized
     }
 
+    /** True once the detection model is loaded (for Settings status). */
+    fun isTextDetectorReady(): Boolean = textDetector.isReady
+
+    /** Loads the detection model in the background (Settings warm-up). */
+    suspend fun ensureTextDetectorReady() {
+        textDetector.ensureInitialized()
+    }
+
+    /** Text detection is enabled globally, and for Lens only if its opt-in is on. */
+    fun usesTextDetection(engineId: String = activeEngine().id): Boolean {
+        if (!prefs.getBoolean(KEY_TEXT_DETECTION_ENABLED, false)) return false
+        if (engineId == ENGINE_LENS && !prefs.getBoolean(KEY_TEXT_DETECTION_LENS, false)) return false
+        return true
+    }
+
     suspend fun recognizeText(image: Bitmap): String {
         val engine = activeEngine()
         // Debug/testing aid: persist the exact image handed to the engine when
@@ -63,17 +88,88 @@ class OcrEngineManager(
         if (prefs.getBoolean(KEY_OCR_DEBUG_CAPTURE, false)) {
             withContext(Dispatchers.IO) { OcrDebugCapture.saveBitmap(appContext, image, engine.id) }
         }
+        if (usesTextDetection(engine.id)) {
+            return recognizeLineByLine(engine, image)
+        }
         return engine.recognizeText(image)
+    }
+
+    /**
+     * Splits [image] into detected text lines and recognizes each separately,
+     * joining the results with newlines. Falls back to whole-image recognition
+     * when detection finds nothing (or fails).
+     */
+    private suspend fun recognizeLineByLine(engine: OcrEngine, image: Bitmap): String {
+        val lines = runCatching { textDetector.detect(image) }.getOrElse {
+            Log.w(TAG, "Text detection failed; falling back to whole-image OCR", it)
+            return engine.recognizeText(image)
+        }
+        if (lines.isEmpty()) return engine.recognizeText(image)
+        Log.i(TAG, "Text detection: ${lines.size} line(s) via PP-OCRv5")
+
+        val debugCrops = prefs.getBoolean(KEY_DEBUG_DETECTION_CROPS, false)
+        val sb = StringBuilder()
+        for (rect in lines) {
+            val crop = cropLine(image, rect)
+            if (debugCrops) {
+                withContext(Dispatchers.IO) { OcrDebugCapture.saveBitmap(appContext, crop, "det_${engine.id}") }
+            }
+            val text = runCatching { engine.recognizeText(crop) }.getOrElse {
+                Log.w(TAG, "Line OCR failed at $rect", it)
+                null
+            }
+            crop.recycle()
+            if (!text.isNullOrBlank()) {
+                if (sb.isNotEmpty()) sb.append('\n')
+                sb.append(text)
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Crops [rect] from [source] with a small white border so glyph edges
+     * survive. The crop is handed to the engine as-is: manga-ocr letterboxes
+     * internally, and Baberu OCR is trained on stretched crops (its reference
+     * `resize((224,224))`), so square-padding here actually made Baberu worse
+     * when measured on real line crops.
+     */
+    private fun cropLine(source: Bitmap, rect: Rect, padding: Int = LINE_PADDING): Bitmap {
+        val left = (rect.left - padding).coerceAtLeast(0)
+        val top = (rect.top - padding).coerceAtLeast(0)
+        val right = (rect.right + padding).coerceAtMost(source.width)
+        val bottom = (rect.bottom + padding).coerceAtMost(source.height)
+        val w = (right - left).coerceAtLeast(1)
+        val h = (bottom - top).coerceAtLeast(1)
+        val out = Bitmap.createBitmap(w + padding * 2, h + padding * 2, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(
+            source,
+            Rect(left, top, right, bottom),
+            Rect(padding, padding, padding + w, padding + h),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+        return out
     }
 
     private fun selectedId(): String =
         prefs.getString(KEY_OCR_ENGINE, ENGINE_MANGA) ?: ENGINE_MANGA
 
     companion object {
+        private const val TAG = "OcrEngineManager"
+        private const val LINE_PADDING = 4
+
         const val PREFS_NAME = "mangajisho_prefs"
         const val KEY_OCR_ENGINE = "ocr_engine"
         /** Debug: save every OCR crop to Pictures/MangaJishoDebug. */
         const val KEY_OCR_DEBUG_CAPTURE = "ocr_debug_capture"
+        /** Debug: save each text-detection line crop to Pictures/MangaJishoDebug. */
+        const val KEY_DEBUG_DETECTION_CROPS = "debug_detection_crops"
+        /** Run PP-OCRv5 line detection before recognition. */
+        const val KEY_TEXT_DETECTION_ENABLED = "ocr_detect_lines"
+        /** Also run detection for Google Lens (off by default; Lens detects lines itself). */
+        const val KEY_TEXT_DETECTION_LENS = "ocr_detect_lines_lens"
         const val ENGINE_MANGA = "manga_ocr"
         const val ENGINE_BABERU = "baberu"
         const val ENGINE_LENS = "lens"
