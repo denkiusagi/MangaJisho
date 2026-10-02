@@ -5,13 +5,12 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,8 +27,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,27 +37,22 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -83,14 +76,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -109,6 +100,15 @@ import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.overlay.SideTabView
 import com.du.mangajisho.ui.ScreenHeader
+import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
+import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
+import com.du.mangajisho.ui.settings.widgets.PreferenceTokens
+import com.du.mangajisho.ui.settings.widgets.RadioPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlin.math.roundToInt
 
 private enum class SettingsCategory(
@@ -116,6 +116,11 @@ private enum class SettingsCategory(
     val subtitle: String,
     val icon: ImageVector
 ) {
+    APPEARANCE(
+        "Appearance",
+        "Theme mode, colours and dark theme",
+        Icons.Filled.Palette
+    ),
     DICTIONARIES(
         "Dictionaries",
         "Import Yomitan dictionaries and set their priority",
@@ -185,6 +190,7 @@ fun SettingsScreen(
             modifier = modifier,
             onOpen = { openCategory = it.name }
         )
+        SettingsCategory.APPEARANCE -> AppearanceSettingsScreen(onBack = goBack)
         SettingsCategory.DICTIONARIES -> DictionariesScreen(
             viewModel = viewModel,
             onBack = goBack
@@ -229,40 +235,25 @@ private fun SettingsRoot(
                     bottom = innerPadding.calculateBottomPadding()
                 )
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp)
         ) {
             ScreenHeader(title = "Settings")
-            Column(
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 visible.forEach { category ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
+                    NavigationPreferenceRow(
+                        icon = category.icon,
+                        title = category.title,
+                        subtitle = category.subtitle,
                         onClick = { onOpen(category) }
-                    ) {
-                        ListItem(
-                            headlineContent = { Text(category.title) },
-                            supportingContent = { Text(category.subtitle) },
-                            leadingContent = {
-                                Icon(category.icon, contentDescription = null)
-                            },
-                            trailingContent = {
-                                Icon(
-                                    Icons.Filled.KeyboardArrowRight,
-                                    contentDescription = null
-                                )
-                            }
-                        )
-                    }
+                    )
                 }
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
-private fun SettingsScaffold(
+internal fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
     content: @Composable () -> Unit
@@ -343,95 +334,76 @@ private fun DictionariesScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
             userScrollEnabled = !dragging
         ) {
             item(key = "import") {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "Yomitan .zip dictionaries",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Higher up means higher priority. The JS chip trusts a dictionary's scripts (off by default — only enable for dictionaries you trust).",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        FilledTonalButton(
-                            onClick = {
-                                openZip.launch(
-                                    arrayOf(
-                                        "application/zip",
-                                        "application/x-zip-compressed",
-                                        "application/octet-stream"
-                                    )
+                PreferenceGroupHeader(
+                    title = "Yomitan .zip dictionaries",
+                    subtitle = "Higher up means higher priority. The JS chip trusts a dictionary's scripts (off by default — only enable for dictionaries you trust)."
+                )
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            openZip.launch(
+                                arrayOf(
+                                    "application/zip",
+                                    "application/x-zip-compressed",
+                                    "application/octet-stream"
                                 )
-                            },
-                            enabled = !state.importing
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (state.importing) "Importing…" else "Load dictionaries (.zip)")
-                        }
+                            )
+                        },
+                        enabled = !state.importing
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.importing) "Importing…" else "Load dictionaries (.zip)")
                     }
                 }
+                PreferenceGroupSpacer()
             }
 
             val progress = state.importProgress
             if (state.importing || (progress != null && progress.total > 0)) {
                 item(key = "progress") {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp)) {
-                            val current = progress?.currentZip ?: "dictionary"
-                            val fraction = if (progress != null && progress.total > 0) {
-                                ((progress.completed + progress.fraction) / progress.total)
-                                    .coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            Text(
-                                "Importing \"$current\"… ${(fraction * 100).toInt()}%",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        val current = progress?.currentZip ?: "dictionary"
+                        val fraction = if (progress != null && progress.total > 0) {
+                            ((progress.completed + progress.fraction) / progress.total)
+                                .coerceIn(0f, 1f)
+                        } else {
+                            0f
                         }
+                        Text(
+                            "Importing \"$current\"… ${(fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
 
             if (state.error != null) {
                 item(key = "error") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer
-                        )
-                    ) {
-                        Text(
-                            "Error: ${state.error}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
+                    Text(
+                        "Error: ${state.error}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                 }
             }
 
             if (state.importFailures.isNotEmpty()) {
                 item(key = "failures-header") {
-                    Text(
-                        "Some files could not be imported. Tap a row to dismiss.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    PreferenceGroupHeader(
+                        title = "Import issues",
+                        subtitle = "Tap a row to dismiss."
                     )
                 }
                 items(state.importFailures, key = { "failure-${it.fileName}" }) { failure ->
@@ -444,24 +416,23 @@ private fun DictionariesScreen(
 
             if (state.loading && state.dictionaries.isEmpty()) {
                 item(key = "loading") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.width(20.dp).height(20.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Loading dictionaries…", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             } else if (state.dictionaries.isEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        "No dictionaries installed yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    InfoPreferenceRow("No dictionaries installed yet.")
                 }
             } else {
                 if (localOrder.isNotEmpty()) {
                     item(key = "enabled-header") {
-                        SectionHeader(
+                        PreferenceGroupHeader(
                             title = "Priority (top = highest)",
                             subtitle = "Drag the dotted handle to reorder"
                         )
@@ -511,13 +482,13 @@ private fun DictionariesScreen(
 
                 if (disabled.isNotEmpty()) {
                     item(key = "disabled-header") {
-                        SectionHeader(
+                        PreferenceGroupHeader(
                             title = "Disabled",
                             subtitle = "Turn one back on to return it to the priority list"
                         )
                     }
                     items(disabled, key = { it.storagePath }) { dict ->
-                        Card(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
@@ -570,18 +541,7 @@ private fun DictionariesScreen(
 
 @Composable
 private fun SectionHeader(title: String, subtitle: String) {
-    Column {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    PreferenceGroupHeader(title = title, subtitle = subtitle)
 }
 
 /**
@@ -617,16 +577,25 @@ private fun DraggableDictionaryRow(
     val latestDrop by rememberUpdatedState(onDrop)
     val latestGrab by rememberUpdatedState(onGrabStateChanged)
 
-    Card(
+    val lifted = isDragged || dragOffset != 0f
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                color = if (lifted) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    Color.Transparent
+                },
+                shape = MaterialTheme.shapes.medium
+            )
             .graphicsLayer {
                 if (dragOffset != 0f) {
                     translationY = dragOffset
                     shadowElevation = 12.dp.toPx()
                 }
             }
-            .zIndex(if (isDragged || dragOffset != 0f) 1f else 0f)
+            .zIndex(if (lifted) 1f else 0f)
     ) {
         DictionaryRowContent(
             dict = dict,
@@ -738,26 +707,30 @@ private fun DictionaryRowContent(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .heightIn(min = PreferenceTokens.MinHeight)
+            .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (dragHandle != null) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(width = 40.dp, height = 40.dp)
             ) {
                 dragHandle()
             }
+        } else {
+            Spacer(Modifier.width(16.dp))
         }
-        CompactSwitch(
-            checked = dict.enabled,
-            onCheckedChange = onToggle
-        )
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
+        ) {
             Text(
                 dict.name,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = if (dict.enabled) {
@@ -768,8 +741,9 @@ private fun DictionaryRowContent(
             )
             Text(
                 kindLabel(dict.kind),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.secondaryItemAlpha()
             )
         }
         // Per-dictionary script trust (default off): opted-in dictionaries
@@ -793,64 +767,11 @@ private fun DictionaryRowContent(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-    }
-}
-
-/**
- * Compact toggle (40×24dp) with M3 switch semantics: filled primary track
- * when on, outlined tonal track when off, sliding thumb, press ripple.
- */
-@Composable
-private fun CompactSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
-        },
-        label = "track"
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = if (checked) {
-            MaterialTheme.colorScheme.onPrimary
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
-        label = "thumb"
-    )
-    val thumbCenterX by animateDpAsState(
-        targetValue = if (checked) 28.dp else 12.dp,
-        label = "thumb"
-    )
-    val borderColor = MaterialTheme.colorScheme.outline
-    Canvas(
-        modifier
-            .size(width = 40.dp, height = 24.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .toggleable(
-                value = checked,
-                role = Role.Switch,
-                onValueChange = onCheckedChange
-            )
-    ) {
-        val corner = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(color = trackColor, cornerRadius = corner)
-        if (!checked) {
-            drawRoundRect(
-                color = borderColor,
-                style = Stroke(width = 1.dp.toPx()),
-                cornerRadius = corner
-            )
-        }
-        drawCircle(
-            color = thumbColor,
-            radius = 8.dp.toPx(),
-            center = Offset(thumbCenterX.toPx(), size.height / 2f)
+        Switch(
+            checked = dict.enabled,
+            onCheckedChange = onToggle
         )
+        Spacer(Modifier.width(4.dp))
     }
 }
 
@@ -872,40 +793,41 @@ private fun ImportFailureRow(
     failure: DictionaryImportFailure,
     onDismiss: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer
-        ),
-        onClick = onDismiss
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        ListItem(
-            headlineContent = {
-                Text(
-                    failure.fileName,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            },
-            supportingContent = {
-                Text(
-                    failure.reason,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            },
-            leadingContent = {
-                Icon(
-                    Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer
-                )
-            },
-            trailingContent = {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = "Dismiss",
-                    tint = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
+        Icon(
+            Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onErrorContainer
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                failure.fileName,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                failure.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.secondaryItemAlpha()
+            )
+        }
+        Icon(
+            Icons.Filled.Close,
+            contentDescription = "Dismiss",
+            tint = MaterialTheme.colorScheme.onErrorContainer
         )
     }
 }
@@ -948,66 +870,46 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            PreferenceGroupHeader("Popup style")
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        "Popup style",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        options.forEachIndexed { index, (value, labels) ->
-                            SegmentedButton(
-                                selected = popupStyle == value,
-                                onClick = {
-                                    popupStyle = value
-                                    prefs.edit()
-                                        .putString(SideTabAccessibilityService.KEY_POPUP_STYLE, value)
-                                        .apply()
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = options.size
-                                ),
-                                icon = { SegmentedButtonDefaults.Icon(active = popupStyle == value) {} }
-                            ) {
-                                Text(labels.first)
-                            }
+                    options.forEachIndexed { index, (value, labels) ->
+                        SegmentedButton(
+                            selected = popupStyle == value,
+                            onClick = {
+                                popupStyle = value
+                                prefs.edit()
+                                    .putString(SideTabAccessibilityService.KEY_POPUP_STYLE, value)
+                                    .apply()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = options.size
+                            ),
+                            icon = { SegmentedButtonDefaults.Icon(active = popupStyle == value) {} }
+                        ) {
+                            Text(labels.first)
                         }
                     }
-                    Text(
-                        options.first { it.first == popupStyle }.second.second,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    headlineContent = { Text("Selection bar") },
-                    supportingContent = {
-                        Text("Underline bar under the recognised text for picking the word start")
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = showSelectionBar,
-                            onCheckedChange = { enabled ->
-                                showSelectionBar = enabled
-                                prefs.edit()
-                                    .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, enabled)
-                                    .apply()
-                            }
-                        )
-                    }
-                )
-            }
+            InfoPreferenceRow(options.first { it.first == popupStyle }.second.second)
+            PreferenceGroupHeader("Text")
+            SwitchPreferenceRow(
+                title = "Selection bar",
+                subtitle = "Underline bar under the recognised text for picking the word start",
+                checked = showSelectionBar,
+                onCheckedChange = { enabled ->
+                    showSelectionBar = enabled
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, enabled)
+                        .apply()
+                }
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -1058,152 +960,94 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Text(
-                        "OCR engine",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                    )
-                    manager.engines().forEach { engine ->
-                        val warming = warmingEngine == engine.id
-                        val ready = engine.id in readyIds
-                        ListItem(
-                            headlineContent = { Text(engine.displayName) },
-                            supportingContent = {
-                                Text(
-                                    engine.shortDescription + "\n" + when {
-                                        ready -> "Loaded and ready"
-                                        warming -> "Loading…"
-                                        else -> "Loads on first use"
-                                    }
-                                )
-                            },
-                            leadingContent = {
-                                RadioButton(
-                                    selected = selected == engine.id,
-                                    onClick = { selectEngine(engine.id) }
-                                )
-                            },
-                            modifier = Modifier.toggleable(
-                                value = selected == engine.id,
-                                role = Role.RadioButton,
-                                onValueChange = { selectEngine(engine.id) }
-                            )
-                        )
-                    }
-                }
+            PreferenceGroupHeader("OCR engine")
+            manager.engines().forEach { engine ->
+                val warming = warmingEngine == engine.id
+                val ready = engine.id in readyIds
+                RadioPreferenceRow(
+                    title = engine.displayName,
+                    subtitle = engine.shortDescription + "\n" + when {
+                        ready -> "Loaded and ready"
+                        warming -> "Loading…"
+                        else -> "Loads on first use"
+                    },
+                    selected = selected == engine.id,
+                    onClick = { selectEngine(engine.id) }
+                )
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    val details = when (selected) {
-                        OcrEngineManager.ENGINE_LENS -> listOf(
-                            "Model" to "Google Lens (cloud, no on-device model)",
-                            "Runtime" to "HTTPS upload, ~1s per lookup",
-                            "Text" to "Japanese + others (horizontal and vertical)"
-                        )
-                        OcrEngineManager.ENGINE_BABERU -> listOf(
-                            "Model" to "Baberu OCR (115M, vision_int4 + int8 decoders, ~121 MB bundled)",
-                            "Runtime" to "ONNX Runtime, CPU",
-                            "Text" to "Japanese, Chinese, English (horizontal and vertical)"
-                        )
-                        else -> listOf(
-                            "Model" to "manga-ocr-mobile (v1_fp16), bundled with the app",
-                            "Runtime" to "LiteRT, CPU",
-                            "Text" to "Japanese (horizontal and vertical)"
-                        )
-                    }
-                    details.forEachIndexed { index, (label, value) ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            supportingContent = { Text(value) }
-                        )
-                    }
-                }
+            val details = when (selected) {
+                OcrEngineManager.ENGINE_LENS -> listOf(
+                    "Model" to "Google Lens (cloud, no on-device model)",
+                    "Runtime" to "HTTPS upload, ~1s per lookup",
+                    "Text" to "Japanese + others (horizontal and vertical)"
+                )
+                OcrEngineManager.ENGINE_BABERU -> listOf(
+                    "Model" to "Baberu OCR (115M, vision_int4 + int8 decoders, ~121 MB bundled)",
+                    "Runtime" to "ONNX Runtime, CPU",
+                    "Text" to "Japanese, Chinese, English (horizontal and vertical)"
+                )
+                else -> listOf(
+                    "Model" to "manga-ocr-mobile (v1_fp16), bundled with the app",
+                    "Runtime" to "LiteRT, CPU",
+                    "Text" to "Japanese (horizontal and vertical)"
+                )
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Text detection (PP-OCRv5)") },
-                        supportingContent = {
-                            val status = when {
-                                !detectionEnabled -> "Off"
-                                detectorReady -> "Model loaded"
-                                else -> "Model loads on first use"
-                            }
-                            Text(
-                                "Detect text lines first, then send each line to the OCR engine " +
-                                    "separately. Helps models that expect a single line.\n$status"
-                            )
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = detectionEnabled,
-                                onCheckedChange = { enabled ->
-                                    detectionEnabled = enabled
-                                    prefs.edit()
-                                        .putBoolean(
-                                            OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, enabled
-                                        )
-                                        .apply()
-                                    if (enabled && !detectorReady) {
-                                        scope.launch {
-                                            runCatching { manager.ensureTextDetectorReady() }
-                                            detectorReady = manager.isTextDetectorReady()
-                                        }
-                                    }
-                                }
-                            )
+            PreferenceGroupHeader("Active engine")
+            InfoPreferenceRow(details.joinToString("\n") { "${it.first}: ${it.second}" })
+            PreferenceGroupHeader("Text detection")
+            SwitchPreferenceRow(
+                title = "Text detection (PP-OCRv5)",
+                subtitle = run {
+                    val status = when {
+                        !detectionEnabled -> "Off"
+                        detectorReady -> "Model loaded"
+                        else -> "Model loads on first use"
+                    }
+                    "Detect text lines first, then send each line to the OCR engine " +
+                        "separately. Helps models that expect a single line.\n$status"
+                },
+                checked = detectionEnabled,
+                onCheckedChange = { enabled ->
+                    detectionEnabled = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, enabled
+                        )
+                        .apply()
+                    if (enabled && !detectorReady) {
+                        scope.launch {
+                            runCatching { manager.ensureTextDetectorReady() }
+                            detectorReady = manager.isTextDetectorReady()
                         }
-                    )
-                    ListItem(
-                        headlineContent = { Text("Use with Google Lens") },
-                        supportingContent = {
-                            Text("Google Lens already detects text lines, so this is usually unnecessary.")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = detectionLens,
-                                enabled = detectionEnabled,
-                                onCheckedChange = { enabled ->
-                                    detectionLens = enabled
-                                    prefs.edit()
-                                        .putBoolean(
-                                            OcrEngineManager.KEY_TEXT_DETECTION_LENS, enabled
-                                        )
-                                        .apply()
-                                }
-                            )
-                        }
-                    )
+                    }
                 }
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val online = selected == OcrEngineManager.ENGINE_LENS
-                    Text(
-                        if (online) "Online OCR" else "On-device OCR",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        if (online) {
-                            "Each lookup uploads the selected region to Google Lens " +
-                                "and needs an internet connection."
-                        } else {
-                            "Recognition runs fully offline on your device."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            )
+            SwitchPreferenceRow(
+                title = "Use with Google Lens",
+                subtitle = "Google Lens already detects text lines, so this is usually unnecessary.",
+                checked = detectionLens,
+                enabled = detectionEnabled,
+                onCheckedChange = { enabled ->
+                    detectionLens = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            OcrEngineManager.KEY_TEXT_DETECTION_LENS, enabled
+                        )
+                        .apply()
                 }
-            }
+            )
+            val online = selected == OcrEngineManager.ENGINE_LENS
+            PreferenceGroupHeader(if (online) "Online OCR" else "On-device OCR")
+            InfoPreferenceRow(
+                if (online) {
+                    "Each lookup uploads the selected region to Google Lens " +
+                        "and needs an internet connection."
+                } else {
+                    "Recognition runs fully offline on your device."
+                }
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -1260,189 +1104,121 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    headlineContent = { Text("Side tab") },
-                    supportingContent = {
-                        Text(
-                            when {
-                                !sideTabEnabled -> "Hidden"
-                                !accessibilityEnabled -> "Turned on, but accessibility is off — it won't show"
-                                else -> "Visible on screen edge"
-                            }
-                        )
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = sideTabEnabled,
-                            onCheckedChange = { enabled ->
-                                sideTabEnabled = enabled
-                                prefs.edit()
-                                    .putBoolean(SideTabAccessibilityService.KEY_SIDE_TAB, enabled)
-                                    .apply()
-                                SideTabAccessibilityService.instance?.setSideTabVisible(enabled)
-                            }
-                        )
+            PreferenceGroupHeader("Side tab")
+            SwitchPreferenceRow(
+                title = "Side tab",
+                subtitle = when {
+                    !sideTabEnabled -> "Hidden"
+                    !accessibilityEnabled -> "Turned on, but accessibility is off — it won't show"
+                    else -> "Visible on screen edge"
+                },
+                checked = sideTabEnabled,
+                onCheckedChange = { enabled ->
+                    sideTabEnabled = enabled
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_SIDE_TAB, enabled)
+                        .apply()
+                    SideTabAccessibilityService.instance?.setSideTabVisible(enabled)
+                }
+            )
+
+            if (!accessibilityEnabled) {
+                PreferenceGroupHeader("Accessibility permission")
+                InfoPreferenceRow(
+                    "Enable the accessibility permission to let the side tab appear over other apps."
+                )
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            )
+                        }
+                    ) {
+                        Text("Open accessibility settings")
+                    }
+                }
+            }
+
+            PreferenceContentRow(
+                title = "Handle size",
+                subtitle = "${tabSizeDp.roundToInt()} dp"
+            ) {
+                Slider(
+                    value = tabSizeDp,
+                    onValueChange = { tabSizeDp = it },
+                    valueRange = TAB_SIZE_MIN_DP..TAB_SIZE_MAX_DP,
+                    steps = (TAB_SIZE_MAX_DP - TAB_SIZE_MIN_DP - 1).toInt(),
+                    onValueChangeFinished = {
+                        val size = tabSizeDp.roundToInt()
+                        prefs.edit()
+                            .putInt(SideTabAccessibilityService.KEY_SIDE_TAB_SIZE, size)
+                            .apply()
+                        // Re-create the tab so the new size applies now.
+                        SideTabAccessibilityService.instance?.let { service ->
+                            service.setSideTabVisible(false)
+                            if (sideTabEnabled) service.setSideTabVisible(true)
+                        }
                     }
                 )
             }
 
-            if (!accessibilityEnabled) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    )
+            PreferenceGroupHeader("Handle position")
+            InfoPreferenceRow(
+                "Drag the side tab to move it. Reset returns it to the middle of the right edge."
+            )
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        prefs.edit()
+                            .remove(SideTabAccessibilityService.KEY_SIDE_TAB_EDGE)
+                            .remove(SideTabAccessibilityService.KEY_SIDE_TAB_Y)
+                            .apply()
+                        // Re-create the tab so the default position applies now.
+                        SideTabAccessibilityService.instance?.let { service ->
+                            service.setSideTabVisible(false)
+                            if (sideTabEnabled) service.setSideTabVisible(true)
+                        }
+                    }
                 ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "Accessibility permission",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Enable the accessibility permission to let the side tab appear over other apps.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        FilledTonalButton(
-                            onClick = {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                )
-                            }
-                        ) {
-                            Text("Open accessibility settings")
-                        }
-                    }
+                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Reset handle position")
                 }
             }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Handle size",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
+            PreferenceGroupHeader("Selection")
+            SwitchPreferenceRow(
+                title = "Confirm button",
+                subtitle = "Show a Confirm button after selecting. When off, releasing a drag runs OCR immediately.",
+                checked = showConfirm,
+                onCheckedChange = { enabled ->
+                    showConfirm = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM,
+                            enabled
                         )
-                        Text(
-                            "${tabSizeDp.roundToInt()} dp",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Tap outside to close",
+                subtitle = "When the Confirm button is shown, a quick tap outside the selection closes the overlay. Dragging still starts a new selection.",
+                checked = tapOutsideClose,
+                enabled = showConfirm,
+                onCheckedChange = { enabled ->
+                    tapOutsideClose = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE,
+                            enabled
                         )
-                    }
-                    Slider(
-                        value = tabSizeDp,
-                        onValueChange = { tabSizeDp = it },
-                        valueRange = TAB_SIZE_MIN_DP..TAB_SIZE_MAX_DP,
-                        steps = (TAB_SIZE_MAX_DP - TAB_SIZE_MIN_DP - 1).toInt(),
-                        onValueChangeFinished = {
-                            val size = tabSizeDp.roundToInt()
-                            prefs.edit()
-                                .putInt(SideTabAccessibilityService.KEY_SIDE_TAB_SIZE, size)
-                                .apply()
-                            // Re-create the tab so the new size applies now.
-                            SideTabAccessibilityService.instance?.let { service ->
-                                service.setSideTabVisible(false)
-                                if (sideTabEnabled) service.setSideTabVisible(true)
-                            }
-                        }
-                    )
+                        .apply()
                 }
-            }
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        "Handle position",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Drag the side tab to move it. Reset returns it to the middle of the right edge.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            prefs.edit()
-                                .remove(SideTabAccessibilityService.KEY_SIDE_TAB_EDGE)
-                                .remove(SideTabAccessibilityService.KEY_SIDE_TAB_Y)
-                                .apply()
-                            // Re-create the tab so the default position applies now.
-                            SideTabAccessibilityService.instance?.let { service ->
-                                service.setSideTabVisible(false)
-                                if (sideTabEnabled) service.setSideTabVisible(true)
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Reset handle position")
-                    }
-                }
-            }
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Text(
-                        "Selection",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                    )
-                    ListItem(
-                        headlineContent = { Text("Confirm button") },
-                        supportingContent = {
-                            Text("Show a Confirm button after selecting. When off, releasing a drag runs OCR immediately.")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = showConfirm,
-                                onCheckedChange = { enabled ->
-                                    showConfirm = enabled
-                                    prefs.edit()
-                                        .putBoolean(
-                                            SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM,
-                                            enabled
-                                        )
-                                        .apply()
-                                }
-                            )
-                        }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        headlineContent = { Text("Tap outside to close") },
-                        supportingContent = {
-                            Text("When the Confirm button is shown, a quick tap outside the selection closes the overlay. Dragging still starts a new selection.")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = tapOutsideClose,
-                                enabled = showConfirm,
-                                onCheckedChange = { enabled ->
-                                    tapOutsideClose = enabled
-                                    prefs.edit()
-                                        .putBoolean(
-                                            SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE,
-                                            enabled
-                                        )
-                                        .apply()
-                                }
-                            )
-                        }
-                    )
-                }
-            }
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -1488,28 +1264,18 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
             userScrollEnabled = !dragging
         ) {
             item(key = "about") {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            "Pronunciation audio",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Higher up means higher priority. The play button and Anki {audio} use the first source with a recording.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                PreferenceGroupHeader(
+                    title = "Pronunciation audio",
+                    subtitle = "Higher up means higher priority. The play button and Anki {audio} use the first source with a recording."
+                )
+                PreferenceGroupSpacer()
             }
             item(key = "priority-header") {
-                SectionHeader(
+                PreferenceGroupHeader(
                     title = "Priority (top = highest)",
                     subtitle = "Drag the dotted handle to reorder"
                 )
@@ -1571,26 +1337,38 @@ private fun DraggableAudioRow(
     val latestDrop by rememberUpdatedState(onDrop)
     val latestGrab by rememberUpdatedState(onGrabStateChanged)
 
-    Card(
+    val lifted = isDragged || dragOffset != 0f
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                color = if (lifted) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    Color.Transparent
+                },
+                shape = MaterialTheme.shapes.medium
+            )
             .graphicsLayer {
                 if (dragOffset != 0f) {
                     translationY = dragOffset
                     shadowElevation = 12.dp.toPx()
                 }
             }
-            .zIndex(if (isDragged || dragOffset != 0f) 1f else 0f)
+            .zIndex(if (lifted) 1f else 0f)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .heightIn(min = PreferenceTokens.MinHeight)
+                .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(width = 40.dp, height = 40.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1652,15 +1430,14 @@ private fun DraggableAudioRow(
                     DragGrip()
                 }
             }
-            CompactSwitch(
-                checked = source.enabled,
-                onCheckedChange = onToggle
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
+            ) {
                 Text(
                     source.type.displayName,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = if (source.enabled) {
@@ -1671,10 +1448,16 @@ private fun DraggableAudioRow(
                 )
                 Text(
                     source.type.description,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.secondaryItemAlpha()
                 )
             }
+            Switch(
+                checked = source.enabled,
+                onCheckedChange = onToggle
+            )
+            Spacer(Modifier.width(4.dp))
         }
     }
 }
@@ -1709,81 +1492,47 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    headlineContent = { Text("Window inspector button") },
-                    supportingContent = {
-                        Text("Floating debug button over any app. Tap it to show the current window info and contents in a bottom sheet.")
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = inspectorEnabled,
-                            onCheckedChange = { enabled ->
-                                inspectorEnabled = enabled
-                                prefs.edit()
-                                    .putBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, enabled)
-                                    .apply()
-                                SideTabAccessibilityService.instance?.setDebugInspectorVisible(enabled)
-                            }
-                        )
-                    }
-                )
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    headlineContent = { Text("Save OCR crops") },
-                    supportingContent = {
-                        Text("Save the exact image sent to the OCR engine to Pictures/MangaJishoDebug, to compare against a reference OCR app.")
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = ocrDebugCapture,
-                            onCheckedChange = { enabled ->
-                                ocrDebugCapture = enabled
-                                prefs.edit()
-                                    .putBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, enabled)
-                                    .apply()
-                            }
-                        )
-                    }
-                )
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    headlineContent = { Text("Save text-detection crops") },
-                    supportingContent = {
-                        Text("Save each line crop produced by the PP-OCRv5 text-detection model to Pictures/MangaJishoDebug.")
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = detectionCrops,
-                            onCheckedChange = { enabled ->
-                                detectionCrops = enabled
-                                prefs.edit()
-                                    .putBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, enabled)
-                                    .apply()
-                            }
-                        )
-                    }
-                )
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        "About the contents section",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Node contents come from the accessibility node tree (canRetrieveWindowContent is on). Window metadata and recent events are shown alongside.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            PreferenceGroupHeader("Diagnostics")
+            SwitchPreferenceRow(
+                title = "Window inspector button",
+                subtitle = "Floating debug button over any app. Tap it to show the current window info and contents in a bottom sheet.",
+                checked = inspectorEnabled,
+                onCheckedChange = { enabled ->
+                    inspectorEnabled = enabled
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, enabled)
+                        .apply()
+                    SideTabAccessibilityService.instance?.setDebugInspectorVisible(enabled)
                 }
-            }
+            )
+            SwitchPreferenceRow(
+                title = "Save OCR crops",
+                subtitle = "Save the exact image sent to the OCR engine to Pictures/MangaJishoDebug, to compare against a reference OCR app.",
+                checked = ocrDebugCapture,
+                onCheckedChange = { enabled ->
+                    ocrDebugCapture = enabled
+                    prefs.edit()
+                        .putBoolean(OcrEngineManager.KEY_OCR_DEBUG_CAPTURE, enabled)
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Save text-detection crops",
+                subtitle = "Save each line crop produced by the PP-OCRv5 text-detection model to Pictures/MangaJishoDebug.",
+                checked = detectionCrops,
+                onCheckedChange = { enabled ->
+                    detectionCrops = enabled
+                    prefs.edit()
+                        .putBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, enabled)
+                        .apply()
+                }
+            )
+            PreferenceGroupHeader("About the contents section")
+            InfoPreferenceRow(
+                "Node contents come from the accessibility node tree (canRetrieveWindowContent is on). Window metadata and recent events are shown alongside."
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

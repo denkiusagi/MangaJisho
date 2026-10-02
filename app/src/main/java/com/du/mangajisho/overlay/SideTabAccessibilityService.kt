@@ -35,6 +35,7 @@ import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import com.du.mangajisho.ocr.OcrResult
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlin.coroutines.resume
@@ -333,7 +334,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
-                val text = runCatching { app.ocrEngineManager.recognizeText(crop) }
+                val result = runCatching { app.ocrEngineManager.recognizeText(crop) }
                     .getOrElse {
                         Log.e(TAG, "OCR failed", it)
                         frame.recycle()
@@ -344,9 +345,16 @@ class SideTabAccessibilityService : AccessibilityService() {
                 frame.recycle()
                 crop.recycle()
 
-                if (text.isBlank()) {
-                    toast("No text recognized")
-                    return@launch
+                val text = when (result) {
+                    is OcrResult.DetectionEmpty -> {
+                        toast("No text detected in the selection")
+                        return@launch
+                    }
+                    is OcrResult.EngineEmpty -> {
+                        toast("${result.engineName} found no text")
+                        return@launch
+                    }
+                    is OcrResult.Success -> result.text
                 }
                 Log.i(TAG, "OCR result: $text")
 

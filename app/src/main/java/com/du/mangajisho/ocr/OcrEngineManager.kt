@@ -81,7 +81,7 @@ class OcrEngineManager(
         return true
     }
 
-    suspend fun recognizeText(image: Bitmap): String {
+    suspend fun recognizeText(image: Bitmap): OcrResult {
         val engine = activeEngine()
         // Debug/testing aid: persist the exact image handed to the engine when
         // the Debug setting is enabled.
@@ -91,20 +91,36 @@ class OcrEngineManager(
         if (usesTextDetection(engine.id)) {
             return recognizeLineByLine(engine, image)
         }
-        return engine.recognizeText(image)
+        return resultOf(engine, engine.recognizeText(image))
+    }
+
+    /** Wraps a raw engine string, attributing an empty result to [engine]. */
+    private fun resultOf(engine: OcrEngine, text: String): OcrResult {
+        val stitched = stitchOcrLines(text)
+        return if (stitched.isBlank()) {
+            OcrResult.EngineEmpty(engine.displayName)
+        } else {
+            OcrResult.Success(stitched)
+        }
     }
 
     /**
      * Splits [image] into detected text lines and recognizes each separately,
-     * joining the results with newlines. Falls back to whole-image recognition
-     * when detection finds nothing (or fails).
+     * joining the results with newlines. If the detector found no lines at all,
+     * reports [OcrResult.DetectionEmpty] instead of guessing at the whole image
+     * (which is what produced gibberish on non-text selections). A detection
+     * failure (e.g. the model couldn't load) still falls back to whole-image
+     * recognition.
      */
-    private suspend fun recognizeLineByLine(engine: OcrEngine, image: Bitmap): String {
+    private suspend fun recognizeLineByLine(engine: OcrEngine, image: Bitmap): OcrResult {
         val lines = runCatching { textDetector.detect(image) }.getOrElse {
             Log.w(TAG, "Text detection failed; falling back to whole-image OCR", it)
-            return engine.recognizeText(image)
+            return resultOf(engine, engine.recognizeText(image))
         }
-        if (lines.isEmpty()) return engine.recognizeText(image)
+        if (lines.isEmpty()) {
+            Log.i(TAG, "Text detection found no lines")
+            return OcrResult.DetectionEmpty
+        }
         Log.i(TAG, "Text detection: ${lines.size} line(s) via PP-OCRv5")
 
         val debugCrops = prefs.getBoolean(KEY_DEBUG_DETECTION_CROPS, false)
@@ -124,7 +140,9 @@ class OcrEngineManager(
                 sb.append(text)
             }
         }
-        return sb.toString()
+        // Detector found lines but the engine returned nothing for any of them.
+        // Otherwise stitch the per-line results (no space unless punctuation).
+        return resultOf(engine, sb.toString())
     }
 
     /**

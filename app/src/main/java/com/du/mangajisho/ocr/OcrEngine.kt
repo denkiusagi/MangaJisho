@@ -27,3 +27,19 @@ interface OcrEngine {
 
     fun close()
 }
+
+/**
+ * Outcome of an OCR request. Distinguishes success from the two distinct
+ * "nothing to recognize" sources so callers can tell the user which model came
+ * up empty instead of showing an ambiguous "no text" message:
+ *
+ * - [DetectionEmpty]: the PP-OCRv5 line detector ran and found no text lines.
+ * - [EngineEmpty]: the OCR engine itself returned nothing (whole-image, or
+ *   every detected line was blank). [engineName] names the engine so the
+ *   message can attribute the miss (e.g. "Google Lens found no text").
+ */
+sealed interface OcrResult {
+    data class Success(val text: String) : OcrResult
+    data object DetectionEmpty : OcrResult
+    data class EngineEmpty(val engineName: String) : OcrResult
+}

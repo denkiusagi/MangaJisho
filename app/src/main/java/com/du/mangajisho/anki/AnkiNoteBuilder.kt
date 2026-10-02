@@ -54,7 +54,12 @@ object AnkiNoteBuilder {
         val fields = LinkedHashMap<String, String>()
         withContext(Dispatchers.Default) {
             format.fields.forEach { (fieldName, field) ->
-                fields[fieldName] = engine.renderField(field.value, templateSource, build, errors)
+                // Trim the rendered value: Handlebars whitespace control can
+                // leave leading/trailing newlines from the template's inline
+                // partials, which showed up as a large blank block before the
+                // text in the fields on-device.
+                fields[fieldName] =
+                    engine.renderField(field.value, templateSource, build, errors).trim()
             }
         }
         val note = AnkiNote(
