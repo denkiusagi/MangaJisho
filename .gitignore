@@ -43,7 +43,7 @@ Thumbs.db
 # Yomitan reference source (shallow clone for visual-1:1 rendering research).
 # Not part of the app build; re-clone with:
 #   git clone --depth 1 https://github.com/yomidevs/yomitan.git references/yomitan
-references/yomitan/
+references/*
 
 # Temporary extracted dictionary data (e.g. unzipped term_bank files from
 # dictionary inspection/testing). Never commit these.
