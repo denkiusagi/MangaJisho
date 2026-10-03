@@ -40,10 +40,10 @@ Thumbs.db
 # Kotlin
 .kotlin/
 
-# Yomitan reference source (shallow clone for visual-1:1 rendering research).
-# Not part of the app build; re-clone with:
+# Local reference sources (clones/copies for research only, never committed).
+# Re-clone with e.g.:
 #   git clone --depth 1 https://github.com/yomidevs/yomitan.git references/yomitan
-references/*
+references/
 
 # Temporary extracted dictionary data (e.g. unzipped term_bank files from
 # dictionary inspection/testing). Never commit these.
