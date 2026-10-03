@@ -1,0 +1,674 @@
+package com.du.mangajisho.ui.anki
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AnkiCardPageBuilder
+import com.du.mangajisho.anki.AnkiCardRecord
+import com.du.mangajisho.anki.AnkiManager
+import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.encodeScreenshot
+import com.du.mangajisho.ui.ScreenHeader
+import com.du.mangajisho.ui.search.AnkiScreenshotOverlay
+import com.du.mangajisho.ui.search.captureWindowRegion
+import com.du.mangajisho.ui.search.rememberActivity
+import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
+import com.du.mangajisho.ui.theme.DictionaryPageTheme
+import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Anki tab: a local, newest-first history of cards created through the app.
+ * Rows can be swiped (direction configurable in Anki settings) to delete the
+ * card from Anki. Tapping a row opens the full card with a tappable screenshot
+ * (expand / replace), an edit mode and a delete action.
+ */
+@Composable
+fun AnkiScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val manager = remember { (context.applicationContext as MangaJishoApp).ankiManager }
+    val cards by manager.cardStore.cards.collectAsState()
+    val settings by manager.settings.collectAsState()
+    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val selected = selectedId?.let { id -> cards.firstOrNull { it.noteId == id } }
+    BackHandler(enabled = selectedId != null) { selectedId = null }
+
+    if (selected != null) {
+        AnkiCardDetail(
+            record = selected,
+            manager = manager,
+            settings = settings,
+            onBack = { selectedId = null }
+        )
+    } else {
+        AnkiCardList(
+            cards = cards,
+            settings = settings,
+            manager = manager,
+            modifier = modifier,
+            onOpen = { selectedId = it.noteId }
+        )
+    }
+}
+
+@Composable
+private fun AnkiCardList(
+    cards: List<AnkiCardRecord>,
+    settings: AnkiSettings,
+    manager: AnkiManager,
+    modifier: Modifier,
+    onOpen: (AnkiCardRecord) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
+                )
+        ) {
+            ScreenHeader(title = "Anki")
+            if (cards.isEmpty()) {
+                EmptyAnkiState()
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(cards, key = { it.noteId }) { record ->
+                        SwipeToDeleteCardRow(
+                            direction = settings.swipeDirection,
+                            confirmDeletion = settings.confirmDelete,
+                            onDelete = {
+                                scope.launch {
+                                    val message = manager.deleteCard(record.noteId)
+                                    if (message != null) {
+                                        Toast.makeText(
+                                            context,
+                                            "Delete failed: $message",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            onClick = { onOpen(record) },
+                            modifier = Modifier.animateItem()
+                        ) {
+                            AnkiCardRow(record = record)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyAnkiState() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            Icons.Outlined.School,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("No cards yet", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Words you send to Anki from the dictionary or the OCR popup will show up here.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.secondaryItemAlpha()
+        )
+    }
+}
+
+@Composable
+private fun AnkiCardRow(
+    record: AnkiCardRecord,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                record.expression.ifBlank { "—" },
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (record.sentence.isNotBlank()) {
+                Text(
+                    record.sentence,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .secondaryItemAlpha()
+                )
+            }
+        }
+        record.screenshotPath?.let { path -> CardThumbnail(path) }
+    }
+}
+
+/** Tiny square screenshot thumbnail; intentionally near-square corners. */
+@Composable
+private fun CardThumbnail(path: String) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, path) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnkiCardDetail(
+    record: AnkiCardRecord,
+    manager: AnkiManager,
+    settings: AnkiSettings,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = rememberActivity()
+    val appearanceManager = remember {
+        (context.applicationContext as MangaJishoApp).appearanceManager
+    }
+    val appearance by appearanceManager.state.collectAsState()
+    val theme = remember(appearance) {
+        resolveDictionaryPageTheme(context, appearance, appearance.mainUseAppBackground)
+    }
+    val scope = rememberCoroutineScope()
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    var editing by rememberSaveable(record.noteId) { mutableStateOf(false) }
+    var draft by remember(record.noteId) { mutableStateOf(record.fields) }
+    var saving by remember(record.noteId) { mutableStateOf(false) }
+    var error by remember(record.noteId) { mutableStateOf<String?>(null) }
+    var imageViewer by rememberSaveable(record.noteId) { mutableStateOf(false) }
+    var pickingScreenshot by remember(record.noteId) { mutableStateOf(false) }
+    var captureHiding by remember(record.noteId) { mutableStateOf(false) }
+    var confirmDeleteDialog by rememberSaveable(record.noteId) { mutableStateOf(false) }
+    var deleting by remember(record.noteId) { mutableStateOf(false) }
+
+    fun performDelete() {
+        deleting = true
+        scope.launch {
+            val message = manager.deleteCard(record.noteId)
+            deleting = false
+            if (message == null) {
+                toast("Deleted from Anki")
+                onBack()
+            } else {
+                toast("Delete failed: $message")
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = innerPadding.calculateBottomPadding()
+                    )
+            ) {
+                ScreenHeader(
+                    title = record.expression.ifBlank { "Card" },
+                    onBack = {
+                        if (editing) {
+                            editing = false
+                            draft = record.fields
+                            error = null
+                        } else {
+                            onBack()
+                        }
+                    },
+                    actions = {
+                        if (editing) {
+                            IconButton(
+                                onClick = {
+                                    saving = true
+                                    error = null
+                                    scope.launch {
+                                        val message = manager.updateCardFields(record.noteId, draft)
+                                        saving = false
+                                        if (message == null) {
+                                            editing = false
+                                        } else {
+                                            error = message
+                                        }
+                                    }
+                                },
+                                enabled = !saving
+                            ) {
+                                if (saving) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Filled.Check, contentDescription = "Save")
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    editing = false
+                                    draft = record.fields
+                                    error = null
+                                },
+                                enabled = !saving
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel editing")
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                draft = record.fields
+                                error = null
+                                editing = true
+                            }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit card")
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (settings.confirmDelete) {
+                                        confirmDeleteDialog = true
+                                    } else {
+                                        performDelete()
+                                    }
+                                },
+                                enabled = !deleting
+                            ) {
+                                if (deleting) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Delete card")
+                                }
+                            }
+                        }
+                    }
+                )
+
+                error?.let { message ->
+                    Text(
+                        "Couldn't save: $message",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+
+                if (editing) {
+                    CardFieldsEditor(
+                        fields = draft,
+                        onFieldChange = { name, value ->
+                            draft = LinkedHashMap(draft).apply { put(name, value) }
+                        }
+                    )
+                } else {
+                    CardPreview(
+                        record = record,
+                        manager = manager,
+                        theme = theme,
+                        onImageClick = { if (record.screenshotPath != null) imageViewer = true }
+                    )
+                }
+            }
+        }
+
+        if (pickingScreenshot && !captureHiding) {
+            AnkiScreenshotOverlay(
+                onConfirm = { rect ->
+                    scope.launch {
+                        captureHiding = true
+                        // Let the overlay leave the composition so the copy
+                        // captures the clean window underneath.
+                        withFrameNanos { }
+                        val bitmap = activity?.let { captureWindowRegion(it, rect) }
+                        captureHiding = false
+                        pickingScreenshot = false
+                        val upload = if (bitmap != null) {
+                            withContext(Dispatchers.Default) {
+                                encodeScreenshot(
+                                    bitmap,
+                                    settings.screenshotFormat,
+                                    settings.screenshotQuality
+                                )
+                            }.also { runCatching { bitmap.recycle() } }
+                        } else {
+                            null
+                        }
+                        if (upload == null) {
+                            toast("Couldn't capture screenshot")
+                            return@launch
+                        }
+                        val message = manager.replaceCardScreenshot(record.noteId, upload)
+                        if (message == null) {
+                            toast("Screenshot updated")
+                        } else {
+                            toast("Screenshot failed: $message")
+                        }
+                    }
+                },
+                onCancel = { pickingScreenshot = false }
+            )
+        }
+    }
+
+    if (imageViewer) {
+        record.screenshotPath?.let { path ->
+            CardImageViewer(
+                path = path,
+                onClose = { imageViewer = false },
+                onChangeScreenshot = {
+                    imageViewer = false
+                    pickingScreenshot = true
+                }
+            )
+        }
+    }
+
+    if (confirmDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteDialog = false },
+            title = { Text("Delete this card?") },
+            text = {
+                Text(
+                    "This removes \"${record.expression.ifBlank { "the card" }}\" from Anki. " +
+                        "This can't be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteDialog = false
+                    performDelete()
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+/** One editable text field per card field (raw HTML values). */
+@Composable
+private fun CardFieldsEditor(
+    fields: Map<String, String>,
+    onFieldChange: (String, String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        InfoPreferenceRow("Fields contain the card's HTML. Edit the raw values and save.")
+        if (fields.isEmpty()) {
+            InfoPreferenceRow("This card has no editable fields.")
+        }
+        fields.forEach { (name, value) ->
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onFieldChange(name, it) },
+                label = { Text(name) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                minLines = 1
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun CardPreview(
+    record: AnkiCardRecord,
+    manager: AnkiManager,
+    theme: DictionaryPageTheme,
+    onImageClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val latestImageClick = rememberUpdatedState(onImageClick)
+    val borderHex = remember(theme) {
+        "#%06X".format(theme.scheme.outlineVariant.toArgb() and 0xFFFFFF)
+    }
+    val html = remember(record, theme, borderHex) {
+        AnkiCardPageBuilder.build(
+            record = record,
+            dark = theme.dark,
+            backgroundHex = theme.backgroundHex,
+            textHex = theme.textHex,
+            mutedHex = theme.mutedHex,
+            borderHex = borderHex
+        )
+    }
+    val baseUrl = "file://" + manager.cardStore.mediaDirPath.trimEnd('/') + "/"
+
+    val webView = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = false
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            // The card page only needs its own image-tap relay; everything else
+            // is blocked so the read-only preview can't navigate away.
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    if (request.url.toString().startsWith(AnkiCardPageBuilder.IMAGE_OPEN_URL)) {
+                        latestImageClick.value()
+                    }
+                    return true
+                }
+            }
+        }
+    }
+    val lastLoaded = remember { mutableStateOf<String?>(null) }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { webView },
+        update = { view ->
+            view.setBackgroundColor(theme.background.toArgb())
+            if (lastLoaded.value != html) {
+                lastLoaded.value = html
+                view.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
+            }
+        }
+    )
+}
+
+/**
+ * Full-screen image viewer for a card's screenshot: tap outside (or the X) to
+ * close, pencil to pick replacement region (overwrites the screenshot).
+ */
+@Composable
+private fun CardImageViewer(
+    path: String,
+    onClose: () -> Unit,
+    onChangeScreenshot: () -> Unit
+) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, path) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
+        }
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onClose() },
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = bitmap
+            if (bmp != null) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val size = fittedSize(bmp.width, bmp.height, maxWidth, maxHeight)
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(size.first, size.second)
+                            // Consume taps on the image so only the area around
+                            // it closes the viewer.
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onChangeScreenshot) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Change screenshot",
+                        tint = Color.White
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+/** Largest box of [width]x[height] aspect that fits inside [maxW]x[maxH]. */
+private fun fittedSize(width: Int, height: Int, maxW: Dp, maxH: Dp): Pair<Dp, Dp> {
+    if (width <= 0 || height <= 0) return maxW to maxH
+    val aspect = width.toFloat() / height.toFloat()
+    val boxAspect = maxW.value / maxH.value
+    return if (aspect > boxAspect) {
+        maxW to (maxW / aspect)
+    } else {
+        (maxH * aspect) to maxH
+    }
+}

@@ -37,7 +37,8 @@ data class AnkiCapabilities(
     val canBrowse: Boolean = true,
     val canSync: Boolean = true,
     val canStoreMedia: Boolean = true,
-    val canListDecksModels: Boolean = true
+    val canListDecksModels: Boolean = true,
+    val canDeleteNotes: Boolean = true
 )
 
 /**
@@ -72,6 +73,8 @@ interface AnkiBackend {
      */
     suspend fun storeMediaFile(fileName: String, dataBase64: String): String
     suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>)
+    /** Permanently deletes notes (used by the Anki tab's delete actions). */
+    suspend fun deleteNotes(noteIds: List<Long>)
     suspend fun suspend(noteIds: List<Long>)
     suspend fun guiBrowse(noteIds: List<Long>)
     suspend fun sync()

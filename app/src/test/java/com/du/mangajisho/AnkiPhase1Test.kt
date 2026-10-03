@@ -134,6 +134,7 @@ class AnkiPhase1Test {
             override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = emptyList()
             override suspend fun storeMediaFile(fileName: String, dataBase64: String) = fileName
             override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = Unit
+            override suspend fun deleteNotes(noteIds: List<Long>) = Unit
             override suspend fun suspend(noteIds: List<Long>) = Unit
             override suspend fun guiBrowse(noteIds: List<Long>) = Unit
             override suspend fun sync() = Unit

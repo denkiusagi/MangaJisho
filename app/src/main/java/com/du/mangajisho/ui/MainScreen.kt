@@ -17,9 +17,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.du.mangajisho.ui.anki.AnkiScreen
 import com.du.mangajisho.ui.search.SearchScreen
 import com.du.mangajisho.ui.settings.SettingsScreen
 
@@ -48,6 +51,7 @@ enum class MainTab(
 ) {
     Search("Dictionary", Icons.Filled.Book, Icons.Outlined.Book),
     Ocr("OCR", Icons.Filled.PhotoCamera, Icons.Outlined.PhotoCamera),
+    Anki("Anki", Icons.Filled.School, Icons.Outlined.School),
     Settings("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
@@ -68,6 +72,7 @@ fun MainScreen() {
             when (selectedTab) {
                 MainTab.Search -> SearchScreen()
                 MainTab.Ocr -> OcrScreen()
+                MainTab.Anki -> AnkiScreen()
                 MainTab.Settings -> SettingsScreen()
             }
         }

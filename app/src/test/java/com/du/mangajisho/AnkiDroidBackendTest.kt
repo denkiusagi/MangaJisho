@@ -71,6 +71,8 @@ private class FakeDroidProvider(
         return true
     }
 
+    override fun deleteNote(noteId: Long): Boolean = notes.remove(noteId) != null
+
     override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
         lastBrowserQuery = query
         return browserResults
@@ -215,8 +217,17 @@ class AnkiDroidBackendTest {
     }
 
     @Test
-    fun notesInfoShapeFitsOverwriteMerge() = runBlocking {
+    fun deleteNotesRemovesThem() = runBlocking {
         val provider = FakeDroidProvider(
+            notes = mutableMapOf(5L to DroidNote(5L, 100L, listOf("f", "b"), emptyList()))
+        )
+        val backend = AnkiDroidBackend(provider)
+        backend.deleteNotes(listOf(5L))
+        assertEquals(null, provider.notes[5L])
+    }
+
+    @Test
+    fun notesInfoShapeFitsOverwriteMerge() = runBlocking {        val provider = FakeDroidProvider(
             notes = mutableMapOf(5L to DroidNote(5L, 100L, listOf("f", "b"), listOf("t")))
         )
         val backend = AnkiDroidBackend(provider)

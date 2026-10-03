@@ -37,6 +37,13 @@ data class AnkiSettings(
      */
     val screenshotPromptInApp: Boolean = false,
     val screenshotPromptInPopup: Boolean = false,
+    /**
+     * Anki tab list behaviour: which way a row is swiped to delete, and
+     * whether a deletion first asks for confirmation (on the swiped row or in
+     * a dialog for the detail screen's delete button).
+     */
+    val swipeDirection: AnkiSwipeDirection = AnkiSwipeDirection.LEFT,
+    val confirmDelete: Boolean = true,
     val useUniversalOverwrite: Boolean = false,
     val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
     /**
@@ -79,6 +86,8 @@ data class AnkiSettings(
         o.put("screenshotQuality", screenshotQuality)
         o.put("screenshotPromptInApp", screenshotPromptInApp)
         o.put("screenshotPromptInPopup", screenshotPromptInPopup)
+        o.put("swipeDirection", swipeDirection.name)
+        o.put("confirmDelete", confirmDelete)
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
         o.put("fieldTemplate", fieldTemplate)
@@ -211,6 +220,12 @@ data class AnkiSettings(
                 screenshotQuality = o.optInt("screenshotQuality", 92),
                 screenshotPromptInApp = o.optBoolean("screenshotPromptInApp", false),
                 screenshotPromptInPopup = o.optBoolean("screenshotPromptInPopup", false),
+                swipeDirection = enumOf(
+                    o.optString("swipeDirection", "LEFT"),
+                    AnkiSwipeDirection.LEFT,
+                    AnkiSwipeDirection.values()
+                ),
+                confirmDelete = o.optBoolean("confirmDelete", true),
                 useUniversalOverwrite = o.optBoolean("useUniversalOverwrite", false),
                 universalOverwriteMode = enumOf(
                     o.optString("universalOverwriteMode", "OVERWRITE"),

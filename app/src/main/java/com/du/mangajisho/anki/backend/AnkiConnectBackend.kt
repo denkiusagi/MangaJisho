@@ -218,8 +218,15 @@ class AnkiConnectBackend(
         invoke("updateNoteFields", JSONObject().put("note", note))
     }
 
-    override suspend fun suspend(noteIds: List<Long>) {
+    override suspend fun deleteNotes(noteIds: List<Long>) {
         if (noteIds.isEmpty()) return
+        invoke(
+            "deleteNotes",
+            JSONObject().put("notes", JSONArray().apply { noteIds.forEach { put(it) } })
+        )
+    }
+
+    override suspend fun suspend(noteIds: List<Long>) {        if (noteIds.isEmpty()) return
         invoke("suspend", JSONObject().put("cards", JSONArray().apply { noteIds.forEach { put(it) } }))
     }
 

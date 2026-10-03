@@ -131,6 +131,27 @@ class AnkiScreenshotTest {
         assertFalse(legacy.screenshotPromptInPopup)
     }
 
+    @Test
+    fun cardListSwipeSettingsRoundTrip() {
+        val settings = AnkiSettings(
+            swipeDirection = com.du.mangajisho.anki.AnkiSwipeDirection.RIGHT,
+            confirmDelete = false
+        )
+        val restored = AnkiSettings.fromJson(settings.toJson().toString())
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeDirection.RIGHT,
+            restored.swipeDirection
+        )
+        assertFalse(restored.confirmDelete)
+        // Defaults and legacy payloads: swipe left, confirmation on.
+        val legacy = AnkiSettings.fromJson("""{"enable":true}""")
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeDirection.LEFT,
+            legacy.swipeDirection
+        )
+        assertTrue(legacy.confirmDelete)
+    }
+
     // ---- Redundant / self-healing persistence ----
 
     @Test

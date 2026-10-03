@@ -71,6 +71,7 @@ import com.du.mangajisho.anki.AnkiBackendKind
 import com.du.mangajisho.anki.AnkiCardFormat
 import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.AnkiSwipeDirection
 import com.du.mangajisho.anki.backend.AnkiDroidBackend
 import com.du.mangajisho.anki.CardFormatType
 import com.du.mangajisho.anki.DisplayTagsAndFlags
@@ -345,6 +346,37 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 title = "Screenshot",
                 subtitle = screenshotSummary(settings),
                 onClick = { showScreenshot = true }
+            )
+            PreferenceGroupSpacer()
+
+            // Card list -------------------------------------------------------------
+            PreferenceGroupHeader("Card list")
+            PreferenceContentRow(
+                title = "Swipe direction",
+                subtitle = "Which way to swipe a card in the Anki tab to delete it"
+            ) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        AnkiSwipeDirection.LEFT to "Swipe left",
+                        AnkiSwipeDirection.RIGHT to "Swipe right"
+                    )
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.swipeDirection == value,
+                            onClick = { update(settings.copy(swipeDirection = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.swipeDirection == value) {} }
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            SwitchPreferenceRow(
+                title = "Confirm before deleting",
+                subtitle = "Highlight the swiped row (or show a dialog) and wait for confirmation",
+                checked = settings.confirmDelete,
+                onCheckedChange = { update(settings.copy(confirmDelete = it)) }
             )
             PreferenceGroupSpacer()
 

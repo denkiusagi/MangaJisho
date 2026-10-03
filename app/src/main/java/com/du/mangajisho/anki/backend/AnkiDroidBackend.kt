@@ -52,7 +52,8 @@ class AnkiDroidBackend(
         canBrowse = false,
         canSync = true,
         canStoreMedia = true,
-        canListDecksModels = true
+        canListDecksModels = true,
+        canDeleteNotes = true
     )
 
     fun isAvailable(): Boolean = provider.providerPackage() != null
@@ -198,6 +199,11 @@ class AnkiDroidBackend(
         }
     }
 
+    override suspend fun deleteNotes(noteIds: List<Long>) = io {
+        requireUsable()
+        noteIds.forEach { provider.deleteNote(it) }
+    }
+
     override suspend fun suspend(noteIds: List<Long>) {
         throw AnkiException.unsupported("Suspend is not supported on the AnkiDroid backend")
     }
@@ -292,6 +298,12 @@ interface DroidProvider {
     fun getNote(noteId: Long): DroidNote?
 
     fun updateNoteFlds(noteId: Long, fldsJoined: String): Boolean
+
+    /**
+     * Deletes a note. Returns true when the provider removed it. Backends that
+     * cannot delete throw [AnkiException.unsupported] by default.
+     */
+    fun deleteNote(noteId: Long): Boolean = false
 
     /** Anki browser-syntax search over notes; returns matching note ids. */
     fun findNoteIdsByBrowserQuery(query: String): List<Long>
@@ -466,8 +478,12 @@ class ContentResolverDroidProvider(
         return resolver.update(uri, values, null, null) > 0
     }
 
-    override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
-        val out = mutableListOf<Long>()
+    override fun deleteNote(noteId: Long): Boolean {
+        val uri = Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString())
+        return resolver.delete(uri, null, null) > 0
+    }
+
+    override fun findNoteIdsByBrowserQuery(query: String): List<Long> {        val out = mutableListOf<Long>()
         resolver.query(
             DroidContract.NOTES_URI,
             arrayOf(DroidContract.NoteColumns.ID),

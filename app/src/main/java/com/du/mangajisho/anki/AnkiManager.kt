@@ -65,6 +65,15 @@ class AnkiManager(
     /** Shared template engine (compiled templates are cached inside). */
     val templateEngine = AnkiTemplateEngine()
 
+    /**
+     * Local history of cards created through the app (the Anki tab). Persisted
+     * next to the settings mirror; screenshots are copied into `anki/cards`.
+     */
+    val cardStore = AnkiCardStore(
+        cardsFile = File(File(context.filesDir, "anki"), "created_cards.json"),
+        mediaDir = File(File(context.filesDir, "anki"), "cards")
+    )
+
     private val audioManager: AudioManager by lazy {
         (context.applicationContext as MangaJishoApp).audioManager
     }
@@ -580,7 +589,8 @@ class AnkiManager(
                 }
             }
 
-            val noteId = if (duplicateIds.isNotEmpty() &&
+            var effectiveFields = note.fields
+            val result = if (duplicateIds.isNotEmpty() &&
                 settings.duplicateBehavior == DuplicateBehavior.OVERWRITE
             ) {
                 val target = duplicateIds.first()
@@ -597,6 +607,7 @@ class AnkiManager(
                     )
                 }
                 backend.updateNoteFields(target, merged)
+                effectiveFields = merged
                 _lastResult.value = withMediaNote("Overwrote Anki note")
                 AnkiAddResult.Overwritten(target)
             } else {
@@ -619,13 +630,130 @@ class AnkiManager(
                 if (duplicateIds.isNotEmpty()) AnkiAddResult.AddedDuplicate(id) else AnkiAddResult.Added(id)
             }
             markPresent(note)
-            noteId
+            recordCard(entry, noteContext, format, note.copy(fields = effectiveFields), result, screenshotFileName, screenshot)
+            result
         } catch (e: AnkiException) {
             _lastResult.value = e.message
             AnkiAddResult.Error(e.message ?: "Anki error")
         } catch (e: Exception) {
             _lastResult.value = e.message
             AnkiAddResult.Error(e.message ?: "Anki error")
+        }
+    }
+
+    /**
+     * Persists a successfully created/overwritten card to the local history
+     * (the Anki tab). Duplicate-prevented adds never reach here. The screenshot
+     * is copied into the store's media dir under the effective Anki filename so
+     * the detail preview and list thumbnail can render it without Anki.
+     */
+    private fun recordCard(
+        entry: LookupResult,
+        noteContext: AnkiNoteContext,
+        format: AnkiCardFormat,
+        note: AnkiNote,
+        result: AnkiAddResult,
+        screenshotFileName: String?,
+        screenshot: ScreenshotUpload?
+    ) {
+        val noteId = when (result) {
+            is AnkiAddResult.Added -> result.noteId
+            is AnkiAddResult.AddedDuplicate -> result.noteId
+            is AnkiAddResult.Overwritten -> result.noteId
+            else -> return
+        }
+        val record = AnkiCardRecord(
+            noteId = noteId,
+            expression = entry.term.expression.ifEmpty { entry.matched },
+            reading = entry.term.reading,
+            sentence = noteContext.sentence,
+            deck = note.deckName,
+            model = note.modelName,
+            formatName = format.name,
+            fields = note.fields,
+            createdAt = System.currentTimeMillis(),
+            source = AnkiCardSource.APP
+        )
+        val localScreenshot = screenshot?.let {
+            it.copy(fileName = screenshotFileName ?: it.fileName)
+        }
+        runCatching { cardStore.upsert(record, localScreenshot) }
+            .onFailure { AnkiLog.w(TAG, "card history save failed", it) }
+    }
+
+    /**
+     * Edits an existing note's fields from the Anki tab. Writes through the
+     * active backend, then updates the local history so the list/preview
+     * reflect the change. Returns null on success, otherwise an error message.
+     */
+    suspend fun updateCardFields(noteId: Long, fields: Map<String, String>): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                val (backend, _) = backendFor(_settings.value)
+                backend.updateNoteFields(noteId, fields)
+                cardStore.updateFields(noteId, fields)
+                null
+            } catch (e: Exception) {
+                e.message ?: "Anki error"
+            }
+        }
+
+    /**
+     * Deletes a card from Anki (the Anki tab delete actions) and from the
+     * local history. Returns null on success, otherwise an error message.
+     */
+    suspend fun deleteCard(noteId: Long): String? = withContext(Dispatchers.IO) {
+        try {
+            val (backend, _) = backendFor(_settings.value)
+            if (!backend.capabilities.canDeleteNotes) {
+                throw AnkiException.unsupported("This backend can't delete notes")
+            }
+            backend.deleteNotes(listOf(noteId))
+            cardStore.remove(noteId)
+            null
+        } catch (e: Exception) {
+            e.message ?: "Anki error"
+        }
+    }
+
+    /**
+     * Replaces a card's `{screenshot}` image: uploads the new crop, rewrites
+     * every field reference from the old media filename to the effective new
+     * one, updates the note in Anki, and swaps the local copy (overwriting the
+     * existing screenshot). Returns null on success, else an error message.
+     */
+    suspend fun replaceCardScreenshot(
+        noteId: Long,
+        screenshot: ScreenshotUpload
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val (backend, _) = backendFor(_settings.value)
+            if (!backend.capabilities.canStoreMedia) {
+                throw AnkiException.unsupported("This backend can't store media")
+            }
+            val record = cardStore.get(noteId)
+                ?: throw AnkiException.ankiError("Card not found in history")
+            val oldName = record.screenshotPath?.let { File(it).name }
+            val base64 = android.util.Base64.encodeToString(
+                screenshot.bytes, android.util.Base64.NO_WRAP
+            )
+            val effective = backend.storeMediaFile(screenshot.fileName, base64)
+            val newFields = if (oldName != null) {
+                record.fields.mapValues { (_, value) -> value.replace(oldName, effective) }
+            } else {
+                record.fields
+            }
+            backend.updateNoteFields(noteId, newFields)
+            cardStore.updateFields(
+                noteId,
+                newFields,
+                screenshot.copy(fileName = effective)
+            )
+            AnkiLog.d(TAG, "screenshot replaced: old=$oldName effective=$effective")
+            null
+        } catch (e: Exception) {
+            AnkiLog.w(TAG, "screenshot replace failed", e)
+            e.message ?: "Anki error"
         }
     }
 }

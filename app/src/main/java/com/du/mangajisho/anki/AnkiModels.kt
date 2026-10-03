@@ -43,6 +43,9 @@ enum class DuplicateScope { COLLECTION, DECK, DECK_ROOT }
 
 enum class DuplicateBehavior { PREVENT, OVERWRITE, NEW }
 
+/** Which way the Anki tab list rows are swiped to reveal delete. */
+enum class AnkiSwipeDirection { LEFT, RIGHT }
+
 enum class DisplayTagsAndFlags { NEVER, ALWAYS, NON_STANDARD, CUSTOM }
 
 enum class NoteGuiMode { BROWSE, EDIT }
