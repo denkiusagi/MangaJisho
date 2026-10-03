@@ -153,7 +153,7 @@ fun SearchScreen(
 
         val progress = state.importProgress
         if (progress != null && progress.total > 0) {
-            val percent = (((progress.completed + progress.fraction) / progress.total).coerceIn(0f, 1f) * 100).toInt()
+            val percent = ((progress.overallFraction() * 100).toInt())
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.width(16.dp).height(16.dp))
                 Spacer(Modifier.width(8.dp))

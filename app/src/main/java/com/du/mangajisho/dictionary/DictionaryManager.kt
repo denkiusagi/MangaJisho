@@ -53,8 +53,28 @@ data class DictionaryImportProgress(
     val currentZip: String? = null,
     val completed: Int = 0,
     val total: Int = 0,
-    val fraction: Float = 0f
-)
+    val fraction: Float = 0f,
+    /** Bytes of the zips before [currentZip] (fully done). */
+    val completedBytes: Long = 0L,
+    /** Total bytes across all zips in this run. 0 = unknown, fall back to count. */
+    val totalBytes: Long = 0L,
+    /** Size of [currentZip] in bytes. */
+    val currentBytes: Long = 0L
+) {
+    /**
+     * Overall 0..1 progress, weighted by zip size when sizes are known
+     * (a 500 MB dictionary moves the bar far more than a 5 MB one).
+     * Falls back to equal per-dictionary weighting when [totalBytes] is 0.
+     */
+    fun overallFraction(): Float {
+        if (totalBytes > 0) {
+            return ((completedBytes + fraction * currentBytes).toDouble() / totalBytes)
+                .toFloat().coerceIn(0f, 1f)
+        }
+        if (total <= 0) return 0f
+        return ((completed + fraction) / total).coerceIn(0f, 1f)
+    }
+}
 
 /** A zip that could not be imported. */
 data class DictionaryImportFailure(
@@ -197,13 +217,23 @@ class DictionaryManager(
             _importFailures.value = emptyList()
 
             val imported = mutableListOf<ImportedDictionary>()
+            // Size-weighted progress: a 500 MB zip moves the bar far more
+            // than a 5 MB one (previously every zip had equal weight).
+            val zipSizes = zips.map { runCatching { it.length() }.getOrDefault(0L) }
+            val totalBytes = zipSizes.sum()
+            var doneBytes = 0L
             zips.forEachIndexed { index, zip ->
                 _importProgress.value = DictionaryImportProgress(
                     currentZip = zip.name,
                     completed = index,
-                    total = zips.size
+                    total = zips.size,
+                    completedBytes = doneBytes,
+                    totalBytes = totalBytes,
+                    currentBytes = zipSizes[index]
                 )
-                when (val outcome = importLocked(zip, index, zips.size)) {
+                when (val outcome = importLocked(
+                    zip, index, zips.size, doneBytes, totalBytes, zipSizes[index]
+                )) {
                     is ImportOutcome.Success -> {
                         val dict = outcome.dictionary
                         if (imported.none { it.storagePath == dict.storagePath }) {
@@ -217,11 +247,15 @@ class DictionaryManager(
                         runCatching { zip.delete() }
                     }
                 }
+                doneBytes += zipSizes[index]
                 _importProgress.value = DictionaryImportProgress(
                     currentZip = zip.name,
                     completed = index + 1,
                     total = zips.size,
-                    fraction = 1f
+                    fraction = 1f,
+                    completedBytes = doneBytes,
+                    totalBytes = totalBytes,
+                    currentBytes = zipSizes[index]
                 )
             }
             _importProgress.value = null
@@ -262,13 +296,21 @@ class DictionaryManager(
                 _importFailures.value = emptyList()
 
                 val imported = mutableListOf<ImportedDictionary>()
+                val zipSizes = zips.map { runCatching { it.length() }.getOrDefault(0L) }
+                val totalBytes = zipSizes.sum()
+                var doneBytes = 0L
                 zips.forEachIndexed { index, zip ->
                     _importProgress.value = DictionaryImportProgress(
                         currentZip = zip.name,
                         completed = index,
-                        total = zips.size
+                        total = zips.size,
+                        completedBytes = doneBytes,
+                        totalBytes = totalBytes,
+                        currentBytes = zipSizes[index]
                     )
-                    when (val outcome = importLocked(zip, index, zips.size)) {
+                    when (val outcome = importLocked(
+                        zip, index, zips.size, doneBytes, totalBytes, zipSizes[index]
+                    )) {
                         is ImportOutcome.Success -> {
                             val dict = outcome.dictionary
                             if (imported.none { it.storagePath == dict.storagePath } &&
@@ -282,11 +324,15 @@ class DictionaryManager(
                             runCatching { zip.delete() }
                         }
                     }
+                    doneBytes += zipSizes[index]
                     _importProgress.value = DictionaryImportProgress(
                         currentZip = zip.name,
                         completed = index + 1,
                         total = zips.size,
-                        fraction = 1f
+                        fraction = 1f,
+                        completedBytes = doneBytes,
+                        totalBytes = totalBytes,
+                        currentBytes = zipSizes[index]
                     )
                 }
                 _importProgress.value = null
@@ -400,7 +446,14 @@ class DictionaryManager(
      * Non-Yomitan or unreadable zips fail with a descriptive reason.
      * Native progress (0..1) is reported through [DictionaryImportProgress.fraction].
      */
-    private suspend fun importLocked(zip: File, zipIndex: Int, total: Int): ImportOutcome {
+    private suspend fun importLocked(
+        zip: File,
+        zipIndex: Int,
+        total: Int,
+        doneBytes: Long = 0L,
+        totalBytes: Long = 0L,
+        currentBytes: Long = runCatching { zip.length() }.getOrDefault(0L)
+    ): ImportOutcome {
         val title = readIndexTitle(zip)
         if (title == null) {
             return ImportOutcome.Failed(
@@ -438,7 +491,10 @@ class DictionaryManager(
                         currentZip = zip.name,
                         completed = zipIndex,
                         total = total,
-                        fraction = frac.toFloat()
+                        fraction = frac.toFloat(),
+                        completedBytes = doneBytes,
+                        totalBytes = totalBytes,
+                        currentBytes = currentBytes
                     )
                     delay(50)
                 }

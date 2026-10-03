@@ -291,6 +291,7 @@ private fun DictionariesScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     var pendingDelete by remember { mutableStateOf<ImportedDictionary?>(null) }
+    var pendingScripts by remember { mutableStateOf<ImportedDictionary?>(null) }
 
     val openZip = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -305,30 +306,68 @@ private fun DictionariesScreen(
     var draggedPath by remember { mutableStateOf<String?>(null) }
     val dragging = draggedPath != null
 
-    val enabledProps = remember(state.dictionaries) {
-        state.dictionaries.filter { it.enabled }
-    }
-    val disabled = remember(state.dictionaries) {
-        state.dictionaries.filterNot { it.enabled }
-    }
+    // Optimistic order kept after a drop until the manager's async move
+    // round-trips back. Clearing draggedPath immediately used to resync
+    // localOrder to the still-stale props on the very next frame (snap back),
+    // then jump forward again when the move landed — the bottom-to-top
+    // teleport. While settling, the local (user-intended) order wins over
+    // stale prop orders.
+    var settlingPaths by remember { mutableStateOf<List<String>?>(null) }
+
+    // Single unified list: disabled dictionaries sit at the bottom of the
+    // same priority list (the manager sinks them there on disable), not in a
+    // separate section.
     // Working order for drag-sort. Swaps during a drag apply here
     // synchronously (same frame, no async round-trip), so the dragged row
     // never desyncs from the finger; resynced from props whenever idle. A
     // single manager move is dispatched on drop.
     val localOrder = remember { mutableStateListOf<ImportedDictionary>() }
     if (draggedPath == null) {
-        val propPaths = enabledProps.map { it.storagePath }
-        if (localOrder.map { it.storagePath } != propPaths) {
+        val propList = state.dictionaries
+        val propPaths = propList.map { it.storagePath }
+        val settling = settlingPaths
+        if (settling != null) {
+            if (propPaths == settling || propPaths.toSet() != settling.toSet()) {
+                // Manager caught up (same order), or membership changed
+                // (add/remove) — accept props.
+                localOrder.clear()
+                localOrder.addAll(propList)
+                settlingPaths = null
+            } else {
+                // Same membership but order still stale (our move in flight):
+                // keep the optimistic order, unless an enable toggle landed
+                // meanwhile (enabled flags differ) — then the toggle is newer
+                // user intent and wins.
+                val localByPath = localOrder.associateBy { it.storagePath }
+                val toggleChanged = propList.any { p ->
+                    localByPath[p.storagePath]?.enabled != p.enabled
+                }
+                if (toggleChanged || localOrder.map { it.storagePath }.toSet() != propPaths.toSet()) {
+                    localOrder.clear()
+                    localOrder.addAll(propList)
+                    settlingPaths = null
+                }
+            }
+        } else if (localOrder != propList) {
             localOrder.clear()
-            localOrder.addAll(enabledProps)
+            localOrder.addAll(propList)
         }
     }
-    // First index of the enabled (priority) block. The manager keeps disabled
-    // entries sunk at the bottom, so this is normally 0.
     val listState = rememberLazyListState()
     // Fresh list snapshot for drop-time index math (props may be stale inside
     // an active gesture).
     val latestDictionaries by rememberUpdatedState(state.dictionaries)
+
+    // Turning scripts ON is a trust decision (same weight as deleting):
+    // confirm first. Turning OFF is immediate.
+    fun requestScriptsToggle(dict: ImportedDictionary) {
+        val title = dictTitle(dict)
+        if (title in state.scriptsAllowed) {
+            viewModel.setScriptsAllowed(title, false)
+        } else {
+            pendingScripts = dict
+        }
+    }
 
     SettingsScaffold(title = "Dictionaries", onBack = onBack) {
         LazyColumn(
@@ -368,12 +407,7 @@ private fun DictionariesScreen(
                 item(key = "progress") {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         val current = progress?.currentZip ?: "dictionary"
-                        val fraction = if (progress != null && progress.total > 0) {
-                            ((progress.completed + progress.fraction) / progress.total)
-                                .coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
+                        val fraction = progress?.overallFraction() ?: 0f
                         Text(
                             "Importing \"$current\"… ${(fraction * 100).toInt()}%",
                             style = MaterialTheme.typography.bodyMedium,
@@ -434,7 +468,7 @@ private fun DictionariesScreen(
                     item(key = "enabled-header") {
                         PreferenceGroupHeader(
                             title = "Priority (top = highest)",
-                            subtitle = "Drag the dotted handle to reorder"
+                            subtitle = "Drag the dotted handle to reorder. Disabled dictionaries sink to the bottom."
                         )
                     }
                     items(localOrder, key = { it.storagePath }) { dict ->
@@ -450,16 +484,14 @@ private fun DictionariesScreen(
                             },
                             onDrop = {
                                 val dicts = latestDictionaries
-                                val propPaths = dicts.filter { it.enabled }
-                                    .map { it.storagePath }.toSet()
-                                if (localOrder.map { it.storagePath }.toSet() == propPaths) {
+                                val localPaths = localOrder.map { it.storagePath }
+                                if (localPaths.toSet() == dicts.map { it.storagePath }.toSet()) {
                                     val from = dicts.indexOfFirst { item ->
                                         item.storagePath == dict.storagePath
                                     }
-                                    val newFull = localOrder.map { it.storagePath } +
-                                        dicts.filterNot { it.enabled }.map { it.storagePath }
-                                    val to = newFull.indexOf(dict.storagePath)
+                                    val to = localPaths.indexOf(dict.storagePath)
                                     if (from >= 0 && to >= 0 && from != to) {
+                                        settlingPaths = localPaths.toList()
                                         viewModel.moveDictionary(from, to)
                                     }
                                 }
@@ -468,43 +500,12 @@ private fun DictionariesScreen(
                             onToggle = { viewModel.setEnabled(dict.storagePath, it) },
                             onDelete = { pendingDelete = dict },
                             scriptsOn = dictTitle(dict) in state.scriptsAllowed,
-                            onScriptsToggle = {
-                                val title = dictTitle(dict)
-                                viewModel.setScriptsAllowed(title, title !in state.scriptsAllowed)
-                            },
+                            onScriptsToggle = { requestScriptsToggle(dict) },
                             // The dragged row follows the finger via a manual
                             // offset: give it no placement animation, or it
                             // jumps. Siblings keep animating.
                             modifier = if (isDragged) Modifier else Modifier.animateItem()
                         )
-                    }
-                }
-
-                if (disabled.isNotEmpty()) {
-                    item(key = "disabled-header") {
-                        PreferenceGroupHeader(
-                            title = "Disabled",
-                            subtitle = "Turn one back on to return it to the priority list"
-                        )
-                    }
-                    items(disabled, key = { it.storagePath }) { dict ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem()
-                        ) {
-                            DictionaryRowContent(
-                                dict = dict,
-                                dragHandle = null,
-                                onToggle = { viewModel.setEnabled(dict.storagePath, it) },
-                                onDelete = { pendingDelete = dict },
-                                scriptsOn = dictTitle(dict) in state.scriptsAllowed,
-                                onScriptsToggle = {
-                                    val title = dictTitle(dict)
-                                    viewModel.setScriptsAllowed(title, title !in state.scriptsAllowed)
-                                }
-                            )
-                        }
                     }
                 }
             }
@@ -532,6 +533,34 @@ private fun DictionariesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingScripts?.let { dict ->
+        AlertDialog(
+            onDismissRequest = { pendingScripts = null },
+            title = { Text("Enable JavaScript for ${dict.name}?") },
+            text = {
+                Text(
+                    "This trusts the dictionary's scripts and runs them when its entries are shown. " +
+                        "Only enable this for dictionaries you trust."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingScripts = null
+                        viewModel.setScriptsAllowed(dictTitle(dict), true)
+                    }
+                ) {
+                    Text("Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingScripts = null }) {
                     Text("Cancel")
                 }
             }
@@ -1293,14 +1322,37 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
     // finger, dispatch a single manager move on drop.
     var draggedId by remember { mutableStateOf<String?>(null) }
     val dragging = draggedId != null
+    // Same optimistic settling as the dictionary list: keep the dropped order
+    // until the manager round-trips back, so long moves don't snap back.
+    var settlingIds by remember { mutableStateOf<List<String>?>(null) }
 
     val localOrder = remember { mutableStateListOf<AudioSourceState>() }
-    if (draggedId == null && localOrder != sources) {
+    if (draggedId == null) {
         // Full-equality (not just ids): toggles keep their position, so an
         // id-only comparison would never pick up enable changes and the
         // switches would look dead.
-        localOrder.clear()
-        localOrder.addAll(sources)
+        val settling = settlingIds
+        if (settling != null) {
+            val propIds = sources.map { it.type.id }
+            if (propIds == settling || propIds.toSet() != settling.toSet()) {
+                localOrder.clear()
+                localOrder.addAll(sources)
+                settlingIds = null
+            } else {
+                val localById = localOrder.associateBy { it.type.id }
+                val toggleChanged = sources.any { s ->
+                    localById[s.type.id]?.enabled != s.enabled
+                }
+                if (toggleChanged) {
+                    localOrder.clear()
+                    localOrder.addAll(sources)
+                    settlingIds = null
+                }
+            }
+        } else if (localOrder != sources) {
+            localOrder.clear()
+            localOrder.addAll(sources)
+        }
     }
     val listState = rememberLazyListState()
     val latestSources by rememberUpdatedState(sources)
@@ -1342,6 +1394,7 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
                             val from = ids.indexOf(source.type.id)
                             val to = localOrder.indexOfFirst { it.type.id == source.type.id }
                             if (from >= 0 && to >= 0 && from != to) {
+                                settlingIds = localOrder.map { it.type.id }.toList()
                                 scope.launch { audioManager.move(from, to) }
                             }
                         }
