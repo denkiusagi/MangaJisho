@@ -6,6 +6,7 @@ import com.du.mangajisho.anki.AnkiSettings
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.ocr.OcrEngineManager
+import com.du.mangajisho.ui.theme.AppearanceManager
 import java.io.File
 
 class MangaJishoApp : Application() {
@@ -33,6 +34,10 @@ class MangaJishoApp : Application() {
             context = this,
             prefs = getSharedPreferences(AudioManager.PREFS_NAME, MODE_PRIVATE)
         )
+    }
+
+    val appearanceManager: AppearanceManager by lazy {
+        AppearanceManager(getSharedPreferences(AppearanceManager.PREFS_NAME, MODE_PRIVATE))
     }
 
     companion object {

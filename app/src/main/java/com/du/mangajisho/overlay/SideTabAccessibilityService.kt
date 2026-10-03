@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -35,6 +36,10 @@ import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import com.du.mangajisho.ocr.OcrResult
+import com.du.mangajisho.ui.theme.DictionaryPageTheme
+import com.du.mangajisho.ui.theme.popupPalette
+import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlin.coroutines.resume
@@ -56,6 +61,14 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var sideTabParams: WindowManager.LayoutParams? = null
     private var dragBaseX: Int? = null
     private var dragBaseY: Int? = null
+    /** True from the first move of a side-tab drag until release. */
+    private var sideTabDragging = false
+    /** X-in-circle drop target shown while the tab is dragged toward the top. */
+    private var removeTargetView: RemoveTargetView? = null
+    private var removeTargetParams: WindowManager.LayoutParams? = null
+    private var removeTargetShown = false
+    /** True while the dragged tab hovers over [removeTargetView]. */
+    private var removeTargetHot = false
     private var selectionOverlayView: SelectionOverlayView? = null
     private var selectionOverlayParams: WindowManager.LayoutParams? = null
     /**
@@ -64,10 +77,39 @@ class SideTabAccessibilityService : AccessibilityService() {
      * underneath). The view reference is kept so it can be re-attached.
      */
     private var selectionOverlayHidden = false
+    /**
+     * On-screen origin of the selection overlay window. Accessibility overlay
+     * windows are inset by the display cutout even with FLAG_LAYOUT_IN_SCREEN,
+     * so the view-local selection rect is shifted from the full-screen
+     * screenshot's coordinates by this amount; crops must compensate.
+     */
+    private var selectionOverlayOffsetX = 0
+    private var selectionOverlayOffsetY = 0
     private var dictionaryPopupView: DictionaryPopupView? = null
     private var dictionaryPopupParams: WindowManager.LayoutParams? = null
     private var popupDragBaseX: Int? = null
     private var popupDragBaseY: Int? = null
+    /** Floating resize drag bases (width/height). */
+    private var popupDragBaseWidth: Int? = null
+    private var popupDragBaseHeight: Int? = null
+    /** Raw bottom-sheet height while dragging the grabber (for the close decision). */
+    private var popupDragSheetHeight = 0
+    /** Vertical drag velocity (px/s) while dragging the grabber. */
+    private var popupDragVelocity = 0f
+    private var popupLastDragY = 0f
+    private var popupLastDragTime = 0L
+    /** Screen size cached per popup open — avoids a metrics binder call per touch move. */
+    private var screenWidthCache = 0
+    private var screenHeightCache = 0
+    /** Latest layout pending for the coalesced (frame-throttled) window relayout. */
+    private var pendingPopupParams: WindowManager.LayoutParams? = null
+    private var pendingPopupView: View? = null
+    private var relayoutPosted = false
+    /** True while the popup WebView is hidden (only the OCR field shows). */
+    private var popupCollapsed = false
+    /** The user's expanded popup size, restored when expanding/collapsing. */
+    private var popupExpandedWidth = 0
+    private var popupExpandedHeight = 0
     private var selectionLookupJob: Job? = null
     private var toastView: ToastOverlayView? = null
     private var toastParams: WindowManager.LayoutParams? = null
@@ -177,8 +219,38 @@ class SideTabAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Temporary show/hide used when re-creating the tab (size / position
+     * changes). Does not persist and does not touch any selection session.
+     */
     fun setSideTabVisible(visible: Boolean) {
         if (visible) showSideTab() else removeSideTab()
+    }
+
+    /**
+     * User-facing enable/disable (Settings switch, Quick Settings tile, and the
+     * drag-to-remove target): persists the preference, then applies it. Turning
+     * it off also closes any selection session — otherwise a session hidden via
+     * the eye toggle would be left with no way to be restored or dismissed.
+     */
+    fun setSideTabEnabled(enabled: Boolean) {
+        prefs().edit()
+            .putBoolean(KEY_SIDE_TAB, enabled)
+            .apply()
+        if (enabled) showSideTab() else disableSideTab()
+    }
+
+    /** Applies visibility, updates the persisted flag, and cleans up sessions. */
+    private fun disableSideTab() {
+        // The tab is going away: never restore it after a capture.
+        sideTabVisibleBeforeCapture = false
+        removeSideTab()
+        if (pendingAnkiScreenshot != null) {
+            // Cancels the in-flight add and dismisses the selection overlay.
+            cancelPopupScreenshotFlow()
+        } else {
+            dismissSelectionOverlay()
+        }
     }
 
     fun showSelectionOverlay(
@@ -208,7 +280,19 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onCancel = {
             (onCancel ?: { dismissSelectionOverlay() }).invoke()
         }
-        view.onConfirm = onConfirm
+        view.onConfirm = { rect ->
+            // The overlay window is inset by the display cutout (even with
+            // FLAG_LAYOUT_IN_SCREEN), so its local coordinates are shifted from
+            // the full-screen screenshot's by the window's on-screen origin.
+            // Record that offset so the crop can be aligned to the screenshot;
+            // the popup keeps using view-local coords (its own window has the
+            // same inset, so it lines up with the selection).
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            selectionOverlayOffsetX = location[0]
+            selectionOverlayOffsetY = location[1]
+            onConfirm(rect)
+        }
 
         try {
             windowManager.addView(view, params)
@@ -306,14 +390,14 @@ class SideTabAccessibilityService : AccessibilityService() {
                 }
 
                 val anchor = pendingRect
-                val crop = anchor?.let { cropToRect(frame, it) }
+                val crop = anchor?.let { cropToRect(frame, selectionToFrameRect(it)) }
                 if (crop == null) {
                     frame.recycle()
                     toast("Invalid selection")
                     return@launch
                 }
 
-                val text = runCatching { app.ocrEngineManager.recognizeText(crop) }
+                val result = runCatching { app.ocrEngineManager.recognizeText(crop) }
                     .getOrElse {
                         Log.e(TAG, "OCR failed", it)
                         frame.recycle()
@@ -324,9 +408,16 @@ class SideTabAccessibilityService : AccessibilityService() {
                 frame.recycle()
                 crop.recycle()
 
-                if (text.isBlank()) {
-                    toast("No text recognized")
-                    return@launch
+                val text = when (result) {
+                    is OcrResult.DetectionEmpty -> {
+                        toast("No text detected in the selection")
+                        return@launch
+                    }
+                    is OcrResult.EngineEmpty -> {
+                        toast("${result.engineName} found no text")
+                        return@launch
+                    }
+                    is OcrResult.Success -> result.text
                 }
                 Log.i(TAG, "OCR result: $text")
 
@@ -486,6 +577,15 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Shifts a selection-overlay-local rect into full-screen screenshot
+     * coordinates. The overlay window is inset by the display cutout, so its
+     * (0,0) is below the screenshot's; without this the crop lands too high and
+     * clips the lower part of the selection.
+     */
+    private fun selectionToFrameRect(rect: Rect): Rect =
+        Rect(rect).apply { offset(selectionOverlayOffsetX, selectionOverlayOffsetY) }
+
+    /**
      * A rendered result page plus the length (in characters) of the longest
      * matched word at the start of the looked-up text. hoshidicts returns
      * results sorted longest-match-first, so the first result's `matched` is
@@ -570,13 +670,14 @@ class SideTabAccessibilityService : AccessibilityService() {
         } else {
             null
         }
+        val theme = popupPageTheme()
         val html = ResultPageBuilder.build(
             results,
             styles,
             app.dictionaryManager::getTag,
             app.dictionaryManager::getDictionaryMeta,
-            darkMode = true,
-            backgroundColor = POPUP_BG,
+            darkMode = theme.dark,
+            backgroundColor = theme.backgroundHex,
             mediaLoader = { dictName, path ->
                 app.dictionaryManager.getMediaFile(dictName, path)
             },
@@ -591,6 +692,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /** Minimal page showing the OCR'd text when no dictionary matches. */
     private fun buildFallbackHtml(text: String): String {
+        val theme = popupPageTheme()
         return """
         <!DOCTYPE html>
         <html>
@@ -599,15 +701,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         <style>
         html, body {
             margin: 0; padding: 12px;
-            background: $POPUP_BG;
-            color: #e8e6e3;
+            background: ${theme.backgroundHex};
+            color: ${theme.textHex};
             font-family: -apple-system, 'Segoe UI', Roboto, 'Noto Sans JP', sans-serif;
             font-size: 14px;
         }
         .mj-ocr {
             font-size: 20px;
             margin-bottom: 12px;
-            color: #b0b0b0;
+            color: ${theme.mutedHex};
         }
         </style>
         </head>
@@ -619,6 +721,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         """.trimIndent()
     }
 
+    /** Resolved popup page theme (dark mode + background) from appearance settings. */
+    private fun popupPageTheme(): DictionaryPageTheme {
+        val appearance = app.appearanceManager.state.value
+        return resolveDictionaryPageTheme(this, appearance, appearance.popupUseAppBackground)
+    }
+
     private fun showDictionaryPopup(
         text: String,
         page: LookupPage,
@@ -628,31 +736,39 @@ class SideTabAccessibilityService : AccessibilityService() {
         dismissDictionaryPopup()
 
         val style = popupStyle()
-        val screenW = screenWidth()
-        val screenH = screenHeight()
+        refreshScreenSizeCache()
+        val screenW = screenWidthCache
+        val screenH = screenHeightCache
 
-        val popupWidth: Int
-        val popupHeight: Int
+        val preferences = prefs()
+        val expandedWidth: Int
+        val expandedHeight: Int
         val startX: Int
         val startY: Int
 
         if (style == POPUP_STYLE_BOTTOM_SHEET) {
-            popupWidth = screenW
-            popupHeight = (screenH * 0.65f).toInt().coerceAtLeast(dpInt(320))
+            expandedWidth = screenW
+            val frac = preferences.getFloat(KEY_POPUP_SHEET_HEIGHT, 0.65f)
+            expandedHeight = (screenH * frac).toInt()
+                .coerceIn(dpInt(SHEET_MIN_DP), (screenH * SHEET_MAX_FRAC).toInt())
             startX = 0
-            startY = screenH - popupHeight
+            startY = screenH - expandedHeight
         } else {
-            popupWidth = (screenW * 0.72f).toInt().coerceAtLeast(dpInt(300))
-            popupHeight = (screenH * 0.6f).toInt().coerceAtLeast(dpInt(320))
-            startX = ((anchor?.right ?: (screenW - popupWidth) / 2) + dpInt(8))
-                .coerceIn(0, (screenW - popupWidth).coerceAtLeast(0))
-            startY = (anchor?.top ?: (screenH - popupHeight) / 2)
-                .coerceIn(0, (screenH - popupHeight).coerceAtLeast(0))
+            val wFrac = preferences.getFloat(KEY_POPUP_FLOAT_WIDTH, 0.72f)
+            val hFrac = preferences.getFloat(KEY_POPUP_FLOAT_HEIGHT, 0.60f)
+            expandedWidth = (screenW * wFrac).toInt()
+                .coerceIn(dpInt(FLOAT_MIN_WIDTH_DP), screenW)
+            expandedHeight = (screenH * hFrac).toInt()
+                .coerceIn(dpInt(FLOAT_MIN_HEIGHT_DP), (screenH * FLOAT_MAX_FRAC).toInt())
+            startX = ((anchor?.right ?: (screenW - expandedWidth) / 2) + dpInt(8))
+                .coerceIn(0, (screenW - expandedWidth).coerceAtLeast(0))
+            startY = (anchor?.top ?: (screenH - expandedHeight) / 2)
+                .coerceIn(0, (screenH - expandedHeight).coerceAtLeast(0))
         }
 
         val params = WindowManager.LayoutParams(
-            popupWidth,
-            popupHeight,
+            expandedWidth,
+            expandedHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -663,12 +779,24 @@ class SideTabAccessibilityService : AccessibilityService() {
             y = startY
         }
 
-        val bottomSheetBaseY = startY
+        popupCollapsed = false
+        popupExpandedWidth = expandedWidth
+        popupExpandedHeight = expandedHeight
 
-        val view = DictionaryPopupView(this)
+        val theme = popupPageTheme()
+        val view = DictionaryPopupView(
+            this,
+            popupPalette(theme.scheme),
+            roundTopOnly = style == POPUP_STYLE_BOTTOM_SHEET,
+            resizable = style != POPUP_STYLE_BOTTOM_SHEET,
+            outline = app.appearanceManager.state.value.dictionaryOutline
+        )
+        if (style != POPUP_STYLE_BOTTOM_SHEET) {
+            view.setResizeEnabled(!preferences.getBoolean(KEY_POPUP_FLOAT_LOCK, false))
+        }
         view.setOcrText(text)
         view.setSelectionBarVisible(
-            prefs().getBoolean(KEY_POPUP_SHOW_BAR, true)
+            preferences.getBoolean(KEY_POPUP_SHOW_BAR, true)
         )
         view.showOcrWord(initialAnchor, page.matchedLength)
         view.onAnchorChanged = { index, remainder -> scheduleWordLookup(index, remainder) }
@@ -695,37 +823,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onAudioDebugPlay = { entry, sourceId, index ->
             handleAudioDebugPlay(entry, sourceId, index)
         }
-        view.onDrag = { deltaX, deltaY ->
-            val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
-            val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
-            if (style == POPUP_STYLE_BOTTOM_SHEET) {
-                // Pull down only; never above the base position.
-                params.y = (baseY + deltaY).coerceIn(bottomSheetBaseY, screenH)
-            } else {
-                params.x = baseX + deltaX
-                params.y = baseY + deltaY
-            }
-            try {
-                windowManager.updateViewLayout(view, params)
-            } catch (_: Exception) {
-            }
-        }
-        view.onDragEnd = {
-            if (style == POPUP_STYLE_BOTTOM_SHEET) {
-                val dragged = params.y - bottomSheetBaseY
-                if (dragged > popupHeight * 0.25f) {
-                    dismissDictionaryPopup()
-                } else {
-                    params.y = bottomSheetBaseY
-                    try {
-                        windowManager.updateViewLayout(view, params)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            popupDragBaseX = null
-            popupDragBaseY = null
-        }
+        view.onGrabberTap = { togglePopupCollapsed() }
+        view.onDragStart = { popupDragVelocity = 0f; popupLastDragTime = 0L }
+        view.onDrag = { deltaX, deltaY -> handlePopupDrag(deltaX, deltaY) }
+        view.onDragEnd = { handlePopupDragEnd() }
+        view.onResize = { deltaX, deltaY -> handleFloatingResize(deltaX, deltaY) }
+        view.onResizeEnd = { handleFloatingResizeEnd() }
         view.loadHtml(page.html)
 
         try {
@@ -735,6 +838,225 @@ class SideTabAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to add dictionary popup", e)
         }
+    }
+
+    /**
+     * Header drag. Floating windows move freely; bottom sheets resize from the
+     * top edge. Dragging a sheet down to roughly the OCR-field height snaps to
+     * the hidden (sentence-only) state and lowers further to close.
+     */
+    private fun handlePopupDrag(deltaX: Int, deltaY: Int) {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        val screenH = cachedScreenHeight()
+        if (popupStyle() == POPUP_STYLE_BOTTOM_SHEET) {
+            val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
+            val raw = (screenH - baseY) - deltaY
+            if (raw == popupDragSheetHeight) return
+            popupDragSheetHeight = raw
+            trackPopupDragVelocity((baseY + deltaY).toFloat())
+            val collapsedH = view.collapsedHeightPx()
+            val hideZone = dragHideEnabled() && raw <= collapsedH + dpInt(HIDE_SNAP_DP)
+            view.setCollapsed(hideZone)
+            val newHeight: Int
+            val newY: Int
+            if (hideZone) {
+                // Pin the sheet at sentence height but slide it down, so lowering
+                // past the sentence row reads as "keep going to close".
+                val sink = (collapsedH - raw).coerceAtLeast(0)
+                newHeight = collapsedH
+                newY = (screenH - collapsedH) + sink
+            } else {
+                newHeight = raw.coerceIn(dpInt(HEADER_MIN_DP), (screenH * SHEET_MAX_FRAC).toInt())
+                newY = screenH - newHeight
+            }
+            if (newHeight == params.height && newY == params.y) return
+            params.height = newHeight
+            params.y = newY
+        } else {
+            val baseX = popupDragBaseX ?: params.x.also { popupDragBaseX = it }
+            val baseY = popupDragBaseY ?: params.y.also { popupDragBaseY = it }
+            val newX = baseX + deltaX
+            val newY = baseY + deltaY
+            if (newX == params.x && newY == params.y) return
+            params.x = newX
+            params.y = newY
+        }
+        updatePopupLayout(view, params)
+    }
+
+    /**
+     * Exponential-moving-average of the grabber's screen-y velocity, used to
+     * tell a flick (dismiss) apart from a slow resize. [currentY] is the top
+     * edge implied by the drag delta.
+     */
+    private fun trackPopupDragVelocity(currentY: Float) {
+        val now = System.nanoTime()
+        val last = popupLastDragTime
+        popupLastDragTime = now
+        if (last == 0L) {
+            popupLastDragY = currentY
+            return
+        }
+        val dt = (now - last) / 1_000_000_000f
+        if (dt <= 0f) return
+        val instant = (currentY - popupLastDragY) / dt
+        popupLastDragY = currentY
+        popupDragVelocity = popupDragVelocity * 0.7f + instant * 0.3f
+    }
+
+    /**
+     * Finalises a header drag. The sheet behaves like a normal bottom sheet:
+     * a deliberate fast downward swipe dismisses it, while a slow drag only
+     * resizes it (dragged below the minimum it pops back rather than closing).
+     * Releasing at the sentence height snaps to the hidden state when that is
+     * enabled, otherwise back to the minimum size.
+     */
+    private fun handlePopupDragEnd() {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        val screenH = cachedScreenHeight()
+        if (popupStyle() == POPUP_STYLE_BOTTOM_SHEET) {
+            val raw = popupDragSheetHeight
+            val collapsedH = view.collapsedHeightPx()
+            val hideEnabled = dragHideEnabled()
+            val distance = view.height - raw
+            val velocity = popupDragVelocity
+            val swipeDismiss = distance > dpInt(SHEET_DISMISS_DIST_DP) &&
+                velocity > SHEET_DISMISS_VELOCITY
+            if (swipeDismiss) {
+                dismissDictionaryPopup()
+                return
+            }
+            when {
+                hideEnabled && raw <= collapsedH + dpInt(HIDE_SNAP_DP) -> {
+                    popupCollapsed = true
+                    view.setCollapsed(true)
+                    params.height = collapsedH
+                    params.y = screenH - collapsedH
+                }
+                else -> {
+                    popupCollapsed = false
+                    view.setCollapsed(false)
+                    val h = raw.coerceIn(dpInt(SHEET_MIN_DP), (screenH * SHEET_MAX_FRAC).toInt())
+                    params.height = h
+                    params.y = screenH - h
+                    popupExpandedHeight = h
+                    prefs().edit()
+                        .putFloat(KEY_POPUP_SHEET_HEIGHT, h.toFloat() / screenH)
+                        .apply()
+                }
+            }
+            updatePopupLayout(view, params)
+        }
+        popupDragBaseX = null
+        popupDragBaseY = null
+        popupDragSheetHeight = 0
+        popupDragVelocity = 0f
+    }
+
+    /** Grabber tap: hide/show the WebView, keeping only the sentence section. */
+    private fun togglePopupCollapsed() {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        val screenH = cachedScreenHeight()
+        val collapsedH = view.collapsedHeightPx()
+        val collapse = !popupCollapsed
+        view.setCollapsed(collapse)
+        popupCollapsed = collapse
+        val h = if (collapse) collapsedH else popupExpandedHeight
+        params.height = h
+        if (popupStyle() == POPUP_STYLE_BOTTOM_SHEET) {
+            params.y = screenH - h
+        } else {
+            params.y = params.y.coerceIn(0, (screenH - h).coerceAtLeast(0))
+        }
+        updatePopupLayout(view, params)
+    }
+
+    /** Bottom-edge resize for the floating window (disabled by the lock setting). */
+    private fun handleFloatingResize(deltaX: Int, deltaY: Int) {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        if (popupStyle() == POPUP_STYLE_BOTTOM_SHEET) return
+        if (popupCollapsed) return
+        if (prefs().getBoolean(KEY_POPUP_FLOAT_LOCK, false)) return
+        val screenW = cachedScreenWidth()
+        val screenH = cachedScreenHeight()
+        val baseW = popupDragBaseWidth ?: params.width.also { popupDragBaseWidth = it }
+        val baseH = popupDragBaseHeight ?: params.height.also { popupDragBaseHeight = it }
+        val newW = (baseW + deltaX).coerceIn(dpInt(FLOAT_MIN_WIDTH_DP), screenW)
+        val newH = (baseH + deltaY)
+            .coerceIn(dpInt(FLOAT_MIN_HEIGHT_DP), (screenH * FLOAT_MAX_FRAC).toInt())
+        val newX = params.x.coerceIn(0, (screenW - newW).coerceAtLeast(0))
+        val newY = params.y.coerceIn(0, (screenH - newH).coerceAtLeast(0))
+        if (newW == params.width && newH == params.height &&
+            newX == params.x && newY == params.y
+        ) {
+            return
+        }
+        params.width = newW
+        params.height = newH
+        params.x = newX
+        params.y = newY
+        updatePopupLayout(view, params)
+    }
+
+    /** Persists the floating window size chosen with the bottom handle. */
+    private fun handleFloatingResizeEnd() {
+        val params = dictionaryPopupParams ?: return
+        if (popupStyle() != POPUP_STYLE_BOTTOM_SHEET) {
+            popupExpandedWidth = params.width
+            popupExpandedHeight = params.height
+            val screenW = cachedScreenWidth()
+            val screenH = cachedScreenHeight()
+            prefs().edit()
+                .putFloat(KEY_POPUP_FLOAT_WIDTH, params.width.toFloat() / screenW)
+                .putFloat(KEY_POPUP_FLOAT_HEIGHT, params.height.toFloat() / screenH)
+                .apply()
+        }
+        popupDragBaseWidth = null
+        popupDragBaseHeight = null
+    }
+
+    /**
+     * Coalesces touch-move layout updates to at most one [WindowManager]
+     * relayout per display frame. Touch events arrive faster than frames and
+     * each relayout re-measures the whole WebView inside the window, so
+     * committing every move made dragging feel laggy; instead the latest
+     * params are latched and applied once the next frame is ready.
+     */
+    private fun updatePopupLayout(view: View, params: WindowManager.LayoutParams) {
+        if (pendingPopupView !== view) {
+            pendingPopupView = view
+            pendingPopupParams = params
+        }
+        pendingPopupView = view
+        pendingPopupParams = params
+        if (relayoutPosted) return
+        relayoutPosted = true
+        Choreographer.getInstance().postFrameCallback(relayoutFrameCallback)
+    }
+
+    private val relayoutFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            relayoutPosted = false
+            val view = pendingPopupView ?: return
+            val params = pendingPopupParams ?: return
+            pendingPopupView = null
+            pendingPopupParams = null
+            try {
+                windowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Cancels any latched relayout and applies no more updates. */
+    private fun cancelPendingPopupLayout() {
+        pendingPopupView = null
+        pendingPopupParams = null
+        relayoutPosted = false
     }
 
     /**
@@ -951,7 +1273,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             try {
                 val frame = captureScreenFrame()
                 if (frame != null) {
-                    val crop = cropToScreenshot(frame, rect)
+                    val crop = cropToScreenshot(frame, selectionToFrameRect(rect))
                     frame.recycle()
                     if (crop != null) {
                         val screenshotSettings = app.ankiManager.settings.value
@@ -1109,9 +1431,10 @@ class SideTabAccessibilityService : AccessibilityService() {
                         )
                     }
                 }
+                val theme = popupPageTheme()
                 val html = com.du.mangajisho.audio.AudioDebugPageBuilder.build(
                     expression, reading, entryIndex, debugSources,
-                    darkMode = true, backgroundColor = POPUP_BG
+                    darkMode = theme.dark, backgroundColor = theme.backgroundHex
                 )
                 dictionaryPopupView?.showDebug(html)
             } catch (e: Throwable) {
@@ -1164,6 +1487,16 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Applies the floating-window size lock to an open popup (Settings toggle). */
+    fun setPopupResizeLocked(locked: Boolean) {
+        dictionaryPopupView?.setResizeEnabled(!locked)
+    }
+
+    /** Applies the outline toggle to an open popup (Settings toggle). */
+    fun setPopupOutlineEnabled(enabled: Boolean) {
+        dictionaryPopupView?.setOutlineEnabled(enabled)
+    }
+
     private fun dismissDictionaryPopup() {
         selectionLookupJob?.cancel()
         selectionLookupJob = null
@@ -1172,6 +1505,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAnkiGen++
         popupAnkiStates = emptyMap()
         popupHiddenForScreenshot = false
+        popupCollapsed = false
+        popupDragBaseX = null
+        popupDragBaseY = null
+        popupDragBaseWidth = null
+        popupDragBaseHeight = null
+        popupDragSheetHeight = 0
+        cancelPendingPopupLayout()
         dictionaryPopupView?.let { view ->
             try {
                 windowManager.removeView(view)
@@ -1427,22 +1767,39 @@ class SideTabAccessibilityService : AccessibilityService() {
             y = ((screenHeight - tabSize) * yFraction).toInt()
         }
 
+        // Create the remove target first so it layers below the tab.
+        ensureRemoveTarget()
+
         val view = SideTabView(this)
         view.setEdge(onRightEdge)
         view.onTap = {
             handleSideTabTap()
         }
         view.onDrag = { deltaX, deltaY ->
-            val baseX = dragBaseX ?: params.x.also { dragBaseX = it }
-            val baseY = dragBaseY ?: params.y.also { dragBaseY = it }
+            if (!sideTabDragging) {
+                sideTabDragging = true
+                dragBaseX = params.x
+                dragBaseY = params.y
+            }
+            val baseX = dragBaseX ?: params.x
+            val baseY = dragBaseY ?: params.y
             params.x = baseX + deltaX
             params.y = baseY + deltaY
             windowManager.updateViewLayout(view, params)
+            updateRemoveTargetForDrag(params, screenWidth, screenHeight, tabSize)
         }
         view.onDragEnd = {
+            sideTabDragging = false
             dragBaseX = null
             dragBaseY = null
-            snapToEdge(params, screenWidth, screenHeight, tabSize)
+            val remove = removeTargetHot
+            hideRemoveTarget()
+            if (remove) {
+                setSideTabEnabled(false)
+                toast("Side tab turned off")
+            } else {
+                snapToEdge(params, screenWidth, screenHeight, tabSize)
+            }
         }
 
         try {
@@ -1452,6 +1809,117 @@ class SideTabAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             // no-op: overlay window could not be created
         }
+    }
+
+    /**
+     * Shows the drop target once the dragged tab reaches the upper part of the
+     * screen and highlights it while the tab hovers over the circle. Keeping it
+     * out of the way until then leaves ordinary edge repositioning uncluttered.
+     */
+    private fun updateRemoveTargetForDrag(
+        params: WindowManager.LayoutParams,
+        screenWidth: Int,
+        screenHeight: Int,
+        tabSize: Int
+    ) {
+        val centerX = params.x + tabSize / 2f
+        val centerY = params.y + tabSize / 2f
+        if (centerY > screenHeight * REMOVE_TARGET_REVEAL_FRAC) {
+            hideRemoveTarget()
+            return
+        }
+        showRemoveTarget()
+        val targetSize = dpInt(RemoveTargetView.SIZE_DP)
+        val targetCx = screenWidth / 2f
+        val targetCy = dpInt(RemoveTargetView.MARGIN_DP) + targetSize / 2f
+        val dx = centerX - targetCx
+        val dy = centerY - targetCy
+        val distance = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        val hot = distance <= targetSize / 2f * REMOVE_TARGET_HOT_FACTOR
+        if (hot != removeTargetHot) {
+            removeTargetHot = hot
+            removeTargetView?.setHot(hot)
+        }
+    }
+
+    private fun ensureRemoveTarget() {
+        if (removeTargetView != null) return
+        val size = dpInt(RemoveTargetView.SIZE_DP)
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dpInt(RemoveTargetView.MARGIN_DP)
+        }
+        val view = RemoveTargetView(this)
+        view.visibility = View.GONE
+        try {
+            windowManager.addView(view, params)
+            removeTargetView = view
+            removeTargetParams = params
+        } catch (_: Exception) {
+            // no-op: overlay window could not be created
+        }
+    }
+
+    /** Makes the target visible; on the first reveal it is raised above the tab. */
+    private fun showRemoveTarget() {
+        if (removeTargetShown) return
+        ensureRemoveTarget()
+        val view = removeTargetView ?: return
+        bringRemoveTargetToFront()
+        view.setHot(false)
+        view.visibility = View.VISIBLE
+        removeTargetHot = false
+        removeTargetShown = true
+    }
+
+    private fun hideRemoveTarget() {
+        if (!removeTargetShown) return
+        removeTargetView?.setHot(false)
+        removeTargetView?.visibility = View.GONE
+        removeTargetHot = false
+        removeTargetShown = false
+    }
+
+    /**
+     * Re-adds the target so it sits above the (possibly active) selection
+     * overlay. The dragged tab window is untouched, so the gesture continues.
+     */
+    private fun bringRemoveTargetToFront() {
+        val view = removeTargetView ?: return
+        val params = removeTargetParams ?: return
+        try {
+            windowManager.removeView(view)
+        } catch (_: Exception) {
+            return
+        }
+        try {
+            windowManager.addView(view, params)
+        } catch (_: Exception) {
+            removeTargetView = null
+            removeTargetParams = null
+        }
+    }
+
+    private fun removeRemoveTarget() {
+        removeTargetView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        removeTargetView = null
+        removeTargetParams = null
+        removeTargetShown = false
+        removeTargetHot = false
     }
 
     private fun snapToEdge(
@@ -1498,6 +1966,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         sideTabParams = null
         dragBaseX = null
         dragBaseY = null
+        sideTabDragging = false
+        removeRemoveTarget()
     }
 
     private fun screenWidth(): Int {
@@ -1518,10 +1988,28 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Refreshes the per-popup screen-size cache (one metrics call per open). */
+    private fun refreshScreenSizeCache() {
+        screenWidthCache = screenWidth()
+        screenHeightCache = screenHeight()
+    }
+
+    /** Cached width while a popup is open; falls back to live metrics when unknown. */
+    private fun cachedScreenWidth(): Int =
+        screenWidthCache.takeIf { it > 0 } ?: screenWidth()
+
+    /** Cached height while a popup is open; falls back to live metrics when unknown. */
+    private fun cachedScreenHeight(): Int =
+        screenHeightCache.takeIf { it > 0 } ?: screenHeight()
+
     private fun dpInt(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun popupStyle(): String =
         prefs().getString(KEY_POPUP_STYLE, POPUP_STYLE_FLOATING) ?: POPUP_STYLE_FLOATING
+
+    /** Whether lowering the bottom sheet past the sentence row hides it. */
+    private fun dragHideEnabled(): Boolean =
+        prefs().getBoolean(KEY_POPUP_DRAG_HIDE, true)
 
     /**
      * Service feedback via our own always-on-top chip. System toasts are
@@ -1578,13 +2066,39 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
         const val KEY_POPUP_STYLE = "popup_style"
         const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
+        /** When false, lowering the sheet resizes but never enters the hidden state. */
+        const val KEY_POPUP_DRAG_HIDE = "popup_drag_hide"
+        /** Remembered bottom-sheet height / floating size (fractions of the screen). */
+        const val KEY_POPUP_SHEET_HEIGHT = "popup_sheet_height"
+        const val KEY_POPUP_FLOAT_WIDTH = "popup_float_width"
+        const val KEY_POPUP_FLOAT_HEIGHT = "popup_float_height"
+        /** When true the floating window's bottom resize handle is disabled. */
+        const val KEY_POPUP_FLOAT_LOCK = "popup_float_resize_locked"
         const val KEY_SELECTION_SHOW_CONFIRM = "selection_show_confirm"
         const val KEY_SELECTION_TAP_OUTSIDE_CLOSE = "selection_tap_outside_close"
         const val KEY_DEBUG_INSPECTOR = "debug_window_inspector"
         const val POPUP_STYLE_FLOATING = "floating"
         const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"
 
-        private const val POPUP_BG = "#1E1E1E"
+        // Popup sizing bounds.
+        private const val SHEET_MAX_FRAC = 0.92f
+        private const val SHEET_MIN_DP = 180
+        private const val HEADER_MIN_DP = 56
+        /** Dragging a sheet within this many dp of the sentence row = hidden. */
+        private const val HIDE_SNAP_DP = 20
+        /** A downward flick past this distance (dp) dismisses the sheet. */
+        private const val SHEET_DISMISS_DIST_DP = 80
+        /** And must exceed this downward velocity (px/s) to count as a flick. */
+        private const val SHEET_DISMISS_VELOCITY = 1200f
+        private const val FLOAT_MIN_WIDTH_DP = 220
+        private const val FLOAT_MIN_HEIGHT_DP = 180
+        private const val FLOAT_MAX_FRAC = 0.95f
+
+        /** Reveal the drag-to-remove target once the tab enters the top 45%. */
+        private const val REMOVE_TARGET_REVEAL_FRAC = 0.45f
+        /** Drop radius as a multiple of the window radius (slight leniency). */
+        private const val REMOVE_TARGET_HOT_FACTOR = 0.9f
+
         private const val DEBUG_FAB_DP = 56
         private const val PERMISSION_TIMEOUT_MS = 20_000L
         private const val HIDE_SETTLE_MS = 150L

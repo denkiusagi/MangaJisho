@@ -25,9 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ScrollableTabRow
@@ -36,10 +34,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
@@ -48,7 +44,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +77,14 @@ import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.NoteGuiMode
 import com.du.mangajisho.anki.OverwriteMode
+import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
+import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
+import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -188,320 +191,241 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Enable + connection ------------------------------------------------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Enable Anki integration") },
-                        supportingContent = { Text("Show add buttons in dictionary results") },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.enable,
-                                onCheckedChange = { update(settings.copy(enable = it)) }
-                            )
-                        }
+            PreferenceGroupHeader("Connection")
+            SwitchPreferenceRow(
+                title = "Enable Anki integration",
+                subtitle = "Show add buttons in dictionary results",
+                checked = settings.enable,
+                onCheckedChange = { update(settings.copy(enable = it)) }
+            )
+            PreferenceContentRow(title = "Backend") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        AnkiBackendKind.ANKIDROID to "AnkiDroid",
+                        AnkiBackendKind.ANKICONNECT to "AnkiConnect"
                     )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Backend", style = MaterialTheme.typography.titleSmall)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val options = listOf(
-                                AnkiBackendKind.ANKIDROID to "AnkiDroid",
-                                AnkiBackendKind.ANKICONNECT to "AnkiConnect"
-                            )
-                            options.forEachIndexed { index, (value, label) ->
-                                SegmentedButton(
-                                    selected = settings.backend == value,
-                                    onClick = { update(settings.copy(backend = value)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                    icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
-                                ) {
-                                    Text(label, maxLines = 1)
-                                }
-                            }
-                        }
-                        if (settings.backend != AnkiBackendKind.ANKIDROID) {
-                            OutlinedTextField(
-                                value = settings.server,
-                                onValueChange = { update(settings.copy(server = it)) },
-                                label = { Text("AnkiConnect server") },
-                                placeholder = { Text("http://127.0.0.1:8765") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            var showKey by remember { mutableStateOf(false) }
-                            OutlinedTextField(
-                                value = settings.apiKey,
-                                onValueChange = { update(settings.copy(apiKey = it)) },
-                                label = { Text("API key (optional)") },
-                                singleLine = true,
-                                visualTransformation = if (showKey) {
-                                    VisualTransformation.None
-                                } else {
-                                    PasswordVisualTransformation()
-                                },
-                                trailingIcon = {
-                                    OutlinedButton(onClick = { showKey = !showKey }) {
-                                        Text(if (showKey) "Hide" else "Show")
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            AnkiDroidAccessRow()
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalButton(
-                                onClick = { scope.launch { manager.testConnection() } },
-                                enabled = !status.checking
-                            ) {
-                                Text(if (status.checking) "Testing…" else "Test connection")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                status.message
-                                    ?: if (status.connected) "Connected" else "Not tested",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (status.connected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.backend == value,
+                            onClick = { update(settings.copy(backend = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
+                        ) {
+                            Text(label, maxLines = 1)
                         }
                     }
                 }
             }
-
-            // Card setup (sub-screen) ------------------------------------------------
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { showCardSetup = true }
-            ) {
-                ListItem(
-                    headlineContent = { Text("Card setup") },
-                    supportingContent = {
-                        Text(
-                            "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
-                                "decks, models, fields and overwrite rules"
-                        )
-                    },
-                    trailingContent = {
-                        Icon(
-                            Icons.Filled.KeyboardArrowRight,
-                            contentDescription = null
-                        )
-                    }
-                )
-            }
-
-            // Field templates (sub-screen) -------------------------------------------
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { showTemplates = true }
-            ) {
-                ListItem(
-                    headlineContent = { Text("Field templates") },
-                    supportingContent = {
-                        Text(
-                            if (settings.fieldTemplate.isBlank()) {
-                                "Yomitan default Handlebars source"
-                            } else {
-                                "Custom Handlebars source"
-                            }
-                        )
-                    },
-                    trailingContent = {
-                        Icon(
-                            Icons.Filled.KeyboardArrowRight,
-                            contentDescription = null
-                        )
-                    }
-                )
-            }
-
-            // Screenshot (sub-screen) -----------------------------------------------
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { showScreenshot = true }
-            ) {
-                ListItem(
-                    headlineContent = { Text("Screenshot") },
-                    supportingContent = {
-                        Text(screenshotSummary(settings))
-                    },
-                    trailingContent = {
-                        Icon(
-                            Icons.Filled.KeyboardArrowRight,
-                            contentDescription = null
-                        )
-                    }
-                )
-            }
-
-            // Duplicates ------------------------------------------------------------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Check for duplicates") },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.checkForDuplicates,
-                                onCheckedChange = { update(settings.copy(checkForDuplicates = it)) }
-                            )
-                        }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Duplicate scope", style = MaterialTheme.typography.titleSmall)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val options = listOf(
-                                DuplicateScope.COLLECTION to "Collection",
-                                DuplicateScope.DECK to "Deck",
-                                DuplicateScope.DECK_ROOT to "Deck root"
-                            )
-                            options.forEachIndexed { index, (value, label) ->
-                                SegmentedButton(
-                                    selected = settings.duplicateScope == value,
-                                    onClick = { update(settings.copy(duplicateScope = value)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                    icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
-                                ) {
-                                    Text(label, maxLines = 1)
-                                }
-                            }
-                        }
-                        Text("When a duplicate is found", style = MaterialTheme.typography.titleSmall)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val options = listOf(
-                                DuplicateBehavior.NEW to "Add new",
-                                DuplicateBehavior.OVERWRITE to "Overwrite",
-                                DuplicateBehavior.PREVENT to "Prevent"
-                            )
-                            options.forEachIndexed { index, (value, label) ->
-                                SegmentedButton(
-                                    selected = settings.duplicateBehavior == value,
-                                    onClick = { update(settings.copy(duplicateBehavior = value)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                    icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
-                                ) {
-                                    Text(label, maxLines = 1)
-                                }
-                            }
-                        }
-                        ListItem(
-                            headlineContent = { Text("Check all note types") },
-                            supportingContent = { Text("Otherwise only duplicates of the same model count") },
-                            trailingContent = {
-                                Switch(
-                                    checked = settings.checkAllModels,
-                                    onCheckedChange = { update(settings.copy(checkAllModels = it)) }
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Tags -------------------------------------------------------------------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Card tags", style = MaterialTheme.typography.titleMedium)
+            if (settings.backend != AnkiBackendKind.ANKIDROID) {
+                PreferenceContentRow(title = "AnkiConnect server") {
                     OutlinedTextField(
-                        value = settings.tags.joinToString(", "),
-                        onValueChange = { raw ->
-                            update(
-                                settings.copy(
-                                    tags = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                                )
-                            )
-                        },
-                        label = { Text("Tags (comma-separated)") },
+                        value = settings.server,
+                        onValueChange = { update(settings.copy(server = it)) },
+                        label = { Text("Server") },
+                        placeholder = { Text("http://127.0.0.1:8765") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("Tag display in results", style = MaterialTheme.typography.titleSmall)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf(
-                            DisplayTagsAndFlags.NEVER to "Never",
-                            DisplayTagsAndFlags.ALWAYS to "Always",
-                            DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
-                        )
-                        options.forEachIndexed { index, (value, label) ->
-                            SegmentedButton(
-                                selected = settings.displayTagsAndFlags == value,
-                                onClick = { update(settings.copy(displayTagsAndFlags = value)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
-                            ) {
-                                Text(label, maxLines = 1)
+                    Spacer(Modifier.height(8.dp))
+                    var showKey by remember { mutableStateOf(false) }
+                    OutlinedTextField(
+                        value = settings.apiKey,
+                        onValueChange = { update(settings.copy(apiKey = it)) },
+                        label = { Text("API key (optional)") },
+                        singleLine = true,
+                        visualTransformation = if (showKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            OutlinedButton(onClick = { showKey = !showKey }) {
+                                Text(if (showKey) "Hide" else "Show")
                             }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                PreferenceContentRow(title = "AnkiDroid access") {
+                    AnkiDroidAccessRow()
+                }
+            }
+            PreferenceActionRow {
+                FilledTonalButton(
+                    onClick = { scope.launch { manager.testConnection() } },
+                    enabled = !status.checking
+                ) {
+                    Text(if (status.checking) "Testing…" else "Test connection")
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    status.message
+                        ?: if (status.connected) "Connected" else "Not tested",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (status.connected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.secondaryItemAlpha()
+                )
+            }
+            PreferenceGroupSpacer()
+
+            // Card setup (sub-screen) ------------------------------------------------
+            PreferenceGroupHeader("Card")
+            NavigationPreferenceRow(
+                title = "Card setup",
+                subtitle = "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
+                    "decks, models, fields and overwrite rules",
+                onClick = { showCardSetup = true }
+            )
+
+            // Field templates (sub-screen) -------------------------------------------
+            NavigationPreferenceRow(
+                title = "Field templates",
+                subtitle = if (settings.fieldTemplate.isBlank()) {
+                    "Yomitan default Handlebars source"
+                } else {
+                    "Custom Handlebars source"
+                },
+                onClick = { showTemplates = true }
+            )
+
+            // Screenshot (sub-screen) -----------------------------------------------
+            NavigationPreferenceRow(
+                title = "Screenshot",
+                subtitle = screenshotSummary(settings),
+                onClick = { showScreenshot = true }
+            )
+            PreferenceGroupSpacer()
+
+            // Duplicates ------------------------------------------------------------
+            PreferenceGroupHeader("Duplicates")
+            SwitchPreferenceRow(
+                title = "Check for duplicates",
+                checked = settings.checkForDuplicates,
+                onCheckedChange = { update(settings.copy(checkForDuplicates = it)) }
+            )
+            PreferenceContentRow(title = "Duplicate scope") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        DuplicateScope.COLLECTION to "Collection",
+                        DuplicateScope.DECK to "Deck",
+                        DuplicateScope.DECK_ROOT to "Deck root"
+                    )
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.duplicateScope == value,
+                            onClick = { update(settings.copy(duplicateScope = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
+                        ) {
+                            Text(label, maxLines = 1)
                         }
                     }
                 }
             }
+            PreferenceContentRow(title = "When a duplicate is found") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        DuplicateBehavior.NEW to "Add new",
+                        DuplicateBehavior.OVERWRITE to "Overwrite",
+                        DuplicateBehavior.PREVENT to "Prevent"
+                    )
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.duplicateBehavior == value,
+                            onClick = { update(settings.copy(duplicateBehavior = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            SwitchPreferenceRow(
+                title = "Check all note types",
+                subtitle = "Otherwise only duplicates of the same model count",
+                checked = settings.checkAllModels,
+                onCheckedChange = { update(settings.copy(checkAllModels = it)) }
+            )
+            PreferenceGroupSpacer()
+
+            // Tags -------------------------------------------------------------------
+            PreferenceGroupHeader("Tags")
+            PreferenceContentRow(title = "Card tags") {
+                OutlinedTextField(
+                    value = settings.tags.joinToString(", "),
+                    onValueChange = { raw ->
+                        update(
+                            settings.copy(
+                                tags = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            )
+                        )
+                    },
+                    label = { Text("Tags (comma-separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            PreferenceContentRow(title = "Tag display in results") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        DisplayTagsAndFlags.NEVER to "Never",
+                        DisplayTagsAndFlags.ALWAYS to "Always",
+                        DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
+                    )
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.displayTagsAndFlags == value,
+                            onClick = { update(settings.copy(displayTagsAndFlags = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            PreferenceGroupSpacer()
 
             // Advanced ---------------------------------------------------------------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Suspend new cards") },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.suspendNewCards,
-                                onCheckedChange = { update(settings.copy(suspendNewCards = it)) }
-                            )
-                        }
+            PreferenceGroupHeader("Advanced")
+            SwitchPreferenceRow(
+                title = "Suspend new cards",
+                checked = settings.suspendNewCards,
+                onCheckedChange = { update(settings.copy(suspendNewCards = it)) }
+            )
+            SwitchPreferenceRow(
+                title = "Sync after adding",
+                subtitle = "Force Anki sync after each note",
+                checked = settings.forceSync,
+                onCheckedChange = { update(settings.copy(forceSync = it)) }
+            )
+            PreferenceContentRow(title = "Note viewer") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = listOf(
+                        NoteGuiMode.BROWSE to "Browse",
+                        NoteGuiMode.EDIT to "Edit"
                     )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        headlineContent = { Text("Sync after adding") },
-                        supportingContent = { Text("Force Anki sync after each note") },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.forceSync,
-                                onCheckedChange = { update(settings.copy(forceSync = it)) }
-                            )
-                        }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Note viewer", style = MaterialTheme.typography.titleSmall)
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            val options = listOf(
-                                NoteGuiMode.BROWSE to "Browse",
-                                NoteGuiMode.EDIT to "Edit"
-                            )
-                            options.forEachIndexed { index, (value, label) ->
-                                SegmentedButton(
-                                    selected = settings.noteGuiMode == value,
-                                    onClick = { update(settings.copy(noteGuiMode = value)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                    icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
-                                ) {
-                                    Text(label)
-                                }
-                            }
+                    options.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = settings.noteGuiMode == value,
+                            onClick = { update(settings.copy(noteGuiMode = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
+                        ) {
+                            Text(label)
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -525,78 +449,57 @@ private fun ScreenshotScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Prompt in the app dictionary") },
-                        supportingContent = {
-                            Text("Pick a screen region when adding from the Search tab")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.screenshotPromptInApp,
-                                onCheckedChange = {
-                                    onUpdate(settings.copy(screenshotPromptInApp = it))
-                                }
-                            )
-                        }
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    ListItem(
-                        headlineContent = { Text("Prompt in the popup dictionary") },
-                        supportingContent = {
-                            Text("Pick a screen region when adding from the floating popup")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.screenshotPromptInPopup,
-                                onCheckedChange = {
-                                    onUpdate(settings.copy(screenshotPromptInPopup = it))
-                                }
-                            )
-                        }
-                    )
+            PreferenceGroupHeader("Region prompt")
+            SwitchPreferenceRow(
+                title = "Prompt in the app dictionary",
+                subtitle = "Pick a screen region when adding from the Search tab",
+                checked = settings.screenshotPromptInApp,
+                onCheckedChange = {
+                    onUpdate(settings.copy(screenshotPromptInApp = it))
                 }
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Image format", style = MaterialTheme.typography.titleSmall)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf("png", "jpeg").forEachIndexed { index, value ->
-                            SegmentedButton(
-                                selected = settings.screenshotFormat == value,
-                                onClick = { onUpdate(settings.copy(screenshotFormat = value)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, 2),
-                                icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
-                            ) {
-                                Text(value)
-                            }
+            )
+            SwitchPreferenceRow(
+                title = "Prompt in the popup dictionary",
+                subtitle = "Pick a screen region when adding from the floating popup",
+                checked = settings.screenshotPromptInPopup,
+                onCheckedChange = {
+                    onUpdate(settings.copy(screenshotPromptInPopup = it))
+                }
+            )
+            PreferenceGroupHeader("Image")
+            PreferenceContentRow(title = "Image format") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("png", "jpeg").forEachIndexed { index, value ->
+                        SegmentedButton(
+                            selected = settings.screenshotFormat == value,
+                            onClick = { onUpdate(settings.copy(screenshotFormat = value)) },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                            icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
+                        ) {
+                            Text(value)
                         }
                     }
-                    Text("Quality: ${settings.screenshotQuality}")
-                    Slider(
-                        value = settings.screenshotQuality.toFloat(),
-                        onValueChange = {
-                            onUpdate(settings.copy(screenshotQuality = it.toInt().coerceIn(1, 100)))
-                        },
-                        valueRange = 1f..100f
-                    )
-                    Text(
-                        "Only formats using the {screenshot} marker prompt for a region. " +
-                            "Pronunciation audio downloads while you pick, so the card " +
-                            "is sent as soon as both are ready.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            PreferenceContentRow(
+                title = "Quality",
+                subtitle = "${settings.screenshotQuality}"
+            ) {
+                Slider(
+                    value = settings.screenshotQuality.toFloat(),
+                    onValueChange = {
+                        onUpdate(settings.copy(screenshotQuality = it.toInt().coerceIn(1, 100)))
+                    },
+                    valueRange = 1f..100f
+                )
+            }
+            InfoPreferenceRow(
+                "Only formats using the {screenshot} marker prompt for a region. " +
+                    "Pronunciation audio downloads while you pick, so the card " +
+                    "is sent as soon as both are ready."
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -684,38 +587,17 @@ private fun TemplateScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        "Handlebars source",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        "Each {marker} in a card field renders the same-named inline partial " +
-                            "against the dictionary entry (Yomitan format). The " +
-                            "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
-                            "when missing. Unknown markers render as {name-render-error}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
-                            " · ${text.lines().size} lines",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            PreferenceGroupHeader("Handlebars source")
+            InfoPreferenceRow(
+                "Each {marker} in a card field renders the same-named inline partial " +
+                    "against the dictionary entry (Yomitan format). The " +
+                    "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
+                    "when missing. Unknown markers render as {name-render-error}.\n" +
+                    (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
+                    " · ${text.lines().size} lines"
+            )
+            PreferenceActionRow {
                 FilledTonalButton(onClick = { showEditor = true }) {
                     Text("Edit code")
                 }
@@ -725,10 +607,7 @@ private fun TemplateScreen(
                     Text("Load from file")
                 }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            PreferenceActionRow {
                 FilledTonalButton(
                     onClick = {
                         validation = onValidate(text)
@@ -762,22 +641,25 @@ private fun TemplateScreen(
                 validatedOk -> Text(
                     "Template compiles.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
                 validation != null -> Text(
                     "Error: $validation",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
             if (dirty) {
                 Text(
                     "Unsaved changes.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -808,43 +690,31 @@ private fun CardSetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text("Same overwrite rule for all fields") },
-                        supportingContent = {
-                            Text("When off, each field has its own rule below")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.useUniversalOverwrite,
-                                onCheckedChange = {
-                                    onUpdate(settings.copy(useUniversalOverwrite = it))
-                                }
-                            )
+            PreferenceGroupHeader("Overwrite rule")
+            SwitchPreferenceRow(
+                title = "Same overwrite rule for all fields",
+                subtitle = "When off, each field has its own rule below",
+                checked = settings.useUniversalOverwrite,
+                onCheckedChange = {
+                    onUpdate(settings.copy(useUniversalOverwrite = it))
+                }
+            )
+            if (settings.useUniversalOverwrite) {
+                PreferenceContentRow(title = "Universal rule") {
+                    OverwriteModeDropdown(
+                        label = "Overwrite rule",
+                        selected = settings.universalOverwriteMode,
+                        onSelect = {
+                            onUpdate(settings.copy(universalOverwriteMode = it))
                         }
                     )
-                    if (settings.useUniversalOverwrite) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        Column(Modifier.padding(16.dp)) {
-                            OverwriteModeDropdown(
-                                label = "Overwrite rule",
-                                selected = settings.universalOverwriteMode,
-                                onSelect = {
-                                    onUpdate(settings.copy(universalOverwriteMode = it))
-                                }
-                            )
-                        }
-                    }
                 }
             }
 
             ScrollableTabRow(
                 selectedTabIndex = selected,
-                edgePadding = 12.dp
+                edgePadding = 16.dp
             ) {
                 formats.forEachIndexed { index, format ->
                     Tab(
@@ -876,20 +746,24 @@ private fun CardSetupScreen(
                 Text(
                     "Loading decks and models…",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
             listsError?.let {
                 Text(
                     "Could not load decks/models: $it",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
             OutlinedButton(
                 onClick = onRefreshLists,
                 enabled = !listsLoading,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
             ) {
                 Icon(Icons.Filled.Refresh, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -1151,9 +1025,9 @@ private fun CardFormatEditor(
             onChange(format.copy(fields = next))
         }
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ButtonStylePicker(

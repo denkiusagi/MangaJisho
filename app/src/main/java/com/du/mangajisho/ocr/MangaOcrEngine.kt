@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -245,8 +247,12 @@ class MangaOcrEngine(
 
         scratchBitmap = createBitmap(IMAGE_SIZE, IMAGE_SIZE)
         scratchCanvas = Canvas(scratchBitmap)
+        // Upstream manga-ocr always runs `img.convert("L").convert("RGB")`, so
+        // the model expects a grayscale round-trip. This helps colored pages
+        // (colored art/overlays/screen tone) and is a no-op for B/W manga.
         scratchPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
             isAntiAlias = true
+            colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
         }
 
         vocab = loadVocab()

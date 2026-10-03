@@ -112,11 +112,6 @@ object ResultPageBuilder {
             --tag-border-radius: 0.25em;
             --disambiguation-space: 0.25em;
         }
-        @media (prefers-color-scheme: dark) {
-            :root {
-                ${darkVars(backgroundColor)}
-            }
-        }
         * {
             box-sizing: border-box;
         }

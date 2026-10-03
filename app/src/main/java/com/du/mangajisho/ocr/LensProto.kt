@@ -309,10 +309,18 @@ object LensProto {
         }
     }
 
-    /** Assembles paragraphs into plain text (Chrome's full-text shape: lines and paragraphs joined with newlines). */
+    /**
+     * Assembles paragraphs into plain text. A Lens paragraph groups the
+     * soft-wrapped *lines* of one text block, so its lines are concatenated
+     * (each word already carries its `text_separator`, per the proto's
+     * documented single-line join) instead of being separated by a newline —
+     * otherwise a sentence wrapping mid-word (e.g. 氷の姫は小さな陽だま /
+     * りでとかされたい) comes out broken. Only paragraph boundaries (distinct
+     * text blocks) become newlines.
+     */
     fun fullText(paragraphs: List<LensParagraph>): String =
         paragraphs.joinToString("\n") { paragraph ->
-            paragraph.lines.joinToString("\n") { line ->
+            paragraph.lines.joinToString("") { line ->
                 line.words.joinToString("") { it.text + it.separator }
             }
         }

@@ -230,3 +230,40 @@ class OcrTextPostprocessor {
     private fun Char.isOcrQuestionLike(): Boolean =
         this == '?' || this == '？'
 }
+
+/**
+ * Stitches recognized OCR lines into the single string the popup field and the
+ * dictionary lookup use.
+ *
+ * Japanese is written without inter-word spaces, so lines are concatenated
+ * directly; a space is only inserted when the previous line ends with
+ * sentence/clause punctuation (period, comma, closing quote, …), where it keeps
+ * the two clauses readable. Without this, a hard newline in the recognized text
+ * was rendered by the single-line popup as an unwanted space in the middle of a
+ * word (e.g. "氷の姫は小さな陽だまり" + "でとかされたい").
+ */
+internal fun stitchOcrLines(text: String): String {
+    val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    if (normalized.indexOf('\n') < 0) return normalized
+    val sb = StringBuilder(normalized.length)
+    normalized.split('\n').forEach { raw ->
+        val line = raw.trim()
+        if (line.isEmpty()) return@forEach
+        if (sb.isNotEmpty() && sb.last() in STITCH_PUNCTUATION) sb.append(' ')
+        sb.append(line)
+    }
+    return sb.toString()
+}
+
+/**
+ * Characters that, at the end of an OCR line, signal a clause/sentence boundary
+ * where a joining space is appropriate.
+ */
+private val STITCH_PUNCTUATION: Set<Char> = setOf(
+    // Sentence terminators (ASCII + Japanese full-width)
+    '.', '．', '。', '!', '！', '?', '？', '…', '‥',
+    // Separators (comma, colon, semicolon)
+    ',', '，', '、', ':', '：', ';', '；',
+    // Closing quotes / brackets
+    '」', '』', '】', '）', ')', '］', ']', '｝', '}', '》', '〉', '”', '’', '"', '\''
+)
