@@ -1,5 +1,6 @@
 package com.du.mangajisho.ui.settings
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,6 +88,7 @@ import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -137,6 +139,49 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     }
 
     fun update(next: AnkiSettings) = manager.updateSettings(next)
+
+    // Backup & restore: export/import the whole Anki configuration as JSON so
+    // it can be recovered after an uninstall/reinstall or a device move (the
+    // in-app redundant stores can't survive an uninstall).
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val ok = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use {
+                        it.write(manager.exportSettingsJson().toByteArray())
+                    } != null
+                }.getOrDefault(false)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (ok) "Anki settings exported" else "Export failed",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val raw = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+                val parsed = raw?.let { manager.importSettingsJson(it) }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (parsed != null) "Anki settings imported" else "Could not import settings",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     // Card setup lives behind its own sub-screen so the Anki menu stays short.
     var showCardSetup by rememberSaveable { mutableStateOf(false) }
@@ -423,6 +468,29 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                             Text(label)
                         }
                     }
+                }
+            }
+            PreferenceGroupSpacer()
+
+            // Backup & restore ------------------------------------------------------
+            PreferenceGroupHeader("Backup & restore")
+            InfoPreferenceRow(
+                "Save decks, note types, card fields and Handlebars templates to a " +
+                    "JSON file, then load it back after reinstalling the app or " +
+                    "moving to another device. Settings also keep an automatic " +
+                    "local backup, so updates never reset your setup."
+            )
+            PreferenceActionRow {
+                FilledTonalButton(
+                    onClick = { exportLauncher.launch("mangajisho-anki-settings.json") }
+                ) {
+                    Text("Export")
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                ) {
+                    Text("Import")
                 }
             }
             Spacer(Modifier.height(16.dp))

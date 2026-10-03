@@ -15,11 +15,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +46,7 @@ enum class MainTab(
     val iconFilled: ImageVector,
     val iconOutlined: ImageVector
 ) {
-    Search("Search", Icons.Filled.Search, Icons.Outlined.Search),
+    Search("Dictionary", Icons.Filled.Book, Icons.Outlined.Book),
     Ocr("OCR", Icons.Filled.PhotoCamera, Icons.Outlined.PhotoCamera),
     Settings("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }

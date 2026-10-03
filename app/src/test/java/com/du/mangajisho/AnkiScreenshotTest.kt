@@ -19,6 +19,8 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -127,6 +129,52 @@ class AnkiScreenshotTest {
         val legacy = AnkiSettings.fromJson("""{"enable":true}""")
         assertFalse(legacy.screenshotPromptInApp)
         assertFalse(legacy.screenshotPromptInPopup)
+    }
+
+    // ---- Redundant / self-healing persistence ----
+
+    @Test
+    fun parseOrNullRejectsMissingAndCorrupt() {
+        assertNull(AnkiSettings.parseOrNull(null))
+        assertNull(AnkiSettings.parseOrNull(""))
+        assertNull(AnkiSettings.parseOrNull("   "))
+        // Truncated JSON (a plausible corrupted write) must NOT parse as
+        // defaults — returning null is what lets load() use a backup.
+        assertNull(AnkiSettings.parseOrNull("""{"enable":true,"cardFormats":["""))
+        assertNull(AnkiSettings.parseOrNull("not json at all"))
+    }
+
+    @Test
+    fun parseOrNullAcceptsValidAndKeepsFullConfig() {
+        val settings = AnkiSettings(
+            fieldTemplate = "{{expression}}",
+            cardFormats = listOf(
+                AnkiCardFormat(
+                    deck = "Japanese",
+                    model = "Basic",
+                    fields = mapOf("Front" to AnkiField("{expression}"))
+                )
+            )
+        )
+        val parsed = AnkiSettings.parseOrNull(settings.toJson().toString())
+        assertNotNull(parsed)
+        assertEquals("Japanese", parsed!!.cardFormats.first().deck)
+        assertEquals("Basic", parsed.cardFormats.first().model)
+        assertEquals("{{expression}}", parsed.fieldTemplate)
+    }
+
+    @Test
+    fun fromJsonFallsBackToDefaultsOnlyWhenNothingParses() {
+        // fromJson keeps the old contract (never null) for call sites that
+        // don't need the distinction.
+        assertEquals(AnkiSettings(), AnkiSettings.fromJson("{broken"))
+        assertEquals("cat", AnkiSettings.fromJson("""{"tags":["cat"]}""").tags.single())
+    }
+
+    @Test
+    fun schemaVersionIsPersisted() {
+        val json = AnkiSettings().toJson()
+        assertEquals(AnkiSettings.CURRENT_SCHEMA_VERSION, json.optInt("schemaVersion", -1))
     }
 
     // ---- Template rendering ----

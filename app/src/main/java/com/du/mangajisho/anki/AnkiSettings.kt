@@ -1,6 +1,7 @@
 package com.du.mangajisho.anki
 
 import android.content.SharedPreferences
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -58,6 +59,7 @@ data class AnkiSettings(
         }
     fun toJson(): JSONObject {
         val o = JSONObject()
+        o.put("schemaVersion", CURRENT_SCHEMA_VERSION)
         o.put("enable", enable)
         o.put("backend", backend.name)
         o.put("server", server)
@@ -105,6 +107,14 @@ data class AnkiSettings(
     companion object {
         const val PREFS_NAME = "mangajisho_anki"
         private const val KEY_JSON = "anki_settings_json"
+        private const val KEY_JSON_BACKUP = "anki_settings_json_backup"
+
+        /**
+         * Bumped whenever the persisted shape changes in a way a future
+         * version must migrate. Old blobs without the field are treated as
+         * version 0.
+         */
+        const val CURRENT_SCHEMA_VERSION = 1
 
         /** Sensible starter fields; deck/model stay empty until the user picks them. */
         fun defaultCardFormats(): List<AnkiCardFormat> = listOf(
@@ -120,14 +130,23 @@ data class AnkiSettings(
             )
         )
 
-        fun fromJson(raw: String?): AnkiSettings {
-            if (raw.isNullOrBlank()) return AnkiSettings()
+        /**
+         * Parses [raw], returning null when it is missing/blank or corrupt.
+         * Unlike [fromJson] this distinguishes "no usable data" from a valid
+         * settings object, which is what lets [load] fall back to a backup
+         * instead of silently resetting everything to defaults.
+         */
+        fun parseOrNull(raw: String?): AnkiSettings? {
+            if (raw.isNullOrBlank()) return null
             return try {
                 fromObject(JSONObject(raw))
             } catch (_: Exception) {
-                AnkiSettings()
+                null
             }
         }
+
+        fun fromJson(raw: String?): AnkiSettings =
+            parseOrNull(raw) ?: AnkiSettings()
 
         private fun fromObject(o: JSONObject): AnkiSettings {
             fun <T : Enum<T>> enumOf(value: String, default: T, values: Array<T>): T =
@@ -203,11 +222,59 @@ data class AnkiSettings(
             )
         }
 
-        fun load(prefs: SharedPreferences): AnkiSettings =
-            fromJson(prefs.getString(KEY_JSON, null))
+        /**
+         * Reads settings from every redundant slot — primary key, backup key,
+         * then the on-disk mirror(s) — and returns the first that parses.
+         * When the primary is missing/corrupt but another copy is good, the
+         * primary is repaired from that copy (self-healing) so a single bad
+         * blob can never wipe decks/models/fields/templates.
+         */
+        fun load(prefs: SharedPreferences, mirrorFile: File? = null): AnkiSettings {
+            val primary = prefs.getString(KEY_JSON, null)
+            val backup = prefs.getString(KEY_JSON_BACKUP, null)
+            val mirror = mirrorFile?.let { readFile(it) }
+            val mirrorBackup = mirrorFile?.let { readFile(File(it.parentFile, it.name + ".bak")) }
+            val candidates = listOf(primary, backup, mirror, mirrorBackup)
+            val chosen = candidates.firstOrNull { parseOrNull(it) != null } ?: return AnkiSettings()
+            if (chosen != primary) {
+                prefs.edit().putString(KEY_JSON, chosen).apply()
+                mirrorFile?.let { writeMirror(it, chosen) }
+            }
+            return fromJson(chosen)
+        }
+
+        private fun readFile(file: File): String? =
+            runCatching { if (file.isFile) file.readText() else null }.getOrNull()
+
+        private fun writeMirror(file: File, json: String): Unit = runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(json)
+            if (file.isFile) {
+                runCatching { file.copyTo(File(file.parentFile, file.name + ".bak"), overwrite = true) }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }.getOrNull() ?: Unit
     }
 
-    fun save(prefs: SharedPreferences) {
-        prefs.edit().putString(KEY_JSON, toJson().toString()).apply()
+    /**
+     * Persists to the primary key, promoting the previous valid primary to the
+     * backup slot, and mirrors the JSON to [mirrorFile] atomically. Uses
+     * `commit()` so the write is durable (settings edits are rare and small).
+     */
+    fun save(prefs: SharedPreferences, mirrorFile: File? = null) {
+        val json = toJson().toString()
+        val previous = prefs.getString(KEY_JSON, null)
+        val editor = prefs.edit().putString(KEY_JSON, json)
+        if (previous != null && parseOrNull(previous) != null) {
+            editor.putString(KEY_JSON_BACKUP, previous)
+        } else if (prefs.getString(KEY_JSON_BACKUP, null) == null) {
+            editor.putString(KEY_JSON_BACKUP, json)
+        }
+        editor.commit()
+        mirrorFile?.let { writeMirror(it, json) }
     }
 }

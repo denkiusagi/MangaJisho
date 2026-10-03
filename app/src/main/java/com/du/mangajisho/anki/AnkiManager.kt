@@ -15,6 +15,7 @@ import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryManager
 import de.manhhao.hoshi.LookupResult
+import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,7 +46,14 @@ class AnkiManager(
     private val dictionaryManager: DictionaryManager,
     private val prefs: SharedPreferences
 ) {
-    private val _settings = MutableStateFlow(AnkiSettings.load(prefs))
+    /**
+     * On-disk mirror of the settings JSON, independent of SharedPreferences,
+     * so a corrupt/cleared pref no longer means losing decks, models, card
+     * fields and Handlebars templates.
+     */
+    private val settingsMirror = File(File(context.filesDir, "anki"), "anki_settings.json")
+
+    private val _settings = MutableStateFlow(AnkiSettings.load(prefs, settingsMirror))
     val settings: StateFlow<AnkiSettings> = _settings.asStateFlow()
 
     private val _status = MutableStateFlow(AnkiConnectionStatus())
@@ -103,7 +111,21 @@ class AnkiManager(
 
     fun updateSettings(next: AnkiSettings) {
         _settings.value = next.copy(cardFormats = next.cardFormats.take(5))
-        _settings.value.save(prefs)
+        _settings.value.save(prefs, settingsMirror)
+    }
+
+    /** Serialized settings JSON for the Backup & restore flow. */
+    fun exportSettingsJson(): String = _settings.value.toJson().toString()
+
+    /**
+     * Replaces all settings from [raw] (as produced by [exportSettingsJson]).
+     * Returns null when the payload is not valid settings, so the UI can show
+     * an error instead of silently wiping the current configuration.
+     */
+    fun importSettingsJson(raw: String): AnkiSettings? {
+        val parsed = AnkiSettings.parseOrNull(raw) ?: return null
+        updateSettings(parsed)
+        return parsed
     }
 
     fun clearResult() {
