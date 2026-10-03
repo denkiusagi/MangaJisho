@@ -286,6 +286,7 @@ fun InfoPreferenceRow(
                 vertical = PreferenceTokens.VerticalPadding,
             ),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Outlined.Info,

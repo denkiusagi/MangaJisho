@@ -854,6 +854,12 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
     var showSelectionBar by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, true))
     }
+    var dragHide by remember {
+        mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, true))
+    }
+    var resizeLocked by remember {
+        mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, false))
+    }
     val options = listOf(
         SideTabAccessibilityService.POPUP_STYLE_FLOATING to Pair(
             "Floating window",
@@ -897,7 +903,7 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                 }
             }
             InfoPreferenceRow(options.first { it.first == popupStyle }.second.second)
-            PreferenceGroupHeader("Text")
+            PreferenceGroupHeader("Sentence")
             SwitchPreferenceRow(
                 title = "Selection bar",
                 subtitle = "Underline bar under the recognised text for picking the word start",
@@ -907,6 +913,31 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     prefs.edit()
                         .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, enabled)
                         .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Lowering hides the sheet",
+                subtitle = "Dragging the bottom sheet down past the sentence row hides " +
+                    "the dictionary instead of only resizing it",
+                checked = dragHide,
+                onCheckedChange = { enabled ->
+                    dragHide = enabled
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, enabled)
+                        .apply()
+                }
+            )
+            PreferenceGroupHeader("Floating window")
+            SwitchPreferenceRow(
+                title = "Lock window size",
+                subtitle = "Disable resizing from the bottom edge of the floating window",
+                checked = resizeLocked,
+                onCheckedChange = { locked ->
+                    resizeLocked = locked
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, locked)
+                        .apply()
+                    SideTabAccessibilityService.instance?.setPopupResizeLocked(locked)
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -1116,10 +1147,15 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 checked = sideTabEnabled,
                 onCheckedChange = { enabled ->
                     sideTabEnabled = enabled
-                    prefs.edit()
-                        .putBoolean(SideTabAccessibilityService.KEY_SIDE_TAB, enabled)
-                        .apply()
-                    SideTabAccessibilityService.instance?.setSideTabVisible(enabled)
+                    val service = SideTabAccessibilityService.instance
+                    if (service != null) {
+                        // Persists and closes any active selection session.
+                        service.setSideTabEnabled(enabled)
+                    } else {
+                        prefs.edit()
+                            .putBoolean(SideTabAccessibilityService.KEY_SIDE_TAB, enabled)
+                            .apply()
+                    }
                 }
             )
 
@@ -1166,7 +1202,9 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
 
             PreferenceGroupHeader("Handle position")
             InfoPreferenceRow(
-                "Drag the side tab to move it. Reset returns it to the middle of the right edge."
+                "Drag the side tab to move it along either edge. Drag it to the top " +
+                    "middle and drop it on the X to turn the side tab off. Reset returns " +
+                    "it to the middle of the right edge."
             )
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 OutlinedButton(
@@ -1187,6 +1225,13 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                     Text("Reset handle position")
                 }
             }
+
+            PreferenceGroupHeader("Quick settings")
+            InfoPreferenceRow(
+                "Add the \"Side tab\" tile to your Quick Settings panel (drop down the " +
+                    "notification shade, tap the edit/pencil button, then drag the tile in) " +
+                    "to toggle the side tab without opening the app."
+            )
 
             PreferenceGroupHeader("Selection")
             SwitchPreferenceRow(

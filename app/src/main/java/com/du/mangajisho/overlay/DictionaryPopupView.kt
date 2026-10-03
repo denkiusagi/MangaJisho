@@ -3,6 +3,10 @@ package com.du.mangajisho.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
@@ -14,6 +18,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import com.du.mangajisho.R
+import com.du.mangajisho.ui.theme.PopupPalette
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.PopupHistory
 import com.du.mangajisho.webview.RESULT_BASE_URL
@@ -34,12 +39,30 @@ import kotlin.math.abs
  * pushes the current page onto a local back-stack; the top-left back button
  * pops the stack (local back behavior, no JavaScript involved).
  */
-class DictionaryPopupView(context: Context) : LinearLayout(context) {
+class DictionaryPopupView(
+    context: Context,
+    /** Theme colours for the header, OCR field and selection bar. */
+    private val palette: PopupPalette,
+    /** Bottom sheets round only their top corners. */
+    private val roundTopOnly: Boolean = false,
+    /** Floating windows get a dotted bottom-right resize corner. */
+    private val resizable: Boolean = false,
+    /** Draw a thin highlight-coloured outline around the window. */
+    outline: Boolean = false,
+) : FrameLayout(context) {
 
     var onClose: (() -> Unit)? = null
     var onBack: (() -> Unit)? = null
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
+    var onDragStart: (() -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
+
+    /** Tapping (not dragging) the grabber toggles the hidden/collapsed state. */
+    var onGrabberTap: (() -> Unit)? = null
+
+    /** Dragging the bottom resize handle (floating window). */
+    var onResize: ((deltaX: Int, deltaY: Int) -> Unit)? = null
+    var onResizeEnd: (() -> Unit)? = null
 
     /** Fired when an internal dictionary link is tapped; host loads the term. */
     var onLookupTerm: ((String) -> Unit)? = null
@@ -62,10 +85,29 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     /** Fired after the user saves an edit; host re-anchors and re-looks-up. */
     var onTextEdited: ((String) -> Unit)? = null
 
+    /** Content column; overlaid by the resize corner / outline. */
+    private val content = LinearLayout(context)
     private val webView: WebView
     private val ocrSelectionView: OcrSelectionView
+    private lateinit var grabber: View
+    private var resizeGrip: View? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val history = PopupHistory()
+
+    /** Thin highlight-coloured outline around the whole window. */
+    private var outlineEnabled = outline
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val outlinePath = Path()
+    private val outlineRect = RectF()
+
+    /** True while the picker bar under the OCR text is shown. */
+    private var barVisible = true
+
+    /** True while the dictionary WebView is hidden (only the OCR field shows). */
+    private var collapsed = false
+
+    /** False when the user locked the floating window size. */
+    private var resizeEnabled = true
 
     /**
      * Scroll position saved before a state-only re-render (button throbbers
@@ -86,13 +128,20 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
     private var dragging = false
 
     init {
-        orientation = VERTICAL
-        setBackgroundColor(BACKGROUND_COLOR)
+        background = roundedBackground(palette.background)
+        clipToOutline = true
 
+        content.orientation = LinearLayout.VERTICAL
         val header = buildHeader()
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(HEADER_SIZE)))
+        content.addView(
+            header,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(HEADER_SIZE)
+            )
+        )
 
-        ocrSelectionView = OcrSelectionView(context).apply {
+        ocrSelectionView = OcrSelectionView(context, palette).apply {
             // Qualify the outer property: unqualified `onAnchorChanged` here would
             // resolve to this OcrSelectionView's own property and recurse forever.
             onAnchorChanged = { index, remainder ->
@@ -102,13 +151,93 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                 this@DictionaryPopupView.onTextEdited?.invoke(text)
             }
         }
-        addView(
+        content.addView(
             ocrSelectionView,
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(OcrSelectionView.HEIGHT_DP))
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(OcrSelectionView.HEIGHT_DP)
+            )
         )
 
         webView = buildWebView()
-        addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        content.addView(
+            webView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        addView(
+            content,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        )
+
+        if (resizable) {
+            buildCornerGrip().also {
+                resizeGrip = it
+                addView(
+                    it,
+                    LayoutParams(dp(GRIP_TOUCH_DP), dp(GRIP_TOUCH_DP), Gravity.END or Gravity.BOTTOM)
+                )
+            }
+        }
+    }
+
+    /** Height of the popup when the dictionary WebView is hidden. */
+    fun collapsedHeightPx(): Int =
+        dp(HEADER_SIZE) +
+            dp(if (barVisible) OcrSelectionView.HEIGHT_DP else OcrSelectionView.HEIGHT_NO_BAR_DP)
+
+    /** Hides/shows the dictionary WebView; the grabber is highlighted when hidden. */
+    fun setCollapsed(value: Boolean) {
+        if (collapsed == value) return
+        collapsed = value
+        webView.visibility = if (value) View.GONE else View.VISIBLE
+        applyGrabberColor()
+        resizeGrip?.visibility =
+            if (value || !resizeEnabled) View.GONE else View.VISIBLE
+    }
+
+    fun isCollapsed(): Boolean = collapsed
+
+    /** Enables/disables the corner resize grip (Settings → Popup → lock). */
+    fun setResizeEnabled(enabled: Boolean) {
+        resizeEnabled = enabled
+        resizeGrip?.visibility =
+            if (!enabled || collapsed) View.GONE else View.VISIBLE
+    }
+
+    /** Turns the thin highlight-coloured window outline on/off. */
+    fun setOutlineEnabled(enabled: Boolean) {
+        if (outlineEnabled == enabled) return
+        outlineEnabled = enabled
+        invalidate()
+    }
+
+    /** Draws the optional outline on top of the window content. */
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (!outlineEnabled || width == 0 || height == 0) return
+        val stroke = dpF(OUTLINE_DP)
+        outlinePaint.color = palette.outline
+        outlinePaint.strokeWidth = stroke
+        outlinePath.reset()
+        if (roundTopOnly) {
+            // Bottom sheet: outline only along the rounded top edge.
+            val r = dpF(CORNER_DP)
+            val left = stroke
+            val top = stroke
+            val right = width - stroke
+            outlinePath.moveTo(left, top + r)
+            outlinePath.arcTo(
+                RectF(left, top, left + 2 * r, top + 2 * r), 180f, 90f, false
+            )
+            outlinePath.lineTo(right - r, top)
+            outlinePath.arcTo(
+                RectF(right - 2 * r, top, right, top + 2 * r), 270f, 90f, false
+            )
+        } else {
+            outlineRect.set(stroke, stroke, width - stroke, height - stroke)
+            outlinePath.addRoundRect(outlineRect, cornerRadii(), Path.Direction.CW)
+        }
+        canvas.drawPath(outlinePath, outlinePaint)
     }
 
     /** Fills the interactive OCR text field (clears any highlight). */
@@ -129,6 +258,7 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
      * the field to the text row when hidden.
      */
     fun setSelectionBarVisible(visible: Boolean) {
+        barVisible = visible
         ocrSelectionView.setSelectionBarVisible(visible)
         val params = ocrSelectionView.layoutParams
         if (params != null) {
@@ -146,12 +276,15 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
      */
     private fun buildHeader(): View {
         val row = FrameLayout(context).apply {
-            setBackgroundColor(HEADER_COLOR)
+            // Flat app background: the header blends into the window instead of
+            // reading as a separate bar (the root's rounded outline does the
+            // corner clipping).
+            setBackgroundColor(palette.background)
         }
 
         val back = ImageView(context).apply {
-            setImageResource(R.drawable.ic_arrow_back_24)
-            setColorFilter(ICON_COLOR)
+            setImageResource(R.drawable.ic_arrow_back_rounded_24)
+            setColorFilter(palette.icon)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = "Back"
             isClickable = true
@@ -167,11 +300,11 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
             )
         )
 
-        val grabber = View(context).apply {
+        grabber = View(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpF(2)
-                setColor(GRABBER_COLOR)
+                setColor(palette.grabber)
             }
         }
         row.addView(
@@ -180,8 +313,8 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         )
 
         val close = ImageView(context).apply {
-            setImageResource(R.drawable.ic_close_24)
-            setColorFilter(ICON_COLOR)
+            setImageResource(R.drawable.ic_close_rounded_24)
+            setColorFilter(palette.icon)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = "Close"
             isClickable = true
@@ -212,6 +345,7 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                         (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)
                     ) {
                         dragging = true
+                        onDragStart?.invoke()
                     }
                     if (dragging) {
                         onDrag?.invoke(deltaX, deltaY)
@@ -221,6 +355,10 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         onDragEnd?.invoke()
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        isGrabberTap(row, event)
+                    ) {
+                        onGrabberTap?.invoke()
                     }
                     true
                 }
@@ -228,6 +366,25 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
             }
         }
         return row
+    }
+
+    /**
+     * True for a tap (not a drag) on the centred grabber. The grabber line is
+     * only 4dp tall, so its touch zone is widened horizontally; back/close are
+     * clickable children that consume their own touches, so they never reach
+     * this listener.
+     */
+    private fun isGrabberTap(row: View, event: MotionEvent): Boolean {
+        if (row.width <= 0) return false
+        val centerX = row.width / 2f
+        return abs(event.x - centerX) <= dpF(GRABBER_TAP_HALF_DP)
+    }
+
+    /** Highlight the grabber (primary colour) while the popup is collapsed. */
+    private fun applyGrabberColor() {
+        (grabber.background as? GradientDrawable)?.setColor(
+            if (collapsed) palette.accent else palette.grabber
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -261,7 +418,8 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         // stripped at render unless the user trusts the dictionary.
         settings.javaScriptEnabled = true
         settings.textZoom = 100
-        setBackgroundColor(BACKGROUND_COLOR)
+        background = roundedBackground(palette.background)
+        clipToOutline = true
     }
 
     fun loadHtml(html: String) {
@@ -352,15 +510,107 @@ class DictionaryPopupView(context: Context) : LinearLayout(context) {
         }
     }
 
+    /**
+     * Dotted bottom-right resize corner for a floating window. Dragging it
+     * resizes the window (host applies/clamps and persists the size).
+     */
+    private fun buildCornerGrip(): View {
+        val grip = CornerGripView(context, palette.grabber)
+        var downRawX = 0f
+        var downRawY = 0f
+        var resizing = false
+        grip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    resizing = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!resizing &&
+                        (abs(event.rawX - downRawX) > touchSlop ||
+                            abs(event.rawY - downRawY) > touchSlop)
+                    ) {
+                        resizing = true
+                    }
+                    if (resizing) {
+                        onResize?.invoke(
+                            (event.rawX - downRawX).toInt(),
+                            (event.rawY - downRawY).toInt()
+                        )
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (resizing) onResizeEnd?.invoke()
+                    true
+                }
+                else -> false
+            }
+        }
+        return grip
+    }
+
+    /** Corner radii shared by the background drawable and the outline path. */
+    private fun cornerRadii(): FloatArray {
+        val r = dpF(CORNER_DP)
+        return if (roundTopOnly) {
+            floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        } else {
+            floatArrayOf(r, r, r, r, r, r, r, r)
+        }
+    }
+
+    /** Rounded panel background, clipped so the overlay window has soft corners. */
+    private fun roundedBackground(color: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadii = cornerRadii()
+        setColor(color)
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun dpF(value: Int): Float = value * resources.displayMetrics.density
 
     companion object {
-    private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
-    private const val HEADER_COLOR = 0xFF2D2D2D.toInt()
-    private const val GRABBER_COLOR = 0xFF5A5A5A.toInt()
-    private const val ICON_COLOR = 0xFFE8E6E3.toInt()
-    private const val HEADER_SIZE = 36
+        private const val HEADER_SIZE = 36
+
+        /** Subtle corner radius for the popup / bottom sheet. */
+        private const val CORNER_DP = 12
+
+        /** Touch size of the dotted bottom-right resize corner. */
+        private const val GRIP_TOUCH_DP = 40
+
+        /** Hairline thickness of the optional window outline. */
+        private const val OUTLINE_DP = 1
+
+        /** Half-width of the grabber's tap zone (the drawn line is only 4dp). */
+        private const val GRABBER_TAP_HALF_DP = 32
+    }
+}
+
+/**
+ * Small triangle of dots in the bottom-right corner, the standard "resize
+ * from this corner" affordance. Only draws; touches are handled by the host.
+ */
+private class CornerGripView(context: Context, dotColor: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val density = resources.displayMetrics.density
+        val spacing = 6f * density
+        val radius = 1.1f * density
+        val margin = 5f * density
+        // Lower-right 3x3 triangle of dots (col + row >= 2).
+        for (row in 0..2) {
+            for (col in 0..2) {
+                if (col + row < 2) continue
+                val x = width - margin - (2 - col) * spacing
+                val y = height - margin - (2 - row) * spacing
+                canvas.drawCircle(x, y, radius, paint)
+            }
+        }
     }
 }

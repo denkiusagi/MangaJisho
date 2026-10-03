@@ -17,6 +17,8 @@ import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import com.du.mangajisho.ui.theme.DictionaryPageTheme
+import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlinx.coroutines.Deferred
@@ -56,6 +58,9 @@ class SearchViewModel(
     private val audioManager: com.du.mangajisho.audio.AudioManager =
         (context.applicationContext as MangaJishoApp).audioManager
 
+    private val appearanceManager =
+        (context.applicationContext as MangaJishoApp).appearanceManager
+
     /** Latest Anki add feedback (toast text); null when nothing to show. */
     val ankiMessage = ankiManager.lastResult
 
@@ -69,9 +74,18 @@ class SearchViewModel(
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
-    // Matches the app theme's background so the dictionary page blends in with
-    // the rest of the UI instead of flashing a different color on load.
-    private var backgroundColor: String = "#141218"
+    /**
+     * Current page theme (dark mode + background). Also used by the screen to
+     * paint the WebView canvas so the page never flashes a different colour
+     * while loading. Recomputed whenever the appearance settings change.
+     */
+    private val _pageTheme = MutableStateFlow(currentPageTheme())
+    val pageTheme: StateFlow<DictionaryPageTheme> = _pageTheme.asStateFlow()
+
+    private fun currentPageTheme(): DictionaryPageTheme {
+        val appearance = appearanceManager.state.value
+        return resolveDictionaryPageTheme(context, appearance, appearance.mainUseAppBackground)
+    }
 
     private var searchJob: Job? = null
 
@@ -115,6 +129,17 @@ class SearchViewModel(
         viewModelScope.launch {
             manager.importProgress.collect { progress ->
                 _uiState.value = _uiState.value.copy(importProgress = progress)
+            }
+        }
+        viewModelScope.launch {
+            // Theme mode / colour theme / background toggle changes repaint the
+            // results with the new page colours (no re-lookup).
+            appearanceManager.state.collect {
+                _pageTheme.value = currentPageTheme()
+                val state = _uiState.value
+                if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                    _uiState.value = state.copy(html = buildHtml(state.results))
+                }
             }
         }
         viewModelScope.launch {
@@ -192,17 +217,6 @@ fun loadDictionaries() {
         return true
     }
 
-    fun setBackgroundColor(color: String) {
-        if (backgroundColor == color) return
-        backgroundColor = color
-        val state = _uiState.value
-        if (state.query.isNotBlank() && state.results.isNotEmpty()) {
-            viewModelScope.launch {
-                _uiState.value = _uiState.value.copy(html = buildHtml(state.results))
-            }
-        }
-    }
-
     private fun search(query: String) {
         searchJob?.cancel()
         ankiRefreshJob?.cancel()
@@ -247,9 +261,7 @@ fun loadDictionaries() {
     }
 
     private suspend fun buildHtml(results: List<LookupResult>): String {
-        val darkMode = (context.resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val theme = _pageTheme.value
         return withContext(Dispatchers.Default) {
             val styles = manager.getStyles()
             val ankiSettings = ankiManager.settings.value
@@ -269,8 +281,8 @@ fun loadDictionaries() {
                 styles,
                 manager::getTag,
                 manager::getDictionaryMeta,
-                darkMode,
-                backgroundColor,
+                theme.dark,
+                theme.backgroundHex,
                 mediaLoader = { dictName, path ->
                     manager.getMediaFile(dictName, path)
                 },
@@ -359,9 +371,7 @@ fun loadDictionaries() {
     ): String = withContext(Dispatchers.Default) {
         val expression = entry.term.expression.ifEmpty { entry.matched }
         val reading = entry.term.reading.ifEmpty { expression }
-        val darkMode = (context.resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val theme = _pageTheme.value
         val debugSources = audioManager.sources.value.map { state ->
             audioManager.getAudioInfosDetailed(expression, reading, state.type).fold(
                 onSuccess = { infos ->
@@ -377,7 +387,7 @@ fun loadDictionaries() {
             )
         }
         com.du.mangajisho.audio.AudioDebugPageBuilder.build(
-            expression, reading, entryIndex, debugSources, darkMode, backgroundColor
+            expression, reading, entryIndex, debugSources, theme.dark, theme.backgroundHex
         )
     }
 

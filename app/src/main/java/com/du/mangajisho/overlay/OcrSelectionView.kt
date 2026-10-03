@@ -22,6 +22,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.du.mangajisho.R
+import com.du.mangajisho.ui.theme.PopupPalette
 
 /**
  * Interactive OCR text field for the dictionary popup, modelled on how Yomitan
@@ -40,7 +41,10 @@ import com.du.mangajisho.R
  * Long-pressing the text enters edit mode (an inline [EditText] with save/
  * cancel); saving reports the new string through [onTextEdited].
  */
-class OcrSelectionView(context: Context) : FrameLayout(context) {
+class OcrSelectionView(
+    context: Context,
+    private val palette: PopupPalette,
+) : FrameLayout(context) {
 
     /**
      * Fired when the user picks a new word start. [anchorIndex] is the character
@@ -68,10 +72,10 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
     private var highlight: BackgroundColorSpan? = null
 
     init {
-        setBackgroundColor(WINDOW_BG_COLOR)
+        setBackgroundColor(palette.background)
 
         textView = TextView(context).apply {
-            setTextColor(TEXT_COLOR)
+            setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setSingleLine(true)
             gravity = Gravity.CENTER_VERTICAL
@@ -92,7 +96,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
 
         // The bar is fixed (viewport space), so convert its x to content space
         // by adding the scroll offset, the same space text taps already use.
-        bar = TextSelectionBar(context).apply {
+        bar = TextSelectionBar(context, palette.boxStroke, palette.accent).apply {
             onAnchorPick = { x -> pickAnchor(x + scrollView.scrollX) }
         }
 
@@ -216,7 +220,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         highlight = null
         val end = highlightEnd()
         if (anchorIndex in 0 until fullText.length && end > anchorIndex) {
-            BackgroundColorSpan(HIGHLIGHT_COLOR).also {
+            BackgroundColorSpan(palette.highlight).also {
                 sp.setSpan(it, anchorIndex, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                 highlight = it
             }
@@ -256,8 +260,8 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
 
     private fun buildEditContainer(): LinearLayout {
         editText = EditText(context).apply {
-            setTextColor(TEXT_COLOR)
-            setHintTextColor(HINT_COLOR)
+            setTextColor(palette.text)
+            setHintTextColor(palette.hint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
@@ -281,7 +285,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         actions.addView(
             iconActionButton(
                 R.drawable.ic_backspace_24,
-                ICON_TINT,
+                palette.text,
                 "Clear text"
             ) { editText.setText("") },
             actionButtonParams()
@@ -289,7 +293,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         actions.addView(
             iconActionButton(
                 R.drawable.ic_content_copy_24,
-                ICON_TINT,
+                palette.text,
                 "Copy text"
             ) { copyEditText() },
             actionButtonParams()
@@ -302,7 +306,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         actions.addView(
             iconActionButton(
                 R.drawable.ic_close_24,
-                ICON_TINT,
+                palette.text,
                 "Cancel edit"
             ) { cancelEdit() },
             actionButtonParams()
@@ -310,7 +314,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         actions.addView(
             iconActionButton(
                 R.drawable.ic_check_24,
-                CONFIRM_TINT,
+                palette.confirm,
                 "Confirm edit"
             ) { commitEdit() },
             actionButtonParams()
@@ -358,7 +362,7 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         contentDescription = description
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(ACTION_BG_COLOR)
+            setColor(palette.actionBackground)
         }
         // Inset the background from the touch bounds so the circle reads
         // smaller than the row while keeping a generous touch target.
@@ -446,8 +450,8 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
     private fun boxBackground(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpF(BOX_CORNER_DP)
-        setColor(BOX_FILL_COLOR)
-        setStroke(dp(BOX_STROKE_DP), BOX_STROKE_COLOR)
+        setColor(palette.boxFill)
+        setStroke(dp(BOX_STROKE_DP), palette.boxStroke)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -472,19 +476,6 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
         private const val ACTION_PAD_DP = 10
         private const val BOX_CORNER_DP = 10
         private const val BOX_STROKE_DP = 1
-
-        private const val WINDOW_BG_COLOR = 0xFF1E1E1E.toInt()
-        private const val BOX_FILL_COLOR = 0xFF262626.toInt()
-        private const val BOX_STROKE_COLOR = 0xFF3A3A3A.toInt()
-        private const val TEXT_COLOR = 0xFFEAEAEA.toInt()
-        private const val HINT_COLOR = 0xFF888888.toInt()
-        private const val ACCENT_COLOR = 0xFF60A5FA.toInt()
-        private const val HIGHLIGHT_COLOR = 0x883B82F6.toInt()
-        private const val TRACK_COLOR = 0xFF3A3A3A.toInt()
-        private const val SELECT_COLOR = 0xFF60A5FA.toInt()
-        private const val ACTION_BG_COLOR = 0xFF333333.toInt()
-        private const val ICON_TINT = 0xFFEAEAEA.toInt()
-        private const val CONFIRM_TINT = 0xFF4CAF50.toInt()
     }
 }
 
@@ -494,22 +485,26 @@ class OcrSelectionView(context: Context) : FrameLayout(context) {
  * current horizontal scroll offset, so the drawn word span always lines up with
  * the characters shown above it.
  */
-private class TextSelectionBar(context: Context) : View(context) {
+private class TextSelectionBar(
+    context: Context,
+    trackColor: Int,
+    selectColor: Int,
+) : View(context) {
 
     /** Called with the touch x (in bar space) whenever the user picks a start. */
     var onAnchorPick: ((x: Float) -> Unit)? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = TRACK_COLOR
+        color = trackColor
         strokeCap = Paint.Cap.ROUND
         strokeWidth = dp(3f)
     }
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = SELECT_COLOR
+        color = selectColor
         strokeCap = Paint.Cap.ROUND
         strokeWidth = dp(6f)
     }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SELECT_COLOR }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = selectColor }
 
     private var selStartX = -1f
     private var selEndX = -1f
@@ -588,7 +583,5 @@ private class TextSelectionBar(context: Context) : View(context) {
     private companion object {
         const val TRACK_Y_DP = 9f
         const val HANDLE_RADIUS_DP = 3f
-        const val TRACK_COLOR = 0xFF3A3A3A.toInt()
-        const val SELECT_COLOR = 0xFF60A5FA.toInt()
     }
 }

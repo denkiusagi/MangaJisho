@@ -88,12 +88,10 @@ fun SearchScreen(
         }
     }
 
-    // Keep the dictionary page background in sync with the app theme so the
-    // WebView never pops a different color on first load.
-    val bgColor = MaterialTheme.colorScheme.background.toArgb()
-    LaunchedEffect(bgColor) {
-        viewModel.setBackgroundColor("#%06X".format(bgColor and 0xFFFFFF))
-    }
+    // Page background resolved from the appearance settings (app theme colour
+    // or the dictionary's own background). Drives both the rendered page and
+    // the WebView canvas so they never flash a different colour on load.
+    val pageTheme by viewModel.pageTheme.collectAsState()
     var resultWebView by remember { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
     val activity = rememberActivity()
@@ -214,6 +212,7 @@ fun SearchScreen(
                 ) {
                     ResultWebView(
                         html,
+                        backgroundColor = pageTheme.background.toArgb(),
                         onLookupTerm = viewModel::onLinkLookup,
                         onAnkiAction = { entry, format ->
                             // Patched in place through our own page scripts
@@ -316,6 +315,7 @@ fun SearchScreen(
 @Composable
 fun ResultWebView(
     html: String?,
+    backgroundColor: Int,
     onLookupTerm: (String) -> Unit,
     onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
     onAudioAction: ((entryIndex: Int) -> Unit)? = null,
@@ -377,16 +377,12 @@ fun ResultWebView(
             setBackgroundColor(0)
         }
     }
-    // Match the app theme background (ResultPageBuilder's --bg uses the same
-    // color) so the WebView's cleared canvas does not flash a different color
-    // while (re)loading the page.
-    val bgColor = MaterialTheme.colorScheme.background.toArgb()
     val lastLoaded = remember { mutableStateOf<String?>(null) }
     val latestCreated = rememberUpdatedState(onWebViewCreated)
     AndroidView(
         factory = { webView.also { latestCreated.value(it) } },
         update = {
-            it.setBackgroundColor(bgColor)
+            it.setBackgroundColor(backgroundColor)
             val content = html ?: ""
             if (lastLoaded.value != content) {
                 // New query / debug open-close resets to the top; same-query

@@ -63,6 +63,18 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
+        <!-- Quick Settings tile: toggles the side tab without opening the app. -->
+        <service
+            android:name=".overlay.SideTabTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_side_tab_tile"
+            android:label="@string/side_tab_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Serves staged AnkiDroid media (audio) to AnkiDroid's provider. -->
         <provider
             android:name="androidx.core.content.FileProvider"

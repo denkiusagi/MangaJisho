@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
 import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
@@ -115,6 +116,33 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                 checked = state.amoled,
                 enabled = dark,
                 onCheckedChange = { manager.setAmoled(it) }
+            )
+
+            PreferenceGroupHeader(
+                "Dictionary background",
+                "Use the app theme colour behind dictionary text. Turn off to use " +
+                    "the dictionary's own background (white / dark grey)."
+            )
+            SwitchPreferenceRow(
+                title = "Search tab",
+                checked = state.mainUseAppBackground,
+                onCheckedChange = { manager.setMainUseAppBackground(it) }
+            )
+            SwitchPreferenceRow(
+                title = "Popup dictionary",
+                checked = state.popupUseAppBackground,
+                onCheckedChange = { manager.setPopupUseAppBackground(it) }
+            )
+
+            PreferenceGroupHeader("Popup window")
+            SwitchPreferenceRow(
+                title = "Thin outline",
+                subtitle = "Draw a hairline highlight-coloured border around the popup and bottom sheet",
+                checked = state.dictionaryOutline,
+                onCheckedChange = { enabled ->
+                    manager.setDictionaryOutline(enabled)
+                    SideTabAccessibilityService.instance?.setPopupOutlineEnabled(enabled)
+                }
             )
             Spacer(Modifier.height(16.dp))
         }
