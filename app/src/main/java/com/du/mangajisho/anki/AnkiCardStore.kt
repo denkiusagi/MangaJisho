@@ -1,6 +1,7 @@
 package com.du.mangajisho.anki
 
 import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,9 +21,10 @@ enum class AnkiCardSource { APP, IMPORTED }
  * tab. [fields] holds the exact rendered field values sent to Anki (Anki
  * field name -> value/HTML) in insertion order.
  *
- * [createdAt] is the primary sort key ([AnkiCardStore.NEWEST_FIRST]); an
- * imported record just needs a meaningful timestamp (Anki's modification time)
- * to slot into the same order.
+ * [dateAdded] is when the entry entered this history (epoch millis) and is the
+ * primary sort key ([AnkiCardStore.NEWEST_FIRST]); it is kept separate from
+ * any future Anki-provided timestamp so a "delete old cards" action can use
+ * the local age reliably.
  */
 data class AnkiCardRecord(
     val noteId: Long,
@@ -35,22 +37,30 @@ data class AnkiCardRecord(
     val fields: Map<String, String> = emptyMap(),
     /** Absolute path to a local copy of the screenshot, when there is one. */
     val screenshotPath: String? = null,
-    /** Epoch millis; primary sort key. */
-    val createdAt: Long = 0L,
+    /** Epoch millis the entry was added to this history; primary sort key. */
+    val dateAdded: Long = 0L,
     val source: AnkiCardSource = AnkiCardSource.APP
 )
 
 /**
- * Local, persisted history of cards created through the app. Kept as a single
- * JSON file next to the Anki settings mirror (not a database — the list is
- * small and read wholesale); screenshot crops are copied into a sibling media
- * dir so the Anki tab can show thumbnails and the detail preview can resolve
+ * Local, persisted history of cards created through the app. Kept as a JSON
+ * file next to the Anki settings mirror (not a database — the list is small
+ * and read wholesale); screenshot crops are copied into a sibling media dir so
+ * the Anki tab can show thumbnails and the detail preview can resolve
  * `{screenshot}` `<img>` tags without asking Anki for media.
+ *
+ * Hardened the same way as [AnkiSettings]: a `.bak` copy of the previous good
+ * primary is kept, every write is atomic (temp file + `fsync` + rename), and
+ * [load] falls back to the backup (repairing the primary) when the primary is
+ * missing or corrupt. It does not survive an uninstall — private app storage
+ * is cleared then.
  */
 class AnkiCardStore(
     private val cardsFile: File,
     private val mediaDir: File
 ) {
+    private val backupFile = File(cardsFile.parentFile, cardsFile.name + ".bak")
+
     private val _cards = MutableStateFlow<List<AnkiCardRecord>>(emptyList())
     val cards: StateFlow<List<AnkiCardRecord>> = _cards.asStateFlow()
 
@@ -73,7 +83,7 @@ class AnkiCardStore(
         val existing = _cards.value.firstOrNull { it.noteId == record.noteId }
         var next = if (existing != null) {
             record.copy(
-                createdAt = existing.createdAt,
+                dateAdded = existing.dateAdded,
                 screenshotPath = record.screenshotPath ?: existing.screenshotPath
             )
         } else {
@@ -137,28 +147,79 @@ class AnkiCardStore(
         persist(sort(list))
     }
 
+    /**
+     * Reads the primary, falling back to the `.bak` copy when the primary is
+     * missing or corrupt. A backup hit repairs the primary so the next launch
+     * is clean. A blank file counts as corrupt (a valid empty store is `[]`),
+     * never as "no cards".
+     */
     private fun load(): List<AnkiCardRecord> {
-        if (!cardsFile.isFile) return emptyList()
-        return runCatching {
-            val arr = JSONArray(cardsFile.readText())
-            (0 until arr.length()).mapNotNull { parseRecord(arr.optJSONObject(it)) }
-        }.getOrDefault(emptyList())
+        val primary = readValid(cardsFile)
+        if (primary != null) return primary
+        val backup = readValid(backupFile)
+        if (backup != null) {
+            AnkiLog.w(TAG, "card history primary unreadable; restored from backup")
+            writeAtomic(cardsFile, serialize(backup))
+            return backup
+        }
+        if (cardsFile.isFile) AnkiLog.w(TAG, "card history unreadable and no backup; starting empty")
+        return emptyList()
     }
 
-    /** Replaces the in-memory list immediately, then mirrors it to disk. */
+    private fun readValid(file: File): List<AnkiCardRecord>? {
+        if (!file.isFile) return null
+        return runCatching { parseText(file.readText()) }.getOrNull()
+    }
+
+    /** Null = corrupt/blank; an empty list is a valid empty history. */
+    private fun parseText(text: String): List<AnkiCardRecord>? {
+        if (text.isBlank()) return null
+        val arr = JSONArray(text)
+        return (0 until arr.length()).mapNotNull { parseRecord(arr.optJSONObject(it)) }
+    }
+
+    private fun serialize(list: List<AnkiCardRecord>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(toJson(it)) }
+        return arr.toString()
+    }
+
+    /**
+     * Replaces the in-memory list immediately, then writes the primary
+     * atomically and promotes the previous good primary to `.bak`. Write
+     * failures are logged (never silent) and leave the `.bak` intact.
+     */
     private fun persist(list: List<AnkiCardRecord>) {
         _cards.value = list
-        runCatching {
-            cardsFile.parentFile?.mkdirs()
-            val arr = JSONArray()
-            list.forEach { arr.put(toJson(it)) }
-            val tmp = File(cardsFile.parentFile, cardsFile.name + ".tmp")
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(cardsFile)) {
-                tmp.copyTo(cardsFile, overwrite = true)
-                tmp.delete()
-            }
+        val json = serialize(list)
+        val previous = if (cardsFile.isFile) {
+            runCatching { cardsFile.readText() }.getOrNull()
+        } else {
+            null
         }
+        if (!writeAtomic(cardsFile, json)) return
+        if (previous != null && runCatching { parseText(previous) }.getOrNull() != null) {
+            writeAtomic(backupFile, previous)
+        }
+    }
+
+    /** Atomic durable write: temp file + `fsync` + rename. */
+    private fun writeAtomic(file: File, text: String): Boolean = try {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+        true
+    } catch (e: Exception) {
+        AnkiLog.w(TAG, "write failed for ${file.name}", e)
+        false
     }
 
     private fun saveMedia(fileName: String, bytes: ByteArray): String? = runCatching {
@@ -168,13 +229,20 @@ class AnkiCardStore(
         }
         val target = File(mediaDir, safe)
         val tmp = File(mediaDir, "$safe.tmp")
-        tmp.writeBytes(bytes)
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
         target.absolutePath
-    }.getOrNull()
+    }.getOrElse { e ->
+        AnkiLog.w(TAG, "media write failed for $fileName", e)
+        null
+    }
 
     private fun toJson(r: AnkiCardRecord): JSONObject {
         val o = JSONObject()
@@ -186,7 +254,7 @@ class AnkiCardStore(
         o.put("model", r.model)
         o.put("formatName", r.formatName)
         o.put("screenshotPath", r.screenshotPath ?: JSONObject.NULL)
-        o.put("createdAt", r.createdAt)
+        o.put("dateAdded", r.dateAdded)
         o.put("source", r.source.name)
         val fields = JSONArray()
         r.fields.forEach { (name, value) ->
@@ -215,7 +283,8 @@ class AnkiCardStore(
             formatName = o.optString("formatName"),
             fields = fields,
             screenshotPath = if (o.isNull("screenshotPath")) null else o.optString("screenshotPath").ifBlank { null },
-            createdAt = o.optLong("createdAt"),
+            // Legacy payloads (pre-`dateAdded`) stored the same value as `createdAt`.
+            dateAdded = if (o.has("dateAdded")) o.optLong("dateAdded") else o.optLong("createdAt"),
             source = runCatching {
                 AnkiCardSource.valueOf(o.optString("source", AnkiCardSource.APP.name))
             }.getOrDefault(AnkiCardSource.APP)
@@ -223,14 +292,16 @@ class AnkiCardStore(
     }
 
     companion object {
+        private const val TAG = "AnkiStore"
+
         /**
-         * Newest first. The comparator only relies on [AnkiCardRecord.createdAt]
+         * Newest first. The comparator only relies on [AnkiCardRecord.dateAdded]
          * (with note id as a stable tie-break), so records from a future import
-         * (source = IMPORTED, createdAt = Anki's modification time) sort into
+         * (source = IMPORTED, dateAdded = Anki's modification time) sort into
          * the same list without special-casing.
          */
         val NEWEST_FIRST: Comparator<AnkiCardRecord> =
-            compareByDescending<AnkiCardRecord> { it.createdAt }
+            compareByDescending<AnkiCardRecord> { it.dateAdded }
                 .thenByDescending { it.noteId }
 
         fun sort(records: List<AnkiCardRecord>): List<AnkiCardRecord> =

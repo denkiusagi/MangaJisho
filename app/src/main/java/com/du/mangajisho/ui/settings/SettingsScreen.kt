@@ -36,8 +36,10 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
@@ -45,14 +47,18 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -76,9 +82,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -99,7 +108,9 @@ import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.overlay.SideTabView
+import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
+import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
@@ -162,6 +173,12 @@ private enum class SettingsCategory(
 private const val TAB_SIZE_MIN_DP = 36f
 private const val TAB_SIZE_MAX_DP = 64f
 
+/** Audio-timeout slider bounds, mirroring [AudioManager] limits. */
+private const val TIMEOUT_MIN_SEC =
+    com.du.mangajisho.audio.AudioManager.MIN_TIMEOUT_MS / 1000f
+private const val TIMEOUT_MAX_SEC =
+    com.du.mangajisho.audio.AudioManager.MAX_TIMEOUT_MS / 1000f
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -184,30 +201,38 @@ fun SettingsScreen(
         runCatching { SettingsCategory.valueOf(name) }.getOrNull()
     }
     val goBack = { openCategory = null }
+    val appearance = rememberAppearanceState()
 
-    when (category) {
-        null -> SettingsRoot(
-            modifier = modifier,
-            onOpen = { openCategory = it.name }
-        )
-        SettingsCategory.APPEARANCE -> AppearanceSettingsScreen(onBack = goBack)
-        SettingsCategory.DICTIONARIES -> DictionariesScreen(
-            viewModel = viewModel,
-            onBack = goBack
-        )
-        SettingsCategory.POPUP -> PopupDictionaryScreen(onBack = goBack)
-        SettingsCategory.OCR -> OcrSettingsScreen(onBack = goBack)
-        SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
-        SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
-        SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
-        // Unreachable in release builds (no entry shown); fall back to root.
-        SettingsCategory.DEBUG -> if (debuggable) {
-            DebugSettingsScreen(onBack = goBack)
-        } else {
-            SettingsRoot(
+    AnimatedScreenContent(
+        targetState = category,
+        forward = category != null,
+        animationsEnabled = appearance.animationsEnabled,
+        contentKey = { it?.name ?: "root" }
+    ) { current ->
+        when (current) {
+            null -> SettingsRoot(
                 modifier = modifier,
                 onOpen = { openCategory = it.name }
             )
+            SettingsCategory.APPEARANCE -> AppearanceSettingsScreen(onBack = goBack)
+            SettingsCategory.DICTIONARIES -> DictionariesScreen(
+                viewModel = viewModel,
+                onBack = goBack
+            )
+            SettingsCategory.POPUP -> PopupDictionaryScreen(onBack = goBack)
+            SettingsCategory.OCR -> OcrSettingsScreen(onBack = goBack)
+            SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
+            SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
+            SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
+            // Unreachable in release builds (no entry shown); fall back to root.
+            SettingsCategory.DEBUG -> if (debuggable) {
+                DebugSettingsScreen(onBack = goBack)
+            } else {
+                SettingsRoot(
+                    modifier = modifier,
+                    onOpen = { openCategory = it.name }
+                )
+            }
         }
     }
 }
@@ -292,6 +317,7 @@ private fun DictionariesScreen(
     val state by viewModel.uiState.collectAsState()
     var pendingDelete by remember { mutableStateOf<ImportedDictionary?>(null) }
     var pendingScripts by remember { mutableStateOf<ImportedDictionary?>(null) }
+    var pendingRename by remember { mutableStateOf<ImportedDictionary?>(null) }
 
     val openZip = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -379,7 +405,7 @@ private fun DictionariesScreen(
             item(key = "import") {
                 PreferenceGroupHeader(
                     title = "Yomitan .zip dictionaries",
-                    subtitle = "Higher up means higher priority. The JS chip trusts a dictionary's scripts (off by default — only enable for dictionaries you trust)."
+                    subtitle = "Higher up means higher priority. The ⋮ menu holds rename, script trust (JS, off by default — only enable for dictionaries you trust) and remove."
                 )
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     FilledTonalButton(
@@ -499,6 +525,7 @@ private fun DictionariesScreen(
                             },
                             onToggle = { viewModel.setEnabled(dict.storagePath, it) },
                             onDelete = { pendingDelete = dict },
+                            onRename = { pendingRename = dict },
                             scriptsOn = dictTitle(dict) in state.scriptsAllowed,
                             onScriptsToggle = { requestScriptsToggle(dict) },
                             // The dragged row follows the finger via a manual
@@ -533,6 +560,47 @@ private fun DictionariesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingRename?.let { dict ->
+        var draft by remember(dict.storagePath) { mutableStateOf(dict.name) }
+        AlertDialog(
+            onDismissRequest = { pendingRename = null },
+            title = { Text("Rename dictionary") },
+            text = {
+                Column {
+                    Text(
+                        "This only changes the name shown in this list.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRename = null
+                        viewModel.renameDictionary(dict.storagePath, draft)
+                    },
+                    enabled = draft.trim().isNotEmpty() && draft.trim() != dict.name
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRename = null }) {
                     Text("Cancel")
                 }
             }
@@ -574,13 +642,14 @@ private fun SectionHeader(title: String, subtitle: String) {
 }
 
 /**
- * An enabled dictionary row with a dotted drag grip. The grip can be grabbed
+ * A dictionary row with a dotted drag grip. The grip can be grabbed
  * directly (no long-press): the row follows the finger while siblings animate
- * around it. Swaps apply to the screen's working order synchronously and use
- * the live layout (real item centers, so spacing/padding can't throw the math
- * off); at most one swap happens per drag event. A single manager move is
- * dispatched on release; the leftover offset then decays while the row
- * settles into its slot.
+ * around it. Swaps apply to the screen's working order synchronously and are
+ * driven purely by the dragged row's own measured slot height crossing the
+ * half-slot midpoint (never by siblings' live layout centers, which lie
+ * while a previous swap's placement animation is still running and made fast
+ * drags teleport). A single manager move is dispatched on release; the
+ * leftover offset then decays while the row settles into its slot.
  */
 @Composable
 private fun DraggableDictionaryRow(
@@ -593,6 +662,7 @@ private fun DraggableDictionaryRow(
     onDrop: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
+    onRename: () -> Unit,
     scriptsOn: Boolean = false,
     onScriptsToggle: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -655,33 +725,32 @@ private fun DraggableDictionaryRow(
                                 change.consume()
                                 var newOffset = dragOffset + dragAmount.y
                                 val order = latestOrder
-                                val myPos = order.indexOfFirst { it.storagePath == dict.storagePath }
-                                if (myPos >= 0 && newOffset != 0f) {
-                                    val dir = if (newOffset > 0) 1 else -1
-                                    val neighborPos = myPos + dir
-                                    if (neighborPos in order.indices) {
-                                        val infos = latestList.layoutInfo.visibleItemsInfo
-                                        val mine = infos.find { it.key == dict.storagePath }
-                                        val neighbor = infos.find {
-                                            it.key == order[neighborPos].storagePath
+                                var myPos = order.indexOfFirst { it.storagePath == dict.storagePath }
+                                if (myPos >= 0) {
+                                    // The dragged row carries no animateItem,
+                                    // so its own laid-out size is always
+                                    // exact (siblings may still be animating
+                                    // a previous swap — their centers can't
+                                    // be trusted). All rows share the same
+                                    // structure, so one slot height fits all.
+                                    val slot = latestList.layoutInfo.visibleItemsInfo
+                                        .find { it.key == dict.storagePath }
+                                        ?.size?.toFloat()?.takeIf { it > 0f }
+                                    if (slot != null) {
+                                        // A while loop (not at-most-one) so a
+                                        // fast fling across several rows
+                                        // stays glued to the finger.
+                                        while (newOffset >= slot / 2f) {
+                                            if (myPos + 1 !in order.indices) break
+                                            latestSwap(myPos, myPos + 1)
+                                            myPos += 1
+                                            newOffset -= slot
                                         }
-                                        if (mine != null && neighbor != null) {
-                                            val myCenter = mine.offset + mine.size / 2f
-                                            val neighborCenter = neighbor.offset + neighbor.size / 2f
-                                            val fingerCenter = myCenter + newOffset
-                                            val crossed = if (dir > 0) {
-                                                fingerCenter >= (myCenter + neighborCenter) / 2f
-                                            } else {
-                                                fingerCenter <= (myCenter + neighborCenter) / 2f
-                                            }
-                                            if (crossed) {
-                                                latestSwap(myPos, neighborPos)
-                                                // Keep the row visually glued
-                                                // to the finger across the
-                                                // slot change (exact distance
-                                                // from the live layout).
-                                                newOffset -= (neighborCenter - myCenter)
-                                            }
+                                        while (newOffset <= -slot / 2f) {
+                                            if (myPos - 1 !in order.indices) break
+                                            latestSwap(myPos, myPos - 1)
+                                            myPos -= 1
+                                            newOffset += slot
                                         }
                                     }
                                 }
@@ -695,24 +764,24 @@ private fun DraggableDictionaryRow(
             },
             onToggle = onToggle,
             onDelete = onDelete,
+            onRename = onRename,
             scriptsOn = scriptsOn,
             onScriptsToggle = onScriptsToggle
         )
     }
 }
 
-/** Dotted 2×4 grip affordance for the drag handle. */
+/** Two-column, three-dot grip affordance for the drag handle. */
 @Composable
-private fun DragGrip(modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(modifier.size(width = 40.dp, height = 32.dp)) {
-        val dotRadius = 1.6.dp.toPx()
-        val stepX = 7.dp.toPx()
-        val stepY = 7.dp.toPx()
+private fun DragGrip(modifier: Modifier = Modifier) {    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier.size(width = 24.dp, height = 32.dp)) {
+        val dotRadius = 2.dp.toPx()
+        val stepX = 8.dp.toPx()
+        val stepY = 8.dp.toPx()
         val originX = (size.width - stepX) / 2f
-        val originY = (size.height - stepY * 3) / 2f
+        val originY = (size.height - stepY * 2) / 2f
         for (column in 0..1) {
-            for (row in 0..3) {
+            for (row in 0..2) {
                 drawCircle(
                     color = color,
                     radius = dotRadius,
@@ -723,6 +792,44 @@ private fun DragGrip(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Monotone version of the standard JavaScript logo (filled square with
+ * "JS" knocked out), used as the script-trust icon in the dictionary
+ * overflow menu. Exactly 24.dp square so it matches the footprint of the
+ * sibling [Icon]s (rename/delete); the square uses the menu's content
+ * color and the letters the menu's container color.
+ */
+@Composable
+private fun JsSquareIcon(modifier: Modifier = Modifier) {
+    val square = LocalContentColor.current
+    val knockout = MaterialTheme.colorScheme.surfaceContainer
+    val paint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
+    Canvas(modifier.size(24.dp)) {
+        drawRoundRect(
+            color = square,
+            cornerRadius = CornerRadius(4.dp.toPx())
+        )
+        paint.color = knockout.toArgb()
+        paint.textSize = 14.dp.toPx()
+        val target = 16.dp.toPx()
+        val measured = paint.measureText("JS")
+        if (measured > 0f) {
+            paint.textSize = paint.textSize * target / measured
+        }
+        drawContext.canvas.nativeCanvas.drawText(
+            "JS",
+            size.width / 2f,
+            size.height / 2f - (paint.descent() + paint.ascent()) / 2f,
+            paint
+        )
+    }
+}
+
 
 @Composable
 private fun DictionaryRowContent(
@@ -730,9 +837,11 @@ private fun DictionaryRowContent(
     dragHandle: (@Composable () -> Unit)?,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
+    onRename: () -> Unit,
     scriptsOn: Boolean = false,
     onScriptsToggle: (() -> Unit)? = null
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -775,31 +884,70 @@ private fun DictionaryRowContent(
                 modifier = Modifier.secondaryItemAlpha()
             )
         }
-        // Per-dictionary script trust (default off): opted-in dictionaries
-        // keep script-capable glossary hrefs verbatim instead of sanitized.
-        // Only enable for dictionaries you trust.
-        if (onScriptsToggle != null) {
-            FilterChip(
-                selected = scriptsOn,
-                onClick = onScriptsToggle,
-                label = { Text("JS") },
-                modifier = Modifier.padding(end = 4.dp)
-            )
-        }
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier.size(40.dp)
-        ) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = "Remove ${dict.name}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
         Switch(
             checked = dict.enabled,
             onCheckedChange = onToggle
         )
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = "More options for ${dict.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Edit, contentDescription = null)
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    }
+                )
+                // Per-dictionary script trust (default off): opted-in
+                // dictionaries keep script-capable glossary hrefs verbatim
+                // instead of sanitized. Only enable for dictionaries you trust.
+                if (onScriptsToggle != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (scriptsOn) "Enabled" else "Disabled") },
+                        leadingIcon = { JsSquareIcon() },
+                        onClick = {
+                            menuExpanded = false
+                            onScriptsToggle()
+                        }
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "Delete",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    }
+                )
+            }
+        }
         Spacer(Modifier.width(4.dp))
     }
 }
@@ -1315,6 +1463,9 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
         (context.applicationContext as MangaJishoApp).audioManager
     }
     val sources by audioManager.sources.collectAsState()
+    val timeoutMs by audioManager.timeoutMs.collectAsState()
+    val parallel by audioManager.parallel.collectAsState()
+    val parallelPreferPriority by audioManager.parallelPreferPriority.collectAsState()
     val scope = rememberCoroutineScope()
 
     // Same drag pattern as the dictionary list: freeze scrolling while an
@@ -1369,6 +1520,10 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
                     title = "Pronunciation audio",
                     subtitle = "Higher up means higher priority. The play button and Anki {audio} use the first source with a recording."
                 )
+                InfoPreferenceRow(
+                    "Word recordings via Jotoba (jotoba.de), which re-hosts WaniKani " +
+                        "(CC BY-SA 4.0) and KanjiAlive (CC BY 4.0) audio."
+                )
                 PreferenceGroupSpacer()
             }
             item(key = "priority-header") {
@@ -1406,13 +1561,71 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
                     modifier = if (isDragged) Modifier else Modifier.animateItem()
                 )
             }
+            item(key = "lookup-header") {
+                PreferenceGroupHeader(
+                    title = "Lookup",
+                    subtitle = "How the play button and Anki {audio} query the sources"
+                )
+            }
+            item(key = "lookup-parallel") {
+                SwitchPreferenceRow(
+                    title = "Parallel lookup",
+                    subtitle = "Ask all sources at the same time instead of one by one. " +
+                        "Faster, but uses more connections at once.",
+                    checked = parallel,
+                    onCheckedChange = { enabled ->
+                        scope.launch { audioManager.setParallel(enabled) }
+                    }
+                )
+            }
+            item(key = "lookup-priority") {
+                SwitchPreferenceRow(
+                    title = "Wait for highest priority",
+                    subtitle = "On: parallel lookups still use the highest-priority source " +
+                        "that has audio. Off: play the fastest source that has audio.",
+                    checked = parallelPreferPriority,
+                    enabled = parallel,
+                    onCheckedChange = { prefer ->
+                        scope.launch { audioManager.setParallelPreferPriority(prefer) }
+                    }
+                )
+            }
+            item(key = "timeout-header") {
+                PreferenceGroupHeader(
+                    title = "Timeout",
+                    subtitle = "How long to wait for an audio source to respond before giving up on it"
+                )
+            }
+            item(key = "timeout") {
+                // Local mirror while dragging (persisted on release); resyncs
+                // from the manager whenever the flow value changes.
+                var timeoutSec by remember(timeoutMs) {
+                    mutableFloatStateOf(timeoutMs / 1000f)
+                }
+                PreferenceContentRow(
+                    title = "Audio timeout",
+                    subtitle = "${timeoutSec.roundToInt()} seconds"
+                ) {
+                    Slider(
+                        value = timeoutSec,
+                        onValueChange = { timeoutSec = it },
+                        valueRange = TIMEOUT_MIN_SEC..TIMEOUT_MAX_SEC,
+                        steps = (TIMEOUT_MAX_SEC - TIMEOUT_MIN_SEC - 1).toInt(),
+                        onValueChangeFinished = {
+                            scope.launch {
+                                audioManager.setTimeoutMs(timeoutSec.roundToInt() * 1000)
+                            }
+                        }
+                    )
+                }
+            }
         }
     }
 }
 
 /**
  * An audio source row with the same dotted drag grip and compact switch as a
- * dictionary row (no delete action — the four sources are fixed).
+ * dictionary row (no delete action — the sources are fixed).
  */
 @Composable
 private fun DraggableAudioRow(
@@ -1494,29 +1707,28 @@ private fun DraggableAudioRow(
                                 change.consume()
                                 var newOffset = dragOffset + dragAmount.y
                                 val order = latestOrder
-                                val myPos = order.indexOfFirst { it.type.id == source.type.id }
-                                if (myPos >= 0 && newOffset != 0f) {
-                                    val dir = if (newOffset > 0) 1 else -1
-                                    val neighborPos = myPos + dir
-                                    if (neighborPos in order.indices) {
-                                        val infos = latestList.layoutInfo.visibleItemsInfo
-                                        val mine = infos.find { it.key == source.type.id }
-                                        val neighbor = infos.find {
-                                            it.key == order[neighborPos].type.id
+                                var myPos = order.indexOfFirst { it.type.id == source.type.id }
+                                if (myPos >= 0) {
+                                    // Same slot-based swapping as the
+                                    // dictionary rows: only the dragged
+                                    // row's own size is trusted (it carries
+                                    // no animateItem, so it is never
+                                    // mid-animation).
+                                    val slot = latestList.layoutInfo.visibleItemsInfo
+                                        .find { it.key == source.type.id }
+                                        ?.size?.toFloat()?.takeIf { it > 0f }
+                                    if (slot != null) {
+                                        while (newOffset >= slot / 2f) {
+                                            if (myPos + 1 !in order.indices) break
+                                            latestSwap(myPos, myPos + 1)
+                                            myPos += 1
+                                            newOffset -= slot
                                         }
-                                        if (mine != null && neighbor != null) {
-                                            val myCenter = mine.offset + mine.size / 2f
-                                            val neighborCenter = neighbor.offset + neighbor.size / 2f
-                                            val fingerCenter = myCenter + newOffset
-                                            val crossed = if (dir > 0) {
-                                                fingerCenter >= (myCenter + neighborCenter) / 2f
-                                            } else {
-                                                fingerCenter <= (myCenter + neighborCenter) / 2f
-                                            }
-                                            if (crossed) {
-                                                latestSwap(myPos, neighborPos)
-                                                newOffset -= (neighborCenter - myCenter)
-                                            }
+                                        while (newOffset <= -slot / 2f) {
+                                            if (myPos - 1 !in order.indices) break
+                                            latestSwap(myPos, myPos - 1)
+                                            myPos -= 1
+                                            newOffset += slot
                                         }
                                     }
                                 }
@@ -1575,6 +1787,11 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
     val prefs = remember {
         context.getSharedPreferences(SideTabAccessibilityService.PREFS_NAME, 0)
     }
+    val audioManager = remember {
+        (context.applicationContext as MangaJishoApp).audioManager
+    }
+    val audioDebugEnabled by audioManager.debugEnabled.collectAsState()
+    val scope = rememberCoroutineScope()
     var inspectorEnabled by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_DEBUG_INSPECTOR, false))
     }
@@ -1624,6 +1841,15 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
                     prefs.edit()
                         .putBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, enabled)
                         .apply()
+                }
+            )
+            PreferenceGroupHeader("Audio")
+            SwitchPreferenceRow(
+                title = "Audio debug button",
+                subtitle = "Show the per-entry button that lists every audio source and its resolved recordings.",
+                checked = audioDebugEnabled,
+                onCheckedChange = { enabled ->
+                    scope.launch { audioManager.setDebugEnabled(enabled) }
                 }
             )
             PreferenceGroupHeader("About the contents section")

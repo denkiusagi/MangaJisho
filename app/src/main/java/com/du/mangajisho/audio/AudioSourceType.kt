@@ -13,6 +13,10 @@ package com.du.mangajisho.audio
  *   `LL-Q...-jpn` recordings (`_getInfoLinguaLibre`, iso639_3 `jpn`).
  * - WIKTIONARY: Wikimedia Commons API search for `ja-<term>.ogg` files
  *   (`_getInfoWiktionary`, iso `ja`).
+ * - JOTOBA: `jotoba.de/api/search/words` JSON API (not a Yomitan source —
+ *   Jotoba re-hosts WaniKani CC BY-SA 4.0 + KanjiAlive CC BY 4.0 recordings
+ *   and allows fair-use API consumption). Each word carries an `audio` path
+ *   when a recording exists.
  */
 enum class AudioSourceType(val id: String, val displayName: String, val description: String) {
     JPOD101(
@@ -34,12 +38,17 @@ enum class AudioSourceType(val id: String, val displayName: String, val descript
         "wiktionary",
         "Wiktionary",
         "Pronunciation files via Wikimedia Commons"
+    ),
+    JOTOBA(
+        "jotoba",
+        "Jotoba",
+        "WaniKani/KanjiAlive recordings via the Jotoba API"
     );
 
     companion object {
         /** Default priority: JapanesePod101 first, Wiktionary last. */
         val DEFAULT_ORDER: List<AudioSourceType> =
-            listOf(JPOD101, JISHO, LINGUA_LIBRE, WIKTIONARY)
+            listOf(JPOD101, JISHO, JOTOBA, LINGUA_LIBRE, WIKTIONARY)
 
         fun fromId(id: String?): AudioSourceType? =
             entries.firstOrNull { it.id == id }

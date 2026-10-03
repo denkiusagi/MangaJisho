@@ -97,6 +97,70 @@ object AudioDownloader {
         return runCatching { URL(URL(baseUrl), src).toString() }.getOrDefault(src)
     }
 
+    // ---- Jotoba (JSON API, keyless) ----
+
+    const val JOTOBA_BASE_URL = "https://jotoba.de"
+
+    /** Jotoba word-search endpoint (POST with a JSON body, no auth). */
+    fun jotobaSearchUrl(): String = "$JOTOBA_BASE_URL/api/search/words"
+
+    /** `RequestPayload` for `api/search/words` (only `query` is required). */
+    fun jotobaRequestBody(term: String): String =
+        JSONObject()
+            .put("query", term)
+            .put("language", "English")
+            .put("no_english", false)
+            .toString()
+
+    /**
+     * Parses a Jotoba `WordResponse`: every word whose expression matches
+     * [term] (kanji or kana form) and whose kana matches [reading] (when
+     * [reading] is non-blank) contributes its `audio` path, resolved against
+     * [baseUrl]. Words without an `audio` path are skipped — the API only
+     * includes it when a recording exists.
+     */
+    fun parseJotobaAudio(
+        json: String,
+        term: String,
+        reading: String,
+        baseUrl: String = JOTOBA_BASE_URL
+    ): List<AudioInfo> {
+        return try {
+            val words = JSONObject(json).optJSONArray("words") ?: return emptyList()
+            val out = mutableListOf<AudioInfo>()
+            for (i in 0 until words.length()) {
+                val word = words.optJSONObject(i) ?: continue
+                val r = word.optJSONObject("reading") ?: continue
+                val kana = r.optString("kana")
+                val kanji = r.optString("kanji")
+                if (kana.isBlank()) continue
+                if (term != kanji && term != kana) continue
+                if (reading.isNotBlank() && reading != kana && reading != kanji && reading != term) {
+                    continue
+                }
+                val path = word.optString("audio")
+                if (path.isBlank()) continue
+                val url = runCatching { URL(URL(baseUrl), path).toString() }.getOrDefault(path)
+                out.add(AudioInfo(url))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Jotoba resolution with an injectable poster (production passes the real
+     * network POST; tests substitute a canned response). One search call
+     * covers the whole source — no per-item follow-ups.
+     */
+    suspend fun resolveJotoba(
+        term: String,
+        reading: String,
+        post: suspend (String, String) -> String
+    ): List<AudioInfo> =
+        parseJotobaAudio(post(jotobaSearchUrl(), jotobaRequestBody(term)), term, reading)
+
     // ---- Wikimedia Commons (Lingua Libre + Wiktionary) ----
 
     fun linguaLibreSearchUrl(term: String): String {
@@ -204,7 +268,7 @@ object AudioDownloader {
     }
 
     /**
-     * Per-source audio-URL resolution with an injectable fetcher (production
+     * Per-source audio-URL resolution with injectable fetchers (production
      * passes the real network fetch; tests substitute canned responses per
      * source). Mirrors `DisplayAudio` walking each source in priority order.
      */
@@ -212,7 +276,8 @@ object AudioDownloader {
         term: String,
         reading: String,
         type: AudioSourceType,
-        fetch: suspend (String) -> String
+        fetch: suspend (String) -> String,
+        post: suspend (String, String) -> String = { url, body -> postJson(url, body) }
     ): List<AudioInfo> = when (type) {
         AudioSourceType.JPOD101 -> {
             listOf(AudioInfo(jpod101Url(term, reading)))
@@ -223,6 +288,7 @@ object AudioDownloader {
                 ?: return emptyList()
             listOf(AudioInfo(audioUrl))
         }
+        AudioSourceType.JOTOBA -> resolveJotoba(term, reading, post)
         AudioSourceType.LINGUA_LIBRE -> resolveCommons(
             linguaLibreSearchUrl(term),
             fetch
@@ -257,12 +323,12 @@ object AudioDownloader {
 
     // ---- Network ----
 
-    suspend fun fetchText(url: String): String = withContext(Dispatchers.IO) {
+    suspend fun fetchText(url: String, timeoutMs: Int = READ_TIMEOUT_MS): String = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "*/*")
         }
@@ -275,12 +341,12 @@ object AudioDownloader {
         }
     }
 
-    suspend fun downloadBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun downloadBytes(url: String, timeoutMs: Int = READ_TIMEOUT_MS): ByteArray = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             setRequestProperty("User-Agent", USER_AGENT)
         }
         try {
@@ -307,6 +373,29 @@ object AudioDownloader {
             connection.disconnect()
         }
     }
+
+    /** POSTs a JSON [body] and returns the response text (Jotoba search). */
+    suspend fun postJson(url: String, body: String, timeoutMs: Int = READ_TIMEOUT_MS): String =
+        withContext(Dispatchers.IO) {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                instanceFollowRedirects = true
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                doOutput = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
+                val code = connection.responseCode
+                if (code !in 200..299) throw IOException("HTTP $code for $url")
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                connection.disconnect()
+            }
+        }
 
     /** Extension guess for an Anki media filename from URL + content type. */
     fun extensionFor(url: String, contentType: String?): String {

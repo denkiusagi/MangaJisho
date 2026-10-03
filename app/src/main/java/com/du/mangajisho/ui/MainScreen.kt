@@ -1,5 +1,14 @@
 package com.du.mangajisho.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,11 +48,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.ui.anki.AnkiScreen
 import com.du.mangajisho.ui.search.SearchScreen
 import com.du.mangajisho.ui.settings.SettingsScreen
+import com.du.mangajisho.ui.theme.TabTransition
 
 enum class MainTab(
     val label: String,
@@ -58,6 +72,11 @@ enum class MainTab(
 @Composable
 fun MainScreen() {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.Search) }
+    val context = LocalContext.current
+    val appearanceManager = remember {
+        (context.applicationContext as MangaJishoApp).appearanceManager
+    }
+    val appearance by appearanceManager.state.collectAsState()
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -69,13 +88,51 @@ fun MainScreen() {
         }
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            when (selectedTab) {
-                MainTab.Search -> SearchScreen()
-                MainTab.Ocr -> OcrScreen()
-                MainTab.Anki -> AnkiScreen()
-                MainTab.Settings -> SettingsScreen()
+            // Always an AnimatedContent (never a plain `when`): the structure
+            // stays stable when the animation setting is toggled from the
+            // Appearance screen, so sub-screen state isn't dropped.
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    if (!appearance.animationsEnabled) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        when (appearance.tabTransition) {
+                            TabTransition.FADE -> {
+                                val spec = tween<Float>(ScreenAnimationDurationMs)
+                                fadeIn(spec) togetherWith fadeOut(spec)
+                            }
+                            TabTransition.SLIDE -> {
+                                // Forward (higher-index tab) enters from the right,
+                                // backward enters from the left — like a pager.
+                                val direction =
+                                    if (targetState.ordinal > initialState.ordinal) 1 else -1
+                                val slideSpec = tween<IntOffset>(ScreenAnimationDurationMs)
+                                (slideInHorizontally(slideSpec) { it * direction } +
+                                    fadeIn(tween(ScreenAnimationDurationMs)))
+                                    .togetherWith(
+                                        slideOutHorizontally(slideSpec) { it * -direction } +
+                                            fadeOut(tween(ScreenAnimationDurationMs))
+                                    )
+                            }
+                        }
+                    }
+                },
+                label = "tabContent"
+            ) { tab ->
+                MainTabContent(tab)
             }
         }
+    }
+}
+
+@Composable
+private fun MainTabContent(tab: MainTab) {
+    when (tab) {
+        MainTab.Search -> SearchScreen()
+        MainTab.Ocr -> OcrScreen()
+        MainTab.Anki -> AnkiScreen()
+        MainTab.Settings -> SettingsScreen()
     }
 }
 

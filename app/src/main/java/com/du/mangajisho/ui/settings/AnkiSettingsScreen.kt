@@ -79,6 +79,8 @@ import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.NoteGuiMode
 import com.du.mangajisho.anki.OverwriteMode
+import com.du.mangajisho.ui.AnimatedScreenContent
+import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
@@ -90,6 +92,9 @@ import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Sub-screens reachable from the Anki settings root, for the slide transition. */
+private enum class AnkiSubScreen { Templates, Screenshot, CardSetup }
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -107,6 +112,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     val settings by manager.settings.collectAsState()
     val status by manager.status.collectAsState()
     val scope = rememberCoroutineScope()
+    val appearance = rememberAppearanceState()
 
     var decks by remember { mutableStateOf<List<String>?>(null) }
     var models by remember { mutableStateOf<List<String>?>(null) }
@@ -170,7 +176,8 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val raw = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()
+                        ?.use { it.readText() }
                 }.getOrNull()
                 val parsed = raw?.let { manager.importSettingsJson(it) }
                 withContext(Dispatchers.Main) {
@@ -196,336 +203,355 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     // backend switches (each backend has its own deck/model space).
     LaunchedEffect(settings.backend) { refreshLists() }
 
-    if (showTemplates) {
-        TemplateScreen(
-            settings = settings,
-            defaultSource = manager.fieldTemplateSource(),
-            onValidate = manager::validateTemplate,
-            onUpdate = ::update,
-            onBack = { showTemplates = false }
-        )
-        return
+    val subScreen = when {
+        showTemplates -> AnkiSubScreen.Templates
+        showScreenshot -> AnkiSubScreen.Screenshot
+        showCardSetup -> AnkiSubScreen.CardSetup
+        else -> null
     }
 
-    if (showScreenshot) {
-        ScreenshotScreen(
-            settings = settings,
-            onUpdate = ::update,
-            onBack = { showScreenshot = false }
-        )
-        return
-    }
-
-    if (showCardSetup) {
-        CardSetupScreen(
-            settings = settings,
-            decks = decks,
-            models = models,
-            modelFields = modelFields,
-            listsLoading = listsLoading,
-            listsError = listsError,
-            onUpdate = ::update,
-            onRefreshLists = ::refreshLists,
-            onRefreshFields = ::refreshFields,
-            onBack = { showCardSetup = false }
-        )
-        return
-    }
-
-    SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-        ) {
-            // Enable + connection ------------------------------------------------
-            PreferenceGroupHeader("Connection")
-            SwitchPreferenceRow(
-                title = "Enable Anki integration",
-                subtitle = "Show add buttons in dictionary results",
-                checked = settings.enable,
-                onCheckedChange = { update(settings.copy(enable = it)) }
-            )
-            PreferenceContentRow(title = "Backend") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        AnkiBackendKind.ANKIDROID to "AnkiDroid",
-                        AnkiBackendKind.ANKICONNECT to "AnkiConnect"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.backend == value,
-                            onClick = { update(settings.copy(backend = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
-                        ) {
-                            Text(label, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            if (settings.backend != AnkiBackendKind.ANKIDROID) {
-                PreferenceContentRow(title = "AnkiConnect server") {
-                    OutlinedTextField(
-                        value = settings.server,
-                        onValueChange = { update(settings.copy(server = it)) },
-                        label = { Text("Server") },
-                        placeholder = { Text("http://127.0.0.1:8765") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    var showKey by remember { mutableStateOf(false) }
-                    OutlinedTextField(
-                        value = settings.apiKey,
-                        onValueChange = { update(settings.copy(apiKey = it)) },
-                        label = { Text("API key (optional)") },
-                        singleLine = true,
-                        visualTransformation = if (showKey) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            OutlinedButton(onClick = { showKey = !showKey }) {
-                                Text(if (showKey) "Hide" else "Show")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            } else {
-                PreferenceContentRow(title = "AnkiDroid access") {
-                    AnkiDroidAccessRow()
-                }
-            }
-            PreferenceActionRow {
-                FilledTonalButton(
-                    onClick = { scope.launch { manager.testConnection() } },
-                    enabled = !status.checking
-                ) {
-                    Text(if (status.checking) "Testing…" else "Test connection")
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    status.message
-                        ?: if (status.connected) "Connected" else "Not tested",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (status.connected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.secondaryItemAlpha()
-                )
-            }
-            PreferenceGroupSpacer()
-
-            // Card setup (sub-screen) ------------------------------------------------
-            PreferenceGroupHeader("Card")
-            NavigationPreferenceRow(
-                title = "Card setup",
-                subtitle = "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
-                    "decks, models, fields and overwrite rules",
-                onClick = { showCardSetup = true }
-            )
-
-            // Field templates (sub-screen) -------------------------------------------
-            NavigationPreferenceRow(
-                title = "Field templates",
-                subtitle = if (settings.fieldTemplate.isBlank()) {
-                    "Yomitan default Handlebars source"
-                } else {
-                    "Custom Handlebars source"
-                },
-                onClick = { showTemplates = true }
-            )
-
-            // Screenshot (sub-screen) -----------------------------------------------
-            NavigationPreferenceRow(
-                title = "Screenshot",
-                subtitle = screenshotSummary(settings),
-                onClick = { showScreenshot = true }
-            )
-            PreferenceGroupSpacer()
-
-            // Card list -------------------------------------------------------------
-            PreferenceGroupHeader("Card list")
-            PreferenceContentRow(
-                title = "Swipe direction",
-                subtitle = "Which way to swipe a card in the Anki tab to delete it"
+    Box(modifier = Modifier.fillMaxSize()) {
+        SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
             ) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        AnkiSwipeDirection.LEFT to "Swipe left",
-                        AnkiSwipeDirection.RIGHT to "Swipe right"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.swipeDirection == value,
-                            onClick = { update(settings.copy(swipeDirection = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.swipeDirection == value) {} }
-                        ) {
-                            Text(label, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            SwitchPreferenceRow(
-                title = "Confirm before deleting",
-                subtitle = "Highlight the swiped row (or show a dialog) and wait for confirmation",
-                checked = settings.confirmDelete,
-                onCheckedChange = { update(settings.copy(confirmDelete = it)) }
-            )
-            PreferenceGroupSpacer()
-
-            // Duplicates ------------------------------------------------------------
-            PreferenceGroupHeader("Duplicates")
-            SwitchPreferenceRow(
-                title = "Check for duplicates",
-                checked = settings.checkForDuplicates,
-                onCheckedChange = { update(settings.copy(checkForDuplicates = it)) }
-            )
-            PreferenceContentRow(title = "Duplicate scope") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        DuplicateScope.COLLECTION to "Collection",
-                        DuplicateScope.DECK to "Deck",
-                        DuplicateScope.DECK_ROOT to "Deck root"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.duplicateScope == value,
-                            onClick = { update(settings.copy(duplicateScope = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
-                        ) {
-                            Text(label, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            PreferenceContentRow(title = "When a duplicate is found") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        DuplicateBehavior.NEW to "Add new",
-                        DuplicateBehavior.OVERWRITE to "Overwrite",
-                        DuplicateBehavior.PREVENT to "Prevent"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.duplicateBehavior == value,
-                            onClick = { update(settings.copy(duplicateBehavior = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
-                        ) {
-                            Text(label, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            SwitchPreferenceRow(
-                title = "Check all note types",
-                subtitle = "Otherwise only duplicates of the same model count",
-                checked = settings.checkAllModels,
-                onCheckedChange = { update(settings.copy(checkAllModels = it)) }
-            )
-            PreferenceGroupSpacer()
-
-            // Tags -------------------------------------------------------------------
-            PreferenceGroupHeader("Tags")
-            PreferenceContentRow(title = "Card tags") {
-                OutlinedTextField(
-                    value = settings.tags.joinToString(", "),
-                    onValueChange = { raw ->
-                        update(
-                            settings.copy(
-                                tags = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                            )
+                // Enable + connection ------------------------------------------------
+                PreferenceGroupHeader("Connection")
+                SwitchPreferenceRow(
+                    title = "Enable Anki integration",
+                    subtitle = "Show add buttons in dictionary results",
+                    checked = settings.enable,
+                    onCheckedChange = { update(settings.copy(enable = it)) }
+                )
+                PreferenceContentRow(title = "Backend") {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            AnkiBackendKind.ANKIDROID to "AnkiDroid",
+                            AnkiBackendKind.ANKICONNECT to "AnkiConnect"
                         )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.backend == value,
+                                onClick = { update(settings.copy(backend = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                if (settings.backend != AnkiBackendKind.ANKIDROID) {
+                    PreferenceContentRow(title = "AnkiConnect server") {
+                        OutlinedTextField(
+                            value = settings.server,
+                            onValueChange = { update(settings.copy(server = it)) },
+                            label = { Text("Server") },
+                            placeholder = { Text("http://127.0.0.1:8765") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        var showKey by remember { mutableStateOf(false) }
+                        OutlinedTextField(
+                            value = settings.apiKey,
+                            onValueChange = { update(settings.copy(apiKey = it)) },
+                            label = { Text("API key (optional)") },
+                            singleLine = true,
+                            visualTransformation = if (showKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                OutlinedButton(onClick = { showKey = !showKey }) {
+                                    Text(if (showKey) "Hide" else "Show")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    PreferenceContentRow(title = "AnkiDroid access") {
+                        AnkiDroidAccessRow()
+                    }
+                }
+                PreferenceActionRow {
+                    FilledTonalButton(
+                        onClick = { scope.launch { manager.testConnection() } },
+                        enabled = !status.checking
+                    ) {
+                        Text(if (status.checking) "Testing…" else "Test connection")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        status.message
+                            ?: if (status.connected) "Connected" else "Not tested",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (status.connected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.secondaryItemAlpha()
+                    )
+                }
+                PreferenceGroupSpacer()
+
+                // Card setup (sub-screen) ------------------------------------------------
+                PreferenceGroupHeader("Card")
+                NavigationPreferenceRow(
+                    title = "Card setup",
+                    subtitle = "${settings.cardFormats.size} format${if (settings.cardFormats.size == 1) "" else "s"} — " +
+                            "decks, models, fields and overwrite rules",
+                    onClick = { showCardSetup = true }
+                )
+
+                // Field templates (sub-screen) -------------------------------------------
+                NavigationPreferenceRow(
+                    title = "Field templates",
+                    subtitle = if (settings.fieldTemplate.isBlank()) {
+                        "Yomitan default Handlebars source"
+                    } else {
+                        "Custom Handlebars source"
                     },
-                    label = { Text("Tags (comma-separated)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onClick = { showTemplates = true }
+                )
+
+                // Screenshot (sub-screen) -----------------------------------------------
+                NavigationPreferenceRow(
+                    title = "Screenshot",
+                    subtitle = screenshotSummary(settings),
+                    onClick = { showScreenshot = true }
+                )
+                PreferenceGroupSpacer()
+
+                // Card list -------------------------------------------------------------
+                PreferenceGroupHeader("Card list")
+                PreferenceContentRow(
+                    title = "Swipe direction",
+                    subtitle = "Which way to swipe a card in the Anki tab to delete it"
+                ) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            AnkiSwipeDirection.LEFT to "Swipe left",
+                            AnkiSwipeDirection.RIGHT to "Swipe right"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.swipeDirection == value,
+                                onClick = { update(settings.copy(swipeDirection = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.swipeDirection == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                SwitchPreferenceRow(
+                    title = "Confirm before deleting",
+                    subtitle = "Highlight the swiped row (or show a dialog) and wait for confirmation",
+                    checked = settings.confirmDelete,
+                    onCheckedChange = { update(settings.copy(confirmDelete = it)) }
+                )
+                PreferenceGroupSpacer()
+
+                // Duplicates ------------------------------------------------------------
+                PreferenceGroupHeader("Duplicates")
+                SwitchPreferenceRow(
+                    title = "Check for duplicates",
+                    checked = settings.checkForDuplicates,
+                    onCheckedChange = { update(settings.copy(checkForDuplicates = it)) }
+                )
+                PreferenceContentRow(title = "Duplicate scope") {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            DuplicateScope.COLLECTION to "Collection",
+                            DuplicateScope.DECK to "Deck",
+                            DuplicateScope.DECK_ROOT to "Deck root"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.duplicateScope == value,
+                                onClick = { update(settings.copy(duplicateScope = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                PreferenceContentRow(title = "When a duplicate is found") {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            DuplicateBehavior.NEW to "Add new",
+                            DuplicateBehavior.OVERWRITE to "Overwrite",
+                            DuplicateBehavior.PREVENT to "Prevent"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.duplicateBehavior == value,
+                                onClick = { update(settings.copy(duplicateBehavior = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                SwitchPreferenceRow(
+                    title = "Check all note types",
+                    subtitle = "Otherwise only duplicates of the same model count",
+                    checked = settings.checkAllModels,
+                    onCheckedChange = { update(settings.copy(checkAllModels = it)) }
+                )
+                PreferenceGroupSpacer()
+
+                // Tags -------------------------------------------------------------------
+                PreferenceGroupHeader("Tags")
+                PreferenceContentRow(title = "Card tags") {
+                    OutlinedTextField(
+                        value = settings.tags.joinToString(", "),
+                        onValueChange = { raw ->
+                            update(
+                                settings.copy(
+                                    tags = raw.split(',').map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                )
+                            )
+                        },
+                        label = { Text("Tags (comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                PreferenceContentRow(title = "Tag display in results") {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            DisplayTagsAndFlags.NEVER to "Never",
+                            DisplayTagsAndFlags.ALWAYS to "Always",
+                            DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.displayTagsAndFlags == value,
+                                onClick = { update(settings.copy(displayTagsAndFlags = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
+                            ) {
+                                Text(label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                PreferenceGroupSpacer()
+
+                // Advanced ---------------------------------------------------------------
+                PreferenceGroupHeader("Advanced")
+                SwitchPreferenceRow(
+                    title = "Suspend new cards",
+                    checked = settings.suspendNewCards,
+                    onCheckedChange = { update(settings.copy(suspendNewCards = it)) }
+                )
+                SwitchPreferenceRow(
+                    title = "Sync after adding",
+                    subtitle = "Force Anki sync after each note",
+                    checked = settings.forceSync,
+                    onCheckedChange = { update(settings.copy(forceSync = it)) }
+                )
+                PreferenceContentRow(title = "Note viewer") {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            NoteGuiMode.BROWSE to "Browse",
+                            NoteGuiMode.EDIT to "Edit"
+                        )
+                        options.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = settings.noteGuiMode == value,
+                                onClick = { update(settings.copy(noteGuiMode = value)) },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                                icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+                PreferenceGroupSpacer()
+
+                // Backup & restore ------------------------------------------------------
+                PreferenceGroupHeader("Backup & restore")
+                InfoPreferenceRow(
+                    "Save decks, note types, card fields and Handlebars templates to a " +
+                            "JSON file, then load it back after reinstalling the app or " +
+                            "moving to another device. Settings also keep an automatic " +
+                            "local backup, so updates never reset your setup."
+                )
+                PreferenceActionRow {
+                    FilledTonalButton(
+                        onClick = { exportLauncher.launch("mangajisho-anki-settings.json") }
+                    ) {
+                        Text("Export")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            importLauncher.launch(
+                                arrayOf(
+                                    "application/json",
+                                    "text/plain",
+                                    "*/*"
+                                )
+                            )
+                        }
+                    ) {
+                        Text("Import")
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+
+        AnimatedScreenContent(
+            targetState = subScreen,
+            forward = subScreen != null,
+            animationsEnabled = appearance.animationsEnabled,
+            contentKey = { it?.name ?: "root" }
+        ) { screen ->
+            when (screen) {
+                null -> Unit
+                AnkiSubScreen.Templates -> TemplateScreen(
+                    settings = settings,
+                    defaultSource = manager.fieldTemplateSource(),
+                    onValidate = manager::validateTemplate,
+                    onUpdate = ::update,
+                    onBack = { showTemplates = false }
+                )
+
+                AnkiSubScreen.Screenshot -> ScreenshotScreen(
+                    settings = settings,
+                    onUpdate = ::update,
+                    onBack = { showScreenshot = false }
+                )
+
+                AnkiSubScreen.CardSetup -> CardSetupScreen(
+                    settings = settings,
+                    decks = decks,
+                    models = models,
+                    modelFields = modelFields,
+                    listsLoading = listsLoading,
+                    listsError = listsError,
+                    onUpdate = ::update,
+                    onRefreshLists = ::refreshLists,
+                    onRefreshFields = ::refreshFields,
+                    onBack = { showCardSetup = false }
                 )
             }
-            PreferenceContentRow(title = "Tag display in results") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        DisplayTagsAndFlags.NEVER to "Never",
-                        DisplayTagsAndFlags.ALWAYS to "Always",
-                        DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.displayTagsAndFlags == value,
-                            onClick = { update(settings.copy(displayTagsAndFlags = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
-                        ) {
-                            Text(label, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            PreferenceGroupSpacer()
-
-            // Advanced ---------------------------------------------------------------
-            PreferenceGroupHeader("Advanced")
-            SwitchPreferenceRow(
-                title = "Suspend new cards",
-                checked = settings.suspendNewCards,
-                onCheckedChange = { update(settings.copy(suspendNewCards = it)) }
-            )
-            SwitchPreferenceRow(
-                title = "Sync after adding",
-                subtitle = "Force Anki sync after each note",
-                checked = settings.forceSync,
-                onCheckedChange = { update(settings.copy(forceSync = it)) }
-            )
-            PreferenceContentRow(title = "Note viewer") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = listOf(
-                        NoteGuiMode.BROWSE to "Browse",
-                        NoteGuiMode.EDIT to "Edit"
-                    )
-                    options.forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = settings.noteGuiMode == value,
-                            onClick = { update(settings.copy(noteGuiMode = value)) },
-                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                            icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
-                        ) {
-                            Text(label)
-                        }
-                    }
-                }
-            }
-            PreferenceGroupSpacer()
-
-            // Backup & restore ------------------------------------------------------
-            PreferenceGroupHeader("Backup & restore")
-            InfoPreferenceRow(
-                "Save decks, note types, card fields and Handlebars templates to a " +
-                    "JSON file, then load it back after reinstalling the app or " +
-                    "moving to another device. Settings also keep an automatic " +
-                    "local backup, so updates never reset your setup."
-            )
-            PreferenceActionRow {
-                FilledTonalButton(
-                    onClick = { exportLauncher.launch("mangajisho-anki-settings.json") }
-                ) {
-                    Text("Export")
-                }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
-                ) {
-                    Text("Import")
-                }
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -596,8 +622,8 @@ private fun ScreenshotScreen(
             }
             InfoPreferenceRow(
                 "Only formats using the {screenshot} marker prompt for a region. " +
-                    "Pronunciation audio downloads while you pick, so the card " +
-                    "is sent as soon as both are ready."
+                        "Pronunciation audio downloads while you pick, so the card " +
+                        "is sent as soon as both are ready."
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -637,6 +663,7 @@ private fun TemplateScreen(
     val dirty = text != effectiveSaved
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appearance = rememberAppearanceState()
 
     // Loading a source file replaces the editor text (save explicitly after).
     val openDocument = rememberLauncherForActivityResult(
@@ -645,7 +672,8 @@ private fun TemplateScreen(
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val loaded = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()
+                        ?.use { it.readText() }
                 }.getOrNull()
                 if (loaded != null) {
                     text = loaded
@@ -665,101 +693,110 @@ private fun TemplateScreen(
     var showEditor by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showEditor) { showEditor = false }
 
-    if (showEditor) {
-        SettingsScaffoldLocal(title = "Edit template", onBack = { showEditor = false }) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = {
-                    text = it
-                    validatedOk = false
-                },
+    Box(modifier = Modifier.fillMaxSize()) {
+        SettingsScaffoldLocal(title = "Field templates", onBack = onBack) {
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(12.dp),
-                label = { Text("Handlebars source") }
-            )
-        }
-        return
-    }
+                    .verticalScroll(rememberScrollState())
+            ) {
+                PreferenceGroupHeader("Handlebars source")
+                InfoPreferenceRow(
+                    "Each {marker} in a card field renders the same-named inline partial " +
+                            "against the dictionary entry (Yomitan format). The " +
+                            "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
+                            "when missing. Unknown markers render as {name-render-error}.\n" +
+                            (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
+                            " · ${text.lines().size} lines"
+                )
+                PreferenceActionRow {
+                    FilledTonalButton(onClick = { showEditor = true }) {
+                        Text("Edit code")
+                    }
+                    OutlinedButton(
+                        onClick = { openDocument.launch(arrayOf("text/plain", "*/*")) }
+                    ) {
+                        Text("Load from file")
+                    }
+                }
+                PreferenceActionRow {
+                    FilledTonalButton(
+                        onClick = {
+                            validation = onValidate(text)
+                            validatedOk = validation == null
+                        }
+                    ) {
+                        Text("Validate")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdate(settings.copy(fieldTemplate = text))
+                            validation = null
+                            validatedOk = false
+                        },
+                        enabled = dirty
+                    ) {
+                        Text("Save")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            text = defaultSource
+                            validation = null
+                            validatedOk = false
+                            onUpdate(settings.copy(fieldTemplate = ""))
+                        }
+                    ) {
+                        Text("Reset to default")
+                    }
+                }
+                when {
+                    validatedOk -> Text(
+                        "Template compiles.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
 
-    SettingsScaffoldLocal(title = "Field templates", onBack = onBack) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-        ) {
-            PreferenceGroupHeader("Handlebars source")
-            InfoPreferenceRow(
-                "Each {marker} in a card field renders the same-named inline partial " +
-                    "against the dictionary entry (Yomitan format). The " +
-                    "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
-                    "when missing. Unknown markers render as {name-render-error}.\n" +
-                    (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
-                    " · ${text.lines().size} lines"
-            )
-            PreferenceActionRow {
-                FilledTonalButton(onClick = { showEditor = true }) {
-                    Text("Edit code")
+                    validation != null -> Text(
+                        "Error: $validation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
-                OutlinedButton(
-                    onClick = { openDocument.launch(arrayOf("text/plain", "*/*")) }
-                ) {
-                    Text("Load from file")
+                if (dirty) {
+                    Text(
+                        "Unsaved changes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+
+        AnimatedScreenContent(
+            targetState = showEditor,
+            forward = showEditor,
+            animationsEnabled = appearance.animationsEnabled,
+            contentKey = { it }
+        ) { editing ->
+            if (editing) {
+                SettingsScaffoldLocal(title = "Edit template", onBack = { showEditor = false }) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = {
+                            text = it
+                            validatedOk = false
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp),
+                        label = { Text("Handlebars source") }
+                    )
                 }
             }
-            PreferenceActionRow {
-                FilledTonalButton(
-                    onClick = {
-                        validation = onValidate(text)
-                        validatedOk = validation == null
-                    }
-                ) {
-                    Text("Validate")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onUpdate(settings.copy(fieldTemplate = text))
-                        validation = null
-                        validatedOk = false
-                    },
-                    enabled = dirty
-                ) {
-                    Text("Save")
-                }
-                OutlinedButton(
-                    onClick = {
-                        text = defaultSource
-                        validation = null
-                        validatedOk = false
-                        onUpdate(settings.copy(fieldTemplate = ""))
-                    }
-                ) {
-                    Text("Reset to default")
-                }
-            }
-            when {
-                validatedOk -> Text(
-                    "Template compiles.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                validation != null -> Text(
-                    "Error: $validation",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-            if (dirty) {
-                Text(
-                    "Unsaved changes.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -830,7 +867,7 @@ private fun CardSetupScreen(
                             onUpdate(
                                 settings.copy(
                                     cardFormats = formats +
-                                        AnkiCardFormat(name = "Card ${formats.size + 1}")
+                                            AnkiCardFormat(name = "Card ${formats.size + 1}")
                                 )
                             )
                             selectedTab = formats.size
@@ -1033,18 +1070,21 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
                 .background(AnkiPreviewGreen),
             contentAlignment = Alignment.Center
         ) { glyph(Color.White) }
+
         AddNoteIcon.TONAL -> Box(
             modifier = box
                 .clip(CircleShape)
                 .background(AnkiPreviewGreenContainer),
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
+
         AddNoteIcon.OUTLINED -> Box(
             modifier = box
                 .clip(CircleShape)
                 .border(1.5.dp, AnkiPreviewGreen, CircleShape),
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
+
         AddNoteIcon.DIAMOND -> Box(
             modifier = box,
             contentAlignment = Alignment.Center
@@ -1061,22 +1101,27 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
                     Icons.Filled.Add,
                     contentDescription = null,
                     tint = AnkiPreviewGreen,
-                    modifier = Modifier.size(11.dp).rotate(-45f)
+                    modifier = Modifier
+                        .size(11.dp)
+                        .rotate(-45f)
                 )
             }
         }
+
         AddNoteIcon.ROUNDED -> Box(
             modifier = box
                 .clip(RoundedCornerShape(7.dp))
                 .background(AnkiPreviewGreenContainer),
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
+
         AddNoteIcon.SQUARE -> Box(
             modifier = box
                 .clip(RoundedCornerShape(0.dp))
                 .background(AnkiPreviewGreenContainer),
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
+
         AddNoteIcon.MINIMAL -> Box(
             modifier = box,
             contentAlignment = Alignment.Center
@@ -1195,7 +1240,8 @@ private fun CardFormatEditor(
                             if (nextName.isNotBlank() && !format.fields.containsKey(nextName)) {
                                 val reordered = LinkedHashMap<String, AnkiField>()
                                 format.fields.forEach { (k, v) ->
-                                    if (k == fieldName) reordered[nextName] = v else reordered[k] = v
+                                    if (k == fieldName) reordered[nextName] = v else reordered[k] =
+                                        v
                                 }
                                 onChange(format.copy(fields = reordered))
                             }
@@ -1287,7 +1333,8 @@ private fun ModelFieldEditor(
     onChange: (AnkiField) -> Unit
 ) {
     var pickerExpanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {        Text(
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
             fieldName,
             style = MaterialTheme.typography.titleSmall
         )
@@ -1461,11 +1508,13 @@ private fun AnkiDroidAccessRow() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
             granted -> Text(
                 "AnkiDroid access granted.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
+
             else -> {
                 Text(
                     "AnkiDroid is installed but MangaJisho cannot access it yet.",

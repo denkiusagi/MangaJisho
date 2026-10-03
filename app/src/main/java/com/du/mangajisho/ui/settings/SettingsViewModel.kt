@@ -143,6 +143,14 @@ class SettingsViewModel(
         }
     }
 
+    /** List-view-only rename (display name, storage untouched). */
+    fun renameDictionary(storagePath: String, newName: String) {
+        viewModelScope.launch {
+            manager.rename(storagePath, newName)
+            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+        }
+    }
+
     private fun zipDir(): File =
         File(context.applicationContext.getExternalFilesDir(null), "dictionaries")
 

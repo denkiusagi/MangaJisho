@@ -3,7 +3,9 @@ package com.du.mangajisho.overlay
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -81,6 +83,19 @@ class SideTabView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         background.setBounds(0, 0, w, h)
+        updateGestureExclusion(w, h)
+    }
+
+    /**
+     * Opt this edge-anchored handle out of the system back gesture. Without it
+     * a quick drag that starts on the tab is claimed by edge-back before the
+     * touch reaches us. The exclusion rects are in view coordinates, so the
+     * handle's square (well under the system's 200dp-per-edge budget) is
+     * excluded wherever it is parked along the edge.
+     */
+    private fun updateGestureExclusion(w: Int, h: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        systemGestureExclusionRects = listOf(Rect(0, 0, w, h))
     }
 
     override fun onDraw(canvas: Canvas) {

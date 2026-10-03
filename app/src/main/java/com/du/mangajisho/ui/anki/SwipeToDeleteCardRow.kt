@@ -54,7 +54,7 @@ fun SwipeToDeleteCardRow(
     onDelete: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
+    content: @Composable (armed: Boolean) -> Unit
 ) {
     val density = LocalDensity.current
     val actionWidthPx = with(density) { ActionWidth.toPx() }
@@ -164,7 +164,7 @@ fun SwipeToDeleteCardRow(
                 }
                 .clickable { if (armed) reset() else onClick() }
         ) {
-            content()
+            content(armed)
         }
     }
 }

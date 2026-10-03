@@ -395,6 +395,26 @@ class DictionaryManager(
     }
 
     /**
+     * Renames a dictionary for the list view only. Only the display [name]
+     * changes — the storage path, dictionary title keys (scripts trust,
+     * tag banks) and query setup are untouched. Blank names are ignored.
+     * Persisted via the existing meta blob, so the alias survives restarts.
+     */
+    suspend fun rename(storagePath: String, newName: String) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            ensureInitializedLocked()
+            val trimmed = newName.trim()
+            if (trimmed.isEmpty()) return@withContext
+            val list = _dictionaries.value.toMutableList()
+            val index = list.indexOfFirst { it.storagePath == storagePath }
+            if (index < 0 || list[index].name == trimmed) return@withContext
+            list[index] = list[index].copy(name = trimmed)
+            _dictionaries.value = list
+            persistState()
+        }
+    }
+
+    /**
      * Removes a dictionary completely: drops it from the active list, persists
      * the new state, rebuilds the query, deletes the source zip from [zipDir],
      * and deletes its materialized output under [storageDir] (hoshidicts data).

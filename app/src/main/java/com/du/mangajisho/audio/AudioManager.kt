@@ -5,9 +5,13 @@ import android.content.SharedPreferences
 import android.media.MediaPlayer
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,6 +41,66 @@ class AudioManager(
         MutableStateFlow(restoreOrder().map { (type, enabled) -> AudioSourceState(type, enabled) })
     /** Audio sources in priority order (index 0 = highest priority). */
     val sources: StateFlow<List<AudioSourceState>> = _sources.asStateFlow()
+
+    private val _timeoutMs = MutableStateFlow(restoreTimeoutMs())
+    /** Network timeout (connect + read) for audio resolution and downloads. */
+    val timeoutMs: StateFlow<Int> = _timeoutMs.asStateFlow()
+
+    /** Sets the audio network timeout (clamped to [MIN_TIMEOUT_MS]..[MAX_TIMEOUT_MS]). */
+    suspend fun setTimeoutMs(ms: Int) = withContext(Dispatchers.Default) {
+        val coerced = coerceAudioTimeoutMs(ms)
+        mutex.withLock {
+            if (_timeoutMs.value == coerced) return@withContext
+            _timeoutMs.value = coerced
+            prefs.edit().putInt(KEY_TIMEOUT_MS, coerced).apply()
+        }
+    }
+
+    private val _debugEnabled = MutableStateFlow(restoreDebugEnabled())
+    /** Whether entries show the per-source audio debug button. */
+    val debugEnabled: StateFlow<Boolean> = _debugEnabled.asStateFlow()
+
+    /** Shows/hides the per-source audio debug button on dictionary entries. */
+    suspend fun setDebugEnabled(enabled: Boolean) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (_debugEnabled.value == enabled) return@withContext
+            _debugEnabled.value = enabled
+            prefs.edit().putBoolean(KEY_DEBUG_ENABLED, enabled).apply()
+        }
+    }
+
+    private val _parallel = MutableStateFlow(restoreParallel())
+    /**
+     * Resolve audio sources concurrently instead of one by one. Off by
+     * default (sequential priority-order lookup, as before).
+     */
+    val parallel: StateFlow<Boolean> = _parallel.asStateFlow()
+
+    /** Resolves sources at the same time (on) or one by one (off). */
+    suspend fun setParallel(enabled: Boolean) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (_parallel.value == enabled) return@withContext
+            _parallel.value = enabled
+            prefs.edit().putBoolean(KEY_PARALLEL, enabled).apply()
+        }
+    }
+
+    private val _parallelPreferPriority = MutableStateFlow(restoreParallelPreferPriority())
+    /**
+     * Parallel mode only: true waits for the highest-priority source that has
+     * audio (same result as sequential, but as fast as the slowest source);
+     * false plays the fastest source that has audio.
+     */
+    val parallelPreferPriority: StateFlow<Boolean> = _parallelPreferPriority.asStateFlow()
+
+    /** In parallel mode, wait for priority order (on) or race (off). */
+    suspend fun setParallelPreferPriority(prefer: Boolean) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (_parallelPreferPriority.value == prefer) return@withContext
+            _parallelPreferPriority.value = prefer
+            prefs.edit().putBoolean(KEY_PARALLEL_PREFER_PRIORITY, prefer).apply()
+        }
+    }
 
     /** Latest playback/download failure for toast feedback; null when clear. */
     private val _lastError = MutableStateFlow<String?>(null)
@@ -130,15 +194,70 @@ class AudioManager(
         term: String,
         reading: String,
         type: AudioSourceType
-    ): List<AudioDownloader.AudioInfo> =
-        AudioDownloader.resolveSourceInfos(term, reading, type, AudioDownloader::fetchText)
+    ): List<AudioDownloader.AudioInfo> {
+        val timeout = _timeoutMs.value
+        return AudioDownloader.resolveSourceInfos(
+            term, reading, type,
+            fetch = { url -> AudioDownloader.fetchText(url, timeout) },
+            post = { url, body -> AudioDownloader.postJson(url, body, timeout) }
+        )
+    }
+
+    /**
+     * Every source's resolution outcome for the debug view, in priority
+     * order. Sources resolve concurrently (total time is the slowest source,
+     * not the sum); the returned list still matches [_sources] order. Each
+     * source carries its own resolve time, and the total is logged, so a
+     * slow debug open can be attributed on-device (logcat `AudioParallel`).
+     */
+    suspend fun getDebugSources(
+        term: String,
+        reading: String
+    ): List<AudioDebugPageBuilder.DebugSource> {
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        return mapParallel(_sources.value) { state ->
+            val sourceStartMs = android.os.SystemClock.elapsedRealtime()
+            getAudioInfosDetailed(term, reading, state.type).fold(
+                onSuccess = { infos ->
+                    AudioDebugPageBuilder.DebugSource(
+                        state.type, state.enabled, infos, null,
+                        elapsedMs = android.os.SystemClock.elapsedRealtime() - sourceStartMs
+                    )
+                },
+                onFailure = { e ->
+                    AudioDebugPageBuilder.DebugSource(
+                        state.type, state.enabled, null, e.message ?: e.toString(),
+                        elapsedMs = android.os.SystemClock.elapsedRealtime() - sourceStartMs
+                    )
+                }
+            ).also { source ->
+                android.util.Log.d(
+                    TAG,
+                    "debug ${state.type.id} resolved in ${source.elapsedMs}ms " +
+                        "(${source.infos?.size?.toString() ?: "error"})"
+                )
+            }
+        }.also { sources ->
+            android.util.Log.d(
+                TAG,
+                "debug ${sources.size} sources resolved in " +
+                    "${android.os.SystemClock.elapsedRealtime() - startMs}ms (parallel)"
+            )
+        }
+    }
 
     // ---- Playback ----
 
     /**
-     * Plays the first available audio across the enabled sources in priority
-     * order. Returns true on success; posts [lastError] and returns false
-     * when nothing playable was found.
+     * Plays the first available audio across the enabled sources. Returns true
+     * on success; posts [lastError] and returns false when nothing playable
+     * was found.
+     *
+     * Lookup mode (see [parallel]/[parallelPreferPriority]): sequential walks
+     * sources in priority order and stops at the first hit; parallel resolves
+     * them at the same time and either still takes the highest-priority hit
+     * (same result, as fast as the slowest source) or races and plays the
+     * fastest hit.
      */
     suspend fun play(term: String, reading: String): Boolean =
         withContext(Dispatchers.Default) {
@@ -147,8 +266,7 @@ class AudioManager(
                 _lastError.value = "No audio sources enabled"
                 return@withContext false
             }
-            for (type in ordered) {
-                val infos = getAudioInfos(term, reading, type)
+            for ((type, infos) in preferredHits(term, reading, ordered)) {
                 for (info in infos) {
                     if (playInfo(info.url, type, quiet = true)) return@withContext true
                 }
@@ -156,6 +274,57 @@ class AudioManager(
             _lastError.value = "No audio found for $term"
             false
         }
+
+    /**
+     * Per-source infos in the order they should be tried: sequential and
+     * priority-parallel return every source in priority order (hits and
+     * misses — callers skip empties); fastest-parallel returns only the
+     * winning source's infos (or empty when every source missed).
+     */
+    private suspend fun preferredHits(
+        term: String,
+        reading: String,
+        ordered: List<AudioSourceType>
+    ): List<Pair<AudioSourceType, List<AudioDownloader.AudioInfo>>> {
+        if (!_parallel.value) {
+            return ordered.map { type -> type to getAudioInfos(term, reading, type) }
+        }
+        if (_parallelPreferPriority.value) {
+            return mapParallel(ordered) { type -> type to getAudioInfos(term, reading, type) }
+        }
+        return fastestHit(term, reading, ordered)?.let { listOf(it) } ?: emptyList()
+    }
+
+    /**
+     * Races the sources: returns the first source that resolves to a
+     * non-empty info list (losers are cancelled); null when every source
+     * missed. A miss never wins the race — only a hit does.
+     */
+    private suspend fun fastestHit(
+        term: String,
+        reading: String,
+        ordered: List<AudioSourceType>
+    ): Pair<AudioSourceType, List<AudioDownloader.AudioInfo>>? = supervisorScope {
+        val channel = Channel<Pair<AudioSourceType, List<AudioDownloader.AudioInfo>>>(Channel.UNLIMITED)
+        val jobs = ordered.map { type ->
+            async {
+                val infos = runCatching { getAudioInfos(term, reading, type) }.getOrDefault(emptyList())
+                channel.send(type to infos)
+            }
+        }
+        try {
+            var remaining = jobs.size
+            while (remaining > 0) {
+                val result = channel.receive()
+                remaining--
+                if (result.second.isNotEmpty()) return@supervisorScope result
+            }
+            null
+        } finally {
+            jobs.forEach { it.cancel() }
+            channel.close()
+        }
+    }
 
     /**
      * Plays one resolved URL (debug view, single-item playback). Posts
@@ -182,7 +351,8 @@ class AudioManager(
      */
     private suspend fun bytesFor(url: String, type: AudioSourceType): ByteArray? {
         diskCache.getBytes(url)?.let { return it }
-        val bytes = runCatching { AudioDownloader.downloadBytes(url) }.getOrNull()
+        val timeout = _timeoutMs.value
+        val bytes = runCatching { AudioDownloader.downloadBytes(url, timeout) }.getOrNull()
             ?: return null
         if (type == AudioSourceType.JPOD101 && AudioDownloader.isJpod101Placeholder(bytes)) {
             return null
@@ -247,14 +417,13 @@ class AudioManager(
     )
 
     /**
-     * Downloads the first playable audio across the priority order for
-     * `{audio}` template markers / Anki uploads. Null when none found.
-     * Bytes come from the shared disk cache when already downloaded.
+     * Downloads the first playable audio for `{audio}` template markers /
+     * Anki uploads. Null when none found. Bytes come from the shared disk
+     * cache when already downloaded. Follows the same lookup mode as [play].
      */
     suspend fun fetchForAnki(term: String, reading: String): AnkiAudio? =
         withContext(Dispatchers.IO) {
-            for (type in enabledOrdered()) {
-                val infos = getAudioInfos(term, reading, type)
+            for ((type, infos) in preferredHits(term, reading, enabledOrdered())) {
                 for (info in infos) {
                     val bytes = bytesFor(info.url, type) ?: continue
                     val ext = AudioDownloader.extensionFor(info.url, null)
@@ -285,6 +454,38 @@ class AudioManager(
             .apply()
     }
 
+    private fun restoreTimeoutMs(): Int {
+        return try {
+            coerceAudioTimeoutMs(prefs.getInt(KEY_TIMEOUT_MS, DEFAULT_TIMEOUT_MS))
+        } catch (_: Exception) {
+            DEFAULT_TIMEOUT_MS
+        }
+    }
+
+    private fun restoreDebugEnabled(): Boolean {
+        return try {
+            prefs.getBoolean(KEY_DEBUG_ENABLED, DEFAULT_DEBUG_ENABLED)
+        } catch (_: Exception) {
+            DEFAULT_DEBUG_ENABLED
+        }
+    }
+
+    private fun restoreParallel(): Boolean {
+        return try {
+            prefs.getBoolean(KEY_PARALLEL, DEFAULT_PARALLEL)
+        } catch (_: Exception) {
+            DEFAULT_PARALLEL
+        }
+    }
+
+    private fun restoreParallelPreferPriority(): Boolean {
+        return try {
+            prefs.getBoolean(KEY_PARALLEL_PREFER_PRIORITY, DEFAULT_PARALLEL_PREFER_PRIORITY)
+        } catch (_: Exception) {
+            DEFAULT_PARALLEL_PREFER_PRIORITY
+        }
+    }
+
     private fun restoreOrder(): List<Pair<AudioSourceType, Boolean>> {
         val disabled = try {
             prefs.getString(KEY_DISABLED, null)?.let { raw ->
@@ -313,8 +514,29 @@ class AudioManager(
 
     companion object {
         const val PREFS_NAME = "mangajisho_audio"
+        private const val TAG = "AudioParallel"
         private const val KEY_ORDER = "audio_order"
         private const val KEY_DISABLED = "audio_disabled"
+        private const val KEY_TIMEOUT_MS = "audio_timeout_ms"
+        private const val KEY_DEBUG_ENABLED = "audio_debug_enabled"
+        private const val KEY_PARALLEL = "audio_parallel"
+        private const val KEY_PARALLEL_PREFER_PRIORITY = "audio_parallel_prefer_priority"
+
+        /** Default network timeout for audio resolution/downloads. */
+        const val DEFAULT_TIMEOUT_MS = 15_000
+
+        /** Bounds for the user-configurable audio network timeout. */
+        const val MIN_TIMEOUT_MS = 5_000
+        const val MAX_TIMEOUT_MS = 60_000
+
+        /** Default for the per-entry audio debug button (on, as before). */
+        const val DEFAULT_DEBUG_ENABLED = true
+
+        /** Default lookup mode: sequential priority-order (as before). */
+        const val DEFAULT_PARALLEL = false
+
+        /** Default parallel mode: wait for the highest-priority hit. */
+        const val DEFAULT_PARALLEL_PREFER_PRIORITY = true
 
         /** True when any card-format field value uses the `{audio}` marker. */
         fun usesAudioMarker(fieldValues: Collection<String>): Boolean =
@@ -337,3 +559,22 @@ internal fun audioBaseName(serviceId: String, nowMs: Long = System.currentTimeMi
     }.format(java.util.Date(nowMs))
     return "mangajisho_audio_${serviceId}_${stamp}"
 }
+
+/**
+ * Clamps a user-supplied audio network timeout into
+ * [AudioManager.MIN_TIMEOUT_MS]..[AudioManager.MAX_TIMEOUT_MS].
+ * Top-level so JVM unit tests can call it without an Android `Context`.
+ */
+internal fun coerceAudioTimeoutMs(ms: Int): Int =
+    ms.coerceIn(AudioManager.MIN_TIMEOUT_MS, AudioManager.MAX_TIMEOUT_MS)
+
+/**
+ * Runs [block] for every item concurrently and returns the results in input
+ * order. Failures are isolated per item (supervisor scope), so one
+ * slow/failing source never takes down the others.
+ * Top-level so JVM unit tests can call it without an Android `Context`.
+ */
+internal suspend fun <T, R> mapParallel(items: List<T>, block: suspend (T) -> R): List<R> =
+    supervisorScope {
+        items.map { item -> async { block(item) } }.awaitAll()
+    }

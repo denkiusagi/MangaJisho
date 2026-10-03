@@ -10,6 +10,8 @@ import com.du.mangajisho.audio.AudioDownloader
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.audio.AudioSourceType
 import com.du.mangajisho.audio.audioBaseName
+import com.du.mangajisho.audio.coerceAudioTimeoutMs
+import com.du.mangajisho.audio.mapParallel
 import com.du.mangajisho.dictionary.GlossaryHtmlRenderer
 import com.du.mangajisho.dictionary.ResultPageBuilder
 import de.manhhao.hoshi.GlossaryEntry
@@ -222,6 +224,7 @@ class AudioTest {
             listOf(
                 AudioSourceType.JPOD101,
                 AudioSourceType.JISHO,
+                AudioSourceType.JOTOBA,
                 AudioSourceType.LINGUA_LIBRE,
                 AudioSourceType.WIKTIONARY
             ),
@@ -458,9 +461,9 @@ class AudioTest {
     @Test
     fun jishoSourceResolvesSingleUrl() = runBlocking {
         val html = """<audio id="audio_猫:ねこ"><source src="//audio.jisho.org/x.mp3"></audio>"""
-        val infos = AudioDownloader.resolveSourceInfos("猫", "ねこ", AudioSourceType.JISHO) { html }
+        val infos = AudioDownloader.resolveSourceInfos("猫", "ねこ", AudioSourceType.JISHO, fetch = { html })
         assertEquals(listOf("https://audio.jisho.org/x.mp3"), infos.map { it.url })
-        val miss = AudioDownloader.resolveSourceInfos("猫", "いぬ", AudioSourceType.JISHO) { html }
+        val miss = AudioDownloader.resolveSourceInfos("猫", "いぬ", AudioSourceType.JISHO, fetch = { html })
         assertTrue(miss.isEmpty())
     }
 
@@ -469,7 +472,7 @@ class AudioTest {
         val search = """{"query":{"search":[{"title":"File:LL-Q5287 (jpn)-User123-ねこ.wav"}]}}"""
         val file = """{"query":{"pages":{"1":{"title":"File:LL-Q5287 (jpn)-User123-ねこ.wav","imageinfo":[{"url":"https://upload.wikimedia.org/ねこ.wav","user":"User123"}]}}}}"""
         val infos = AudioDownloader.resolveSourceInfos(
-            "ねこ", "ねこ", AudioSourceType.LINGUA_LIBRE, commonsFetch(search, file)
+            "ねこ", "ねこ", AudioSourceType.LINGUA_LIBRE, fetch = commonsFetch(search, file)
         )
         assertEquals(1, infos.size)
         assertEquals("https://upload.wikimedia.org/ねこ.wav", infos[0].url)
@@ -481,7 +484,7 @@ class AudioTest {
         val search = """{"query":{"search":[{"title":"File:Ja-US-ねこ.ogg"},{"title":"File:Ja-いぬ.ogg"}]}}"""
         val file = """{"query":{"pages":{"1":{"title":"File:Ja-US-ねこ.ogg","imageinfo":[{"url":"https://upload.wikimedia.org/ねこ.ogg","user":"SomeUser"}]}}}}"""
         val infos = AudioDownloader.resolveSourceInfos(
-            "ねこ", "ねこ", AudioSourceType.WIKTIONARY, commonsFetch(search, file)
+            "ねこ", "ねこ", AudioSourceType.WIKTIONARY, fetch = commonsFetch(search, file)
         )
         // Only the ねこ file validates; the いぬ title is rejected.
         assertEquals(1, infos.size)
@@ -489,13 +492,76 @@ class AudioTest {
         assertTrue(infos[0].name!!.contains("SomeUser"))
     }
 
+    // ---- Jotoba (keyless JSON API) ----
+
+    private fun jotobaWord(kana: String, kanji: String, audio: String?): String {
+        val audioJson = if (audio == null) "null" else "\"$audio\""
+        return """{"reading":{"kana":"$kana","kanji":"$kanji","furigana":""},"common":true,"senses":[],"audio":$audioJson}"""
+    }
+
+    @Test
+    fun jotobaRequestTargetsWordsEndpoint() {
+        assertEquals("https://jotoba.de/api/search/words", AudioDownloader.jotobaSearchUrl())
+        val body = AudioDownloader.jotobaRequestBody("猫")
+        assertTrue(body.contains("\"query\""))
+        assertTrue(body.contains("猫"))
+    }
+
+    @Test
+    fun jotobaSourceMatchesExpressionAndReading() = runBlocking {
+        val json = """{"words":[${jotobaWord("はしる", "走る", "/assets/audio/走る【はしる】.ogg")}]}"""
+        val infos = AudioDownloader.resolveSourceInfos(
+            "走る", "はしる", AudioSourceType.JOTOBA,
+            fetch = { throw AssertionError("jotoba must POST, not GET") },
+            post = { _, _ -> json }
+        )
+        assertEquals(
+            listOf("https://jotoba.de/assets/audio/走る【はしる】.ogg"),
+            infos.map { it.url }
+        )
+    }
+
+    @Test
+    fun jotobaSourceMatchesKanaOnlyTerm() = runBlocking {
+        val json = """{"words":[${jotobaWord("ねこ", "", "/audio/ねこ.ogg")}]}"""
+        val infos = AudioDownloader.parseJotobaAudio(json, "ねこ", "ねこ")
+        assertEquals(listOf("https://jotoba.de/audio/ねこ.ogg"), infos.map { it.url })
+    }
+
+    @Test
+    fun jotobaSourceSkipsMismatchesAndMissingAudio() {
+        val json = """{"words":[
+            ${jotobaWord("はしる", "走る", null)},
+            ${jotobaWord("はしる", "走る", "/assets/audio/走る【はしる】.ogg")},
+            ${jotobaWord("とぶ", "飛ぶ", "/assets/audio/飛ぶ【とぶ】.ogg")}
+        ]}""".replace("\n", "")
+        // Wrong reading: nothing matches.
+        assertTrue(AudioDownloader.parseJotobaAudio(json, "走る", "よむ").isEmpty())
+        // Wrong term: nothing matches.
+        assertTrue(AudioDownloader.parseJotobaAudio(json, "猫", "ねこ").isEmpty())
+        // Matching entry without audio is skipped; the one with audio wins.
+        val infos = AudioDownloader.parseJotobaAudio(json, "走る", "はしる")
+        assertEquals(1, infos.size)
+        assertTrue(infos[0].url.endsWith("走る【はしる】.ogg"))
+    }
+
+    @Test
+    fun jotobaSourceToleratesBlankReadingAndBadJson() {
+        val json = """{"words":[${jotobaWord("ねこ", "猫", "/audio/ねこ.ogg")}]}"""
+        // Blank reading: expression match alone is enough.
+        assertEquals(1, AudioDownloader.parseJotobaAudio(json, "猫", "").size)
+        assertTrue(AudioDownloader.parseJotobaAudio("not json", "猫", "ねこ").isEmpty())
+        assertTrue(AudioDownloader.parseJotobaAudio("{}", "猫", "ねこ").isEmpty())
+        assertTrue(AudioDownloader.parseJotobaAudio("""{"words":[]}""", "猫", "ねこ").isEmpty())
+    }
+
     @Test
     fun jpod101SourceNeedsNoFetch() = runBlocking {
         var fetched = false
-        val infos = AudioDownloader.resolveSourceInfos("食べる", "たべる", AudioSourceType.JPOD101) {
+        val infos = AudioDownloader.resolveSourceInfos("食べる", "たべる", AudioSourceType.JPOD101, fetch = {
             fetched = true
             throw AssertionError("jpod101 must not fetch")
-        }
+        })
         assertFalse(fetched)
         assertEquals(1, infos.size)
         assertTrue(infos[0].url.startsWith("https://assets.languagepod101.com/"))
@@ -623,6 +689,44 @@ class AudioTest {
         assertTrue(html.contains(".mj-audio-debug-button {"))
     }
 
+    @Test
+    fun debugButtonRendersOwnLoadingState() {
+        val idle = AudioButtonRenderer.renderDebugButton(0)
+        assertTrue(idle.contains("class=\"mj-audio-debug-button\""))
+        assertTrue(idle.contains("mj-audio-debug-glyph"))
+        assertFalse(idle.contains("mj-spinner"))
+        val loading = AudioButtonRenderer.renderDebugButton(0, loading = true)
+        assertTrue(loading.contains("class=\"mj-audio-debug-button\""))
+        assertTrue(loading.contains("mj-spinner"))
+        assertFalse(loading.contains("mj-audio-debug-glyph"))
+    }
+
+    @Test
+    fun playAndDebugButtonsPatchIndependently() = runBlocking {
+        // Regression: both buttons used to share `.audio-button-container`,
+        // so patching the play state (throbber) overwrote the debug button.
+        val html = ResultPageBuilder.build(
+            listOf(sampleResult()),
+            emptyMap(),
+            { _, _ -> null },
+            { title -> listOf(title) },
+            darkMode = true,
+            backgroundColor = "#1E1E1E",
+            mediaLoader = { _, _ -> null },
+            audioEnabled = true,
+            audioDebug = true
+        )
+        assertEquals(1, html.split("audio-button-container\"").size - 1)
+        assertEquals(1, html.split("audio-debug-button-container\"").size - 1)
+        // Each patch function targets exactly its own container class.
+        val patchAudio = html.substringAfter("window.mjPatchAudio =")
+        assertTrue(patchAudio.contains(".audio-button-container"))
+        assertFalse(patchAudio.substringBefore("window.mjPatchAudioDebug =").contains("audio-debug-button-container"))
+        val patchDebug = html.substringAfter("window.mjPatchAudioDebug =")
+        assertTrue(patchDebug.contains(".audio-debug-button-container"))
+        assertFalse(patchDebug.contains(".audio-button-container[data-entry"))
+    }
+
     // ---- Script sanitization (JS-off by default, own scripts only) ----
 
     @Test
@@ -739,5 +843,93 @@ class AudioTest {
         assertNull(cache.getBytes("https://x/1.mp3"))
         assertArrayEquals(bytes2, cache.getBytes("https://x/2.mp3"))
         assertNull(cache.getBytes("https://x/never.mp3"))
+    }
+
+    // ---- Audio settings (timeout + debug toggle) ----
+
+    @Test
+    fun audioTimeoutBoundsAreSane() {
+        assertTrue(AudioManager.MIN_TIMEOUT_MS < AudioManager.DEFAULT_TIMEOUT_MS)
+        assertTrue(AudioManager.DEFAULT_TIMEOUT_MS < AudioManager.MAX_TIMEOUT_MS)
+        assertEquals(15_000, AudioManager.DEFAULT_TIMEOUT_MS)
+    }
+
+    @Test
+    fun audioTimeoutCoercesToBounds() {
+        assertEquals(AudioManager.MIN_TIMEOUT_MS, coerceAudioTimeoutMs(0))
+        assertEquals(AudioManager.MIN_TIMEOUT_MS, coerceAudioTimeoutMs(-1000))
+        assertEquals(AudioManager.MIN_TIMEOUT_MS, coerceAudioTimeoutMs(AudioManager.MIN_TIMEOUT_MS - 1))
+        assertEquals(AudioManager.MIN_TIMEOUT_MS, coerceAudioTimeoutMs(AudioManager.MIN_TIMEOUT_MS))
+        assertEquals(15_000, coerceAudioTimeoutMs(15_000))
+        assertEquals(AudioManager.MAX_TIMEOUT_MS, coerceAudioTimeoutMs(AudioManager.MAX_TIMEOUT_MS))
+        assertEquals(AudioManager.MAX_TIMEOUT_MS, coerceAudioTimeoutMs(AudioManager.MAX_TIMEOUT_MS + 1))
+        assertEquals(AudioManager.MAX_TIMEOUT_MS, coerceAudioTimeoutMs(Int.MAX_VALUE))
+    }
+
+    @Test
+    fun audioDebugButtonDefaultsOn() {
+        // Preserves the previous always-on behaviour until toggled in Debug.
+        assertTrue(AudioManager.DEFAULT_DEBUG_ENABLED)
+    }
+
+    @Test
+    fun audioLookupDefaultsToSequentialPriority() {
+        // Previous behaviour: one-by-one in priority order, first hit wins.
+        assertFalse(AudioManager.DEFAULT_PARALLEL)
+        assertTrue(AudioManager.DEFAULT_PARALLEL_PREFER_PRIORITY)
+    }
+
+    @Test
+    fun mapParallelPreservesOrderAndOverlaps() = runBlocking {
+        val startMs = System.currentTimeMillis()
+        val results = mapParallel(listOf(1, 2, 3)) { i ->
+            kotlinx.coroutines.delay(150)
+            i * 10
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertEquals(listOf(10, 20, 30), results)
+        // Sequential would take >= 450ms; overlapped must stay well under.
+        assertTrue("parallel took ${elapsedMs}ms", elapsedMs < 400)
+    }
+
+    @Test
+    fun debugDurationsFormatCompactly() {
+        assertEquals("0ms", AudioDebugPageBuilder.formatMs(0))
+        assertEquals("850ms", AudioDebugPageBuilder.formatMs(850))
+        assertEquals("1.0s", AudioDebugPageBuilder.formatMs(1000))
+        assertEquals("8.4s", AudioDebugPageBuilder.formatMs(8430))
+    }
+
+    @Test
+    fun debugPageShowsResolveTimes() {
+        val html = AudioDebugPageBuilder.build(
+            term = "ねこ", reading = "ねこ", entryIndex = 0,
+            sources = listOf(
+                AudioDebugPageBuilder.DebugSource(
+                    AudioSourceType.JISHO, true,
+                    listOf(AudioDownloader.AudioInfo("https://x/y.mp3")), null,
+                    elapsedMs = 8430
+                )
+            ),
+            darkMode = false, backgroundColor = "#ffffff", resolvedMs = 9100
+        )
+        // Per-source time rides in the count span (count text intact)…
+        assertTrue(html.contains("1 recording · 8.4s"))
+        // …and the total lands in the footer.
+        assertTrue(html.contains("resolved in 9.1s (parallel)"))
+    }
+
+    @Test
+    fun debugPageOmitsTimesWhenUnknown() {
+        // Default elapsed/resolved (0 / null) render exactly the old page.
+        val html = AudioDebugPageBuilder.build(
+            term = "ねこ", reading = "ねこ", entryIndex = 0,
+            sources = listOf(
+                AudioDebugPageBuilder.DebugSource(AudioSourceType.JISHO, true, emptyList(), null)
+            ),
+            darkMode = false, backgroundColor = "#ffffff"
+        )
+        assertTrue(html.contains("no recordings"))
+        assertFalse(html.contains("mj-dbg-time\">resolved"))
     }
 }

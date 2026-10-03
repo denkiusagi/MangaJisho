@@ -14,7 +14,9 @@ object AudioDebugPageBuilder {
         val enabled: Boolean,
         /** Null when resolution itself failed (see [error]). */
         val infos: List<AudioDownloader.AudioInfo>?,
-        val error: String? = null
+        val error: String? = null,
+        /** How long this source took to resolve (diagnostics). */
+        val elapsedMs: Long = 0
     )
 
     fun build(
@@ -23,7 +25,9 @@ object AudioDebugPageBuilder {
         entryIndex: Int,
         sources: List<DebugSource>,
         darkMode: Boolean,
-        backgroundColor: String
+        backgroundColor: String,
+        /** Total resolve time across all sources (diagnostics footer). */
+        resolvedMs: Long? = null
     ): String {
         val body = StringBuilder()
         body.append("<div class=\"mj-dbg-head\">")
@@ -41,7 +45,11 @@ object AudioDebugPageBuilder {
             if (!source.enabled) {
                 body.append("<span class=\"mj-dbg-tag\">disabled</span>")
             }
-            body.append("<span class=\"mj-dbg-count\">").append(countText(source)).append("</span>")
+            body.append("<span class=\"mj-dbg-count\">").append(countText(source))
+            if (source.elapsedMs > 0) {
+                body.append(" · ").append(formatMs(source.elapsedMs))
+            }
+            body.append("</span>")
             body.append("</div>")
             val infos = source.infos
             when {
@@ -72,6 +80,10 @@ object AudioDebugPageBuilder {
                 }
             }
             body.append("</div>")
+        }
+        if (resolvedMs != null) {
+            body.append("<div class=\"mj-dbg-time\">resolved in ")
+                .append(formatMs(resolvedMs)).append(" (parallel)</div>")
         }
 
         val bg = backgroundColor
@@ -135,6 +147,7 @@ object AudioDebugPageBuilder {
         }
         .mj-dbg-empty, .mj-dbg-error { font-size: 13px; color: $dim; }
         .mj-dbg-error { color: #d9534f; }
+        .mj-dbg-time { font-size: 12px; color: $dim; margin-top: 4px; }
         </style>
         </head>
         <body>
@@ -156,6 +169,10 @@ object AudioDebugPageBuilder {
 
     private fun fileNameOf(url: String): String =
         url.substringBefore('?').substringAfterLast('/').ifBlank { url }
+
+    /** Compact diagnostics duration (`850ms`, `8.4s`). Pure for unit tests. */
+    internal fun formatMs(ms: Long): String =
+        if (ms < 1000) "${ms}ms" else "${ms / 1000}.${(ms % 1000) / 100}s"
 
     private fun escape(s: String): String = buildString {
         for (c in s) {

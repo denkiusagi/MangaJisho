@@ -1253,6 +1253,13 @@ object ResultPageBuilder {
                 return boxes.length > 0;
             } catch (e) { return false; }
         };
+        window.mjPatchAudioDebug = function(entry, html) {
+            try {
+                var boxes = document.querySelectorAll('.audio-debug-button-container[data-entry="' + entry + '"]');
+                for (var i = 0; i < boxes.length; i++) boxes[i].innerHTML = html;
+                return boxes.length > 0;
+            } catch (e) { return false; }
+        };
         </script>
     """
 
@@ -1297,7 +1304,7 @@ object ResultPageBuilder {
         if (ankiButtons.isNotEmpty() || audioEnabled || audioDebug) {
             sb.append("<div class=\"actions\">")
             if (audioDebug) {
-                sb.append("<div class=\"audio-button-container\" data-entry=\"")
+                sb.append("<div class=\"audio-debug-button-container\" data-entry=\"")
                     .append(index).append("\">")
                 sb.append(com.du.mangajisho.audio.AudioButtonRenderer.renderDebugButton(index))
                 sb.append("</div>")

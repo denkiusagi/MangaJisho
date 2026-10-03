@@ -231,7 +231,13 @@ fun SearchScreen(
                                 )
                             }
                         },
-                        onAudioDebugOpen = viewModel::onAudioDebugOpen,
+                        onAudioDebugOpen = { entry ->
+                            viewModel.onAudioDebugOpen(entry) { loading ->
+                                resultWebView?.patchAudioDebug(
+                                    entry, AudioButtonRenderer.renderDebugButton(entry, loading)
+                                )
+                            }
+                        },
                         onAudioDebugPlay = viewModel::onAudioDebugPlay,
                         onWebViewCreated = { resultWebView = it },
                         resetScrollKey = state.query + "|" + (state.debugHtml != null)
@@ -368,7 +374,7 @@ fun ResultWebView(
                 }
             )
             // JavaScript is ON for our own UI scripts only (in-place button
-            // updates via mjPatchAnki/mjPatchAudio): dictionary scripts are
+            // updates via mjPatchAnki/mjPatchAudio/mjPatchAudioDebug): dictionary scripts are
             // stripped at render unless the user trusts the dictionary.
             settings.javaScriptEnabled = true
             settings.textZoom = 100
@@ -433,5 +439,12 @@ private fun WebView.patchAudio(entryIndex: Int, buttonHtml: String) {
     val quoted = JSONObject.quote(buttonHtml)
     post {
         evaluateJavascript("try{mjPatchAudio($entryIndex,$quoted)}catch(e){}", null)
+    }
+}
+
+private fun WebView.patchAudioDebug(entryIndex: Int, buttonHtml: String) {
+    val quoted = JSONObject.quote(buttonHtml)
+    post {
+        evaluateJavascript("try{mjPatchAudioDebug($entryIndex,$quoted)}catch(e){}", null)
     }
 }

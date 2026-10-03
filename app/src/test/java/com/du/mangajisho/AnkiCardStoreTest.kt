@@ -13,23 +13,27 @@ import org.junit.Test
 
 /**
  * Anki tab history tests: newest-first ordering (future-proof for imported
- * cards), upsert-by-note-id, JSON round-trip preserving field order, local
- * screenshot media, edit-mode field updates, and the detail page builder.
+ * cards), upsert-by-note-id, date-added round-trip + legacy migration, backup
+ * self-healing, JSON round-trip preserving field order, local screenshot
+ * media, edit-mode field updates, and the detail page builder.
  */
 class AnkiCardStoreTest {
 
-    private fun tempStore(): AnkiCardStore {
-        val root = Files.createTempDirectory("mj-anki-store").toFile()
-        return AnkiCardStore(
-            cardsFile = java.io.File(root, "created_cards.json"),
-            mediaDir = java.io.File(root, "cards")
-        )
+    private data class Sandbox(val store: AnkiCardStore, val file: java.io.File, val media: java.io.File)
+
+    private fun sandbox(name: String = "mj-anki-store"): Sandbox {
+        val root = Files.createTempDirectory(name).toFile()
+        val file = java.io.File(root, "created_cards.json")
+        val media = java.io.File(root, "cards")
+        return Sandbox(AnkiCardStore(file, media), file, media)
     }
+
+    private fun tempStore(): AnkiCardStore = sandbox().store
 
     private fun record(
         noteId: Long,
         expression: String = "猫",
-        createdAt: Long = 0L,
+        dateAdded: Long = 0L,
         source: AnkiCardSource = AnkiCardSource.APP,
         fields: Map<String, String> = linkedMapOf(
             "Expression" to "<a>$expression</a>",
@@ -45,7 +49,7 @@ class AnkiCardStoreTest {
         formatName = "MangaJisho",
         fields = fields,
         screenshotPath = screenshotPath,
-        createdAt = createdAt,
+        dateAdded = dateAdded,
         source = source
     )
 
@@ -53,10 +57,10 @@ class AnkiCardStoreTest {
     fun `sorts newest first with note id tie-break`() {
         val sorted = AnkiCardStore.sort(
             listOf(
-                record(1, createdAt = 100),
-                record(3, createdAt = 300),
-                record(2, createdAt = 300),
-                record(4, createdAt = 200)
+                record(1, dateAdded = 100),
+                record(3, dateAdded = 300),
+                record(2, dateAdded = 300),
+                record(4, dateAdded = 200)
             )
         )
         assertEquals(listOf(3L, 2L, 4L, 1L), sorted.map { it.noteId })
@@ -66,8 +70,8 @@ class AnkiCardStoreTest {
     fun `imported cards sort by their timestamp too`() {
         val sorted = AnkiCardStore.sort(
             listOf(
-                record(1, createdAt = 100, source = AnkiCardSource.APP),
-                record(2, createdAt = 300, source = AnkiCardSource.IMPORTED)
+                record(1, dateAdded = 100, source = AnkiCardSource.APP),
+                record(2, dateAdded = 300, source = AnkiCardSource.IMPORTED)
             )
         )
         assertEquals(AnkiCardSource.IMPORTED, sorted.first().source)
@@ -76,30 +80,51 @@ class AnkiCardStoreTest {
     @Test
     fun `upsert replaces the same note id and keeps its position`() {
         val store = tempStore()
-        store.upsert(record(1, createdAt = 100))
-        store.upsert(record(2, createdAt = 300))
-        store.upsert(record(1, expression = "犬", createdAt = 999), null)
+        store.upsert(record(1, dateAdded = 100))
+        store.upsert(record(2, dateAdded = 300))
+        store.upsert(record(1, expression = "犬", dateAdded = 999), null)
 
         assertEquals(2, store.cards.value.size)
         val updated = store.cards.value.first { it.noteId == 1L }
         assertEquals("犬", updated.expression)
-        assertEquals(100L, updated.createdAt)
+        assertEquals(100L, updated.dateAdded)
         assertEquals(listOf(2L, 1L), store.cards.value.map { it.noteId })
     }
 
     @Test
-    fun `persists and reloads with field order`() {
-        val root = Files.createTempDirectory("mj-anki-reload").toFile()
-        val file = java.io.File(root, "created_cards.json")
-        val media = java.io.File(root, "cards")
+    fun `persists and reloads with field order and date added`() {
+        val box = sandbox("mj-anki-reload")
+        box.store.upsert(record(42, expression = "猫", dateAdded = 10))
 
-        AnkiCardStore(file, media).upsert(record(42, expression = "猫", createdAt = 10))
-
-        val reloaded = AnkiCardStore(file, media)
+        val reloaded = AnkiCardStore(box.file, box.media)
         assertEquals(1, reloaded.cards.value.size)
         val rec = reloaded.cards.value.first()
         assertEquals(42L, rec.noteId)
+        assertEquals(10L, rec.dateAdded)
         assertEquals(listOf("Expression", "Glossary"), rec.fields.keys.toList())
+    }
+
+    @Test
+    fun `reads legacy createdAt as dateAdded`() {
+        val box = sandbox("mj-anki-legacy")
+        box.file.writeText("""[{"noteId":3,"expression":"猫","createdAt":123}]""")
+
+        val store = AnkiCardStore(box.file, box.media)
+        assertEquals(123L, store.cards.value.single().dateAdded)
+    }
+
+    @Test
+    fun `falls back to the backup and repairs the primary when corrupt`() {
+        val box = sandbox("mj-anki-backup")
+        box.store.upsert(record(1, expression = "猫", dateAdded = 10))
+        box.store.upsert(record(2, expression = "犬", dateAdded = 20))
+        // The .bak holds the previous good primary (record 1).
+        box.file.writeText("{not json")
+
+        val recovered = AnkiCardStore(box.file, box.media)
+        assertEquals(listOf(1L), recovered.cards.value.map { it.noteId })
+        // Primary was rewritten from the backup.
+        assertTrue(box.file.readText().contains("猫"))
     }
 
     @Test
@@ -107,7 +132,7 @@ class AnkiCardStoreTest {
         val store = tempStore()
         val bytes = byteArrayOf(1, 2, 3, 4)
         val saved = store.upsert(
-            record(7, createdAt = 1),
+            record(7, dateAdded = 1),
             ScreenshotUpload(bytes, "mangajisho_screenshot_x.jpg", "image/jpeg")
         )
         val path = saved.screenshotPath
@@ -121,7 +146,7 @@ class AnkiCardStoreTest {
     @Test
     fun `updateFields refreshes the list expression from the Expression field`() {
         val store = tempStore()
-        store.upsert(record(5, expression = "猫", createdAt = 1))
+        store.upsert(record(5, expression = "猫", dateAdded = 1))
 
         val updated = store.updateFields(
             5,
@@ -136,7 +161,7 @@ class AnkiCardStoreTest {
     fun `updateFields with a screenshot overwrites the old media file`() {
         val store = tempStore()
         val first = store.upsert(
-            record(9, createdAt = 1),
+            record(9, dateAdded = 1),
             ScreenshotUpload(byteArrayOf(1, 2), "old.png", "image/png")
         )
         val oldPath = java.io.File(first.screenshotPath!!)

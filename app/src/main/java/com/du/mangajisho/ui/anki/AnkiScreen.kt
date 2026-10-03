@@ -76,7 +76,9 @@ import com.du.mangajisho.anki.AnkiCardRecord
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiSettings
 import com.du.mangajisho.anki.encodeScreenshot
+import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
+import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.search.AnkiScreenshotOverlay
 import com.du.mangajisho.ui.search.captureWindowRegion
 import com.du.mangajisho.ui.search.rememberActivity
@@ -91,35 +93,122 @@ import kotlinx.coroutines.withContext
 /**
  * Anki tab: a local, newest-first history of cards created through the app.
  * Rows can be swiped (direction configurable in Anki settings) to delete the
- * card from Anki. Tapping a row opens the full card with a tappable screenshot
- * (expand / replace), an edit mode and a delete action.
+ * card from Anki. Tapping a row opens the full card; tapping a row's thumbnail
+ * opens that screenshot full-screen. The image viewer (and its replace flow)
+ * is shared so it works from both the list and the card detail.
  */
 @Composable
 fun AnkiScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val activity = rememberActivity()
     val manager = remember { (context.applicationContext as MangaJishoApp).ankiManager }
     val cards by manager.cardStore.cards.collectAsState()
     val settings by manager.settings.collectAsState()
+    val scope = rememberCoroutineScope()
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var viewerId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var replaceTargetId by remember { mutableStateOf<Long?>(null) }
+    var pickingScreenshot by rememberSaveable { mutableStateOf(false) }
+    var captureHiding by remember { mutableStateOf(false) }
 
     val selected = selectedId?.let { id -> cards.firstOrNull { it.noteId == id } }
-    BackHandler(enabled = selectedId != null) { selectedId = null }
+    val viewer = viewerId?.let { id -> cards.firstOrNull { it.noteId == id } }
+    val appearance = rememberAppearanceState()
 
-    if (selected != null) {
-        AnkiCardDetail(
-            record = selected,
-            manager = manager,
-            settings = settings,
-            onBack = { selectedId = null }
-        )
-    } else {
-        AnkiCardList(
-            cards = cards,
-            settings = settings,
-            manager = manager,
-            modifier = modifier,
-            onOpen = { selectedId = it.noteId }
-        )
+    BackHandler(enabled = pickingScreenshot) {
+        pickingScreenshot = false
+        replaceTargetId = null
+    }
+    BackHandler(enabled = !pickingScreenshot && viewerId != null) { viewerId = null }
+    BackHandler(enabled = !pickingScreenshot && viewerId == null && selectedId != null) {
+        selectedId = null
+    }
+
+    Box(modifier.fillMaxSize()) {
+        AnimatedScreenContent(
+            targetState = selected,
+            forward = selected != null,
+            animationsEnabled = appearance.animationsEnabled,
+            contentKey = { it?.noteId ?: -1L }
+        ) { record ->
+            if (record != null) {
+                AnkiCardDetail(
+                    record = record,
+                    manager = manager,
+                    settings = settings,
+                    onImageClick = { viewerId = it.noteId },
+                    onBack = { selectedId = null }
+                )
+            } else {
+                AnkiCardList(
+                    cards = cards,
+                    settings = settings,
+                    manager = manager,
+                    onOpen = { selectedId = it.noteId },
+                    onImageClick = { viewerId = it.noteId }
+                )
+            }
+        }
+
+        if (pickingScreenshot && !captureHiding) {
+            AnkiScreenshotOverlay(
+                onConfirm = { rect ->
+                    val targetId = replaceTargetId
+                    scope.launch {
+                        captureHiding = true
+                        // Let the overlay leave the composition so the copy
+                        // captures the clean window underneath.
+                        withFrameNanos { }
+                        val bitmap = activity?.let { captureWindowRegion(it, rect) }
+                        captureHiding = false
+                        pickingScreenshot = false
+                        replaceTargetId = null
+                        val upload = if (bitmap != null) {
+                            withContext(Dispatchers.Default) {
+                                encodeScreenshot(
+                                    bitmap,
+                                    settings.screenshotFormat,
+                                    settings.screenshotQuality
+                                )
+                            }.also { runCatching { bitmap.recycle() } }
+                        } else {
+                            null
+                        }
+                        if (targetId == null) return@launch
+                        if (upload == null) {
+                            toast("Couldn't capture screenshot")
+                            return@launch
+                        }
+                        val message = manager.replaceCardScreenshot(targetId, upload)
+                        if (message == null) {
+                            toast("Screenshot updated")
+                        } else {
+                            toast("Screenshot failed: $message")
+                        }
+                    }
+                },
+                onCancel = {
+                    pickingScreenshot = false
+                    replaceTargetId = null
+                }
+            )
+        }
+    }
+
+    if (viewer != null) {
+        viewer.screenshotPath?.let { path ->
+            CardImageViewer(
+                path = path,
+                onClose = { viewerId = null },
+                onChangeScreenshot = {
+                    replaceTargetId = viewer.noteId
+                    viewerId = null
+                    pickingScreenshot = true
+                }
+            )
+        }
     }
 }
 
@@ -128,13 +217,13 @@ private fun AnkiCardList(
     cards: List<AnkiCardRecord>,
     settings: AnkiSettings,
     manager: AnkiManager,
-    modifier: Modifier,
-    onOpen: (AnkiCardRecord) -> Unit
+    onOpen: (AnkiCardRecord) -> Unit,
+    onImageClick: (AnkiCardRecord) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
+    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -169,8 +258,12 @@ private fun AnkiCardList(
                             },
                             onClick = { onOpen(record) },
                             modifier = Modifier.animateItem()
-                        ) {
-                            AnkiCardRow(record = record)
+                        ) { armed ->
+                            AnkiCardRow(
+                                record = record,
+                                thumbnailEnabled = !armed,
+                                onThumbnailClick = { onImageClick(record) }
+                            )
                         }
                     }
                 }
@@ -210,6 +303,8 @@ private fun EmptyAnkiState() {
 @Composable
 private fun AnkiCardRow(
     record: AnkiCardRecord,
+    thumbnailEnabled: Boolean,
+    onThumbnailClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -239,13 +334,19 @@ private fun AnkiCardRow(
                 )
             }
         }
-        record.screenshotPath?.let { path -> CardThumbnail(path) }
+        record.screenshotPath?.let { path ->
+            CardThumbnail(path = path, enabled = thumbnailEnabled, onClick = onThumbnailClick)
+        }
     }
 }
 
-/** Tiny square screenshot thumbnail; intentionally near-square corners. */
+/** Tiny square screenshot thumbnail; tapping it opens the full image. */
 @Composable
-private fun CardThumbnail(path: String) {
+private fun CardThumbnail(
+    path: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
     val bitmap by produceState<Bitmap?>(initialValue = null, path) {
         value = withContext(Dispatchers.IO) {
             runCatching { BitmapFactory.decodeFile(path) }.getOrNull()
@@ -255,7 +356,8 @@ private fun CardThumbnail(path: String) {
         modifier = Modifier
             .size(48.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap
@@ -275,10 +377,10 @@ private fun AnkiCardDetail(
     record: AnkiCardRecord,
     manager: AnkiManager,
     settings: AnkiSettings,
+    onImageClick: (AnkiCardRecord) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = rememberActivity()
     val appearanceManager = remember {
         (context.applicationContext as MangaJishoApp).appearanceManager
     }
@@ -293,9 +395,6 @@ private fun AnkiCardDetail(
     var draft by remember(record.noteId) { mutableStateOf(record.fields) }
     var saving by remember(record.noteId) { mutableStateOf(false) }
     var error by remember(record.noteId) { mutableStateOf<String?>(null) }
-    var imageViewer by rememberSaveable(record.noteId) { mutableStateOf(false) }
-    var pickingScreenshot by remember(record.noteId) { mutableStateOf(false) }
-    var captureHiding by remember(record.noteId) { mutableStateOf(false) }
     var confirmDeleteDialog by rememberSaveable(record.noteId) { mutableStateOf(false) }
     var deleting by remember(record.noteId) { mutableStateOf(false) }
 
@@ -313,165 +412,112 @@ private fun AnkiCardDetail(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding()
-                    )
-            ) {
-                ScreenHeader(
-                    title = record.expression.ifBlank { "Card" },
-                    onBack = {
-                        if (editing) {
-                            editing = false
-                            draft = record.fields
-                            error = null
-                        } else {
-                            onBack()
-                        }
-                    },
-                    actions = {
-                        if (editing) {
-                            IconButton(
-                                onClick = {
-                                    saving = true
-                                    error = null
-                                    scope.launch {
-                                        val message = manager.updateCardFields(record.noteId, draft)
-                                        saving = false
-                                        if (message == null) {
-                                            editing = false
-                                        } else {
-                                            error = message
-                                        }
-                                    }
-                                },
-                                enabled = !saving
-                            ) {
-                                if (saving) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Filled.Check, contentDescription = "Save")
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    editing = false
-                                    draft = record.fields
-                                    error = null
-                                },
-                                enabled = !saving
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel editing")
-                            }
-                        } else {
-                            IconButton(onClick = {
-                                draft = record.fields
-                                error = null
-                                editing = true
-                            }) {
-                                Icon(Icons.Filled.Edit, contentDescription = "Edit card")
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (settings.confirmDelete) {
-                                        confirmDeleteDialog = true
-                                    } else {
-                                        performDelete()
-                                    }
-                                },
-                                enabled = !deleting
-                            ) {
-                                if (deleting) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Delete card")
-                                }
-                            }
-                        }
-                    }
+    Scaffold { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = innerPadding.calculateBottomPadding()
                 )
-
-                error?.let { message ->
-                    Text(
-                        "Couldn't save: $message",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-
-                if (editing) {
-                    CardFieldsEditor(
-                        fields = draft,
-                        onFieldChange = { name, value ->
-                            draft = LinkedHashMap(draft).apply { put(name, value) }
-                        }
-                    )
-                } else {
-                    CardPreview(
-                        record = record,
-                        manager = manager,
-                        theme = theme,
-                        onImageClick = { if (record.screenshotPath != null) imageViewer = true }
-                    )
-                }
-            }
-        }
-
-        if (pickingScreenshot && !captureHiding) {
-            AnkiScreenshotOverlay(
-                onConfirm = { rect ->
-                    scope.launch {
-                        captureHiding = true
-                        // Let the overlay leave the composition so the copy
-                        // captures the clean window underneath.
-                        withFrameNanos { }
-                        val bitmap = activity?.let { captureWindowRegion(it, rect) }
-                        captureHiding = false
-                        pickingScreenshot = false
-                        val upload = if (bitmap != null) {
-                            withContext(Dispatchers.Default) {
-                                encodeScreenshot(
-                                    bitmap,
-                                    settings.screenshotFormat,
-                                    settings.screenshotQuality
-                                )
-                            }.also { runCatching { bitmap.recycle() } }
-                        } else {
-                            null
-                        }
-                        if (upload == null) {
-                            toast("Couldn't capture screenshot")
-                            return@launch
-                        }
-                        val message = manager.replaceCardScreenshot(record.noteId, upload)
-                        if (message == null) {
-                            toast("Screenshot updated")
-                        } else {
-                            toast("Screenshot failed: $message")
-                        }
+        ) {
+            ScreenHeader(
+                title = record.expression.ifBlank { "Card" },
+                onBack = {
+                    if (editing) {
+                        editing = false
+                        draft = record.fields
+                        error = null
+                    } else {
+                        onBack()
                     }
                 },
-                onCancel = { pickingScreenshot = false }
-            )
-        }
-    }
-
-    if (imageViewer) {
-        record.screenshotPath?.let { path ->
-            CardImageViewer(
-                path = path,
-                onClose = { imageViewer = false },
-                onChangeScreenshot = {
-                    imageViewer = false
-                    pickingScreenshot = true
+                actions = {
+                    if (editing) {
+                        IconButton(
+                            onClick = {
+                                saving = true
+                                error = null
+                                scope.launch {
+                                    val message = manager.updateCardFields(record.noteId, draft)
+                                    saving = false
+                                    if (message == null) {
+                                        editing = false
+                                    } else {
+                                        error = message
+                                    }
+                                }
+                            },
+                            enabled = !saving
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Check, contentDescription = "Save")
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                editing = false
+                                draft = record.fields
+                                error = null
+                            },
+                            enabled = !saving
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel editing")
+                        }
+                    } else {
+                        IconButton(onClick = {
+                            draft = record.fields
+                            error = null
+                            editing = true
+                        }) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Edit card")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (settings.confirmDelete) {
+                                    confirmDeleteDialog = true
+                                } else {
+                                    performDelete()
+                                }
+                            },
+                            enabled = !deleting
+                        ) {
+                            if (deleting) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete card")
+                            }
+                        }
+                    }
                 }
             )
+
+            error?.let { message ->
+                Text(
+                    "Couldn't save: $message",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+
+            if (editing) {
+                CardFieldsEditor(
+                    fields = draft,
+                    onFieldChange = { name, value ->
+                        draft = LinkedHashMap(draft).apply { put(name, value) }
+                    }
+                )
+            } else {
+                CardPreview(
+                    record = record,
+                    manager = manager,
+                    theme = theme,
+                    onImageClick = { if (record.screenshotPath != null) onImageClick(record) }
+                )
+            }
         }
     }
 

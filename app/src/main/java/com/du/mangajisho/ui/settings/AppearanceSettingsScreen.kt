@@ -53,6 +53,7 @@ import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import com.du.mangajisho.ui.theme.AppTheme
 import com.du.mangajisho.ui.theme.MangaJishoTheme
+import com.du.mangajisho.ui.theme.TabTransition
 import com.du.mangajisho.ui.theme.ThemeMode
 
 /**
@@ -144,6 +145,37 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                     SideTabAccessibilityService.instance?.setPopupOutlineEnabled(enabled)
                 }
             )
+
+            PreferenceGroupHeader(
+                "Animations",
+                "Animate view changes. Turn off for instant, battery-friendly switching."
+            )
+            SwitchPreferenceRow(
+                title = "Enable animations",
+                checked = state.animationsEnabled,
+                onCheckedChange = { manager.setAnimationsEnabled(it) }
+            )
+            PreferenceContentRow(
+                title = "Tab transition",
+                subtitle = "Slide moves in the direction of the selected tab"
+            ) {
+                MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = TabTransition.entries
+                    options.forEachIndexed { index, transition ->
+                        SegmentedButton(
+                            checked = transition == state.tabTransition,
+                            onCheckedChange = { manager.setTabTransition(transition) },
+                            enabled = state.animationsEnabled,
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = {
+                                SegmentedButtonDefaults.Icon(transition == state.tabTransition) {}
+                            }
+                        ) {
+                            Text(transition.displayName, maxLines = 1)
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(16.dp))
         }
     }

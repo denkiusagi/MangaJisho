@@ -159,6 +159,19 @@ class SearchViewModel(
                     }
                 }
         }
+        viewModelScope.launch {
+            // Re-render results when the audio debug-button toggle changes, so
+            // it appears/disappears without needing a fresh search.
+            // (No distinctUntilChanged: it is a no-op on StateFlow and
+            // deprecated.)
+            audioManager.debugEnabled
+                .collect {
+                    val state = _uiState.value
+                    if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                        _uiState.value = state.copy(html = buildHtml(state.results))
+                    }
+                }
+        }
     }
 
 fun loadDictionaries() {
@@ -288,7 +301,7 @@ fun loadDictionaries() {
                 },
                 anki = anki,
                 audioEnabled = true,
-                audioDebug = true,
+                audioDebug = audioManager.debugEnabled.value,
                 audioStates = audioStates,
                 scriptsAllowed = manager::isScriptsAllowed
             )
@@ -339,11 +352,23 @@ fun loadDictionaries() {
         onPatchAudio(state)
     }
 
-    /** Opens the per-source audio debug view for an entry (replaces results). */
-    fun onAudioDebugOpen(entryIndex: Int) {
+    /**
+     * Opens the per-source audio debug view for an entry (replaces results).
+     * The debug button throbs via [onPatchDebug] while the page resolves over
+     * the network; on success the page swaps (patch moot), on failure the
+     * button is restored so no spinner sticks.
+     */
+    fun onAudioDebugOpen(entryIndex: Int, onPatchDebug: (Boolean) -> Unit) {
         val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        onPatchDebug(true)
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(debugHtml = buildAudioDebugHtml(entry, entryIndex))
+            try {
+                _uiState.value = _uiState.value.copy(debugHtml = buildAudioDebugHtml(entry, entryIndex))
+            } catch (e: Throwable) {
+                if (_uiState.value.results.getOrNull(entryIndex) === entry) {
+                    onPatchDebug(false)
+                }
+            }
         }
     }
 
@@ -372,22 +397,12 @@ fun loadDictionaries() {
         val expression = entry.term.expression.ifEmpty { entry.matched }
         val reading = entry.term.reading.ifEmpty { expression }
         val theme = _pageTheme.value
-        val debugSources = audioManager.sources.value.map { state ->
-            audioManager.getAudioInfosDetailed(expression, reading, state.type).fold(
-                onSuccess = { infos ->
-                    com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
-                        state.type, state.enabled, infos, null
-                    )
-                },
-                onFailure = { e ->
-                    com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
-                        state.type, state.enabled, null, e.message ?: e.toString()
-                    )
-                }
-            )
-        }
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        val debugSources = audioManager.getDebugSources(expression, reading)
+        val resolvedMs = android.os.SystemClock.elapsedRealtime() - startMs
         com.du.mangajisho.audio.AudioDebugPageBuilder.build(
-            expression, reading, entryIndex, debugSources, theme.dark, theme.backgroundHex
+            expression, reading, entryIndex, debugSources, theme.dark, theme.backgroundHex,
+            resolvedMs = resolvedMs
         )
     }
 

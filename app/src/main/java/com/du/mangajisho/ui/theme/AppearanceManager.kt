@@ -5,6 +5,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** How the bottom-nav tabs swap when [AppearanceState.animationsEnabled]. */
+enum class TabTransition(val displayName: String) {
+    FADE("Fade"),
+    SLIDE("Slide"),
+}
+
 data class AppearanceState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appTheme: AppTheme = AppTheme.MONET,
@@ -15,6 +21,10 @@ data class AppearanceState(
     val popupUseAppBackground: Boolean = true,
     /** Draw a thin highlight-coloured outline around the popup / bottom sheet. */
     val dictionaryOutline: Boolean = false,
+    /** Master switch for view/tab transition animations. */
+    val animationsEnabled: Boolean = true,
+    /** Transition used when swapping bottom-nav tabs. */
+    val tabTransition: TabTransition = TabTransition.FADE,
 )
 
 /**
@@ -33,6 +43,8 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         mainUseAppBackground = prefs.getBoolean(KEY_MAIN_APP_BACKGROUND, true),
         popupUseAppBackground = prefs.getBoolean(KEY_POPUP_APP_BACKGROUND, true),
         dictionaryOutline = prefs.getBoolean(KEY_DICTIONARY_OUTLINE, false),
+        animationsEnabled = prefs.getBoolean(KEY_ANIMATIONS_ENABLED, true),
+        tabTransition = enumOrDefault(prefs.getString(KEY_TAB_TRANSITION, null), TabTransition.FADE),
     )
 
     fun setThemeMode(mode: ThemeMode) {
@@ -65,6 +77,16 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         _state.value = _state.value.copy(dictionaryOutline = enabled)
     }
 
+    fun setAnimationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ANIMATIONS_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(animationsEnabled = enabled)
+    }
+
+    fun setTabTransition(transition: TabTransition) {
+        prefs.edit().putString(KEY_TAB_TRANSITION, transition.name).apply()
+        _state.value = _state.value.copy(tabTransition = transition)
+    }
+
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, fallback: T): T =
         name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
 
@@ -76,5 +98,7 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         private const val KEY_MAIN_APP_BACKGROUND = "main_app_background"
         private const val KEY_POPUP_APP_BACKGROUND = "popup_app_background"
         private const val KEY_DICTIONARY_OUTLINE = "dictionary_outline"
+        private const val KEY_ANIMATIONS_ENABLED = "animations_enabled"
+        private const val KEY_TAB_TRANSITION = "tab_transition"
     }
 }

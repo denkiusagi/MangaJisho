@@ -671,7 +671,7 @@ class AnkiManager(
             model = note.modelName,
             formatName = format.name,
             fields = note.fields,
-            createdAt = System.currentTimeMillis(),
+            dateAdded = System.currentTimeMillis(),
             source = AnkiCardSource.APP
         )
         val localScreenshot = screenshot?.let {

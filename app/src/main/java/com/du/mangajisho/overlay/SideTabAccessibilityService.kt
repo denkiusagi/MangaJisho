@@ -195,6 +195,28 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // A rotation changes the screen bounds, but the tab window keeps its
+        // absolute x/y — re-park it on the nearer edge for the new orientation
+        // so it does not end up stranded mid-screen.
+        val view = sideTabView ?: return
+        val params = sideTabParams ?: return
+        val density = resources.displayMetrics.density
+        val tabSize = (prefs().getInt(KEY_SIDE_TAB_SIZE, SideTabView.SIZE_DP) * density).toInt()
+        val screenWidth = screenWidth()
+        val screenHeight = screenHeight()
+        val onRightEdge = prefs().getBoolean(KEY_SIDE_TAB_EDGE, true)
+        val yFraction = prefs().getFloat(KEY_SIDE_TAB_Y, 0.5f)
+        params.x = edgeX(onRightEdge, screenWidth, tabSize)
+        params.y = ((screenHeight - tabSize) * yFraction).toInt()
+            .coerceIn(0, (screenHeight - tabSize).coerceAtLeast(0))
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         removeSideTab()
         dismissSelectionOverlay()
@@ -683,7 +705,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             },
             anki = anki,
             audioEnabled = true,
-            audioDebug = true,
+            audioDebug = app.audioManager.debugEnabled.value,
             audioStates = popupAudioStates,
             scriptsAllowed = app.dictionaryManager::isScriptsAllowed
         )
@@ -1407,38 +1429,40 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /**
      * Shows the per-source audio debug view for a popup entry (pushed onto
-     * the popup back-stack; header back returns to the results).
+     * the popup back-stack; header back returns to the results). The debug
+     * button throbs while the page resolves; on success the page swaps, on
+     * failure the button is restored and a toast explains.
      */
     private fun showAudioDebug(entryIndex: Int) {
         val entry = popupResults.getOrNull(entryIndex) ?: return
+        dictionaryPopupView?.patchAudioDebugButton(
+            entryIndex,
+            com.du.mangajisho.audio.AudioButtonRenderer.renderDebugButton(entryIndex, true)
+        )
         ocrScope.launch {
             try {
                 val expression = entry.term.expression.ifEmpty { entry.matched }
                 val reading = entry.term.reading.ifEmpty { expression }
+                val startMs = android.os.SystemClock.elapsedRealtime()
                 val debugSources = withContext(Dispatchers.Default) {
-                    app.audioManager.sources.value.map { state ->
-                        app.audioManager.getAudioInfosDetailed(expression, reading, state.type).fold(
-                            onSuccess = { infos ->
-                                com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
-                                    state.type, state.enabled, infos, null
-                                )
-                            },
-                            onFailure = { e ->
-                                com.du.mangajisho.audio.AudioDebugPageBuilder.DebugSource(
-                                    state.type, state.enabled, null, e.message ?: e.toString()
-                                )
-                            }
-                        )
-                    }
+                    app.audioManager.getDebugSources(expression, reading)
                 }
+                val resolvedMs = android.os.SystemClock.elapsedRealtime() - startMs
                 val theme = popupPageTheme()
                 val html = com.du.mangajisho.audio.AudioDebugPageBuilder.build(
                     expression, reading, entryIndex, debugSources,
-                    darkMode = theme.dark, backgroundColor = theme.backgroundHex
+                    darkMode = theme.dark, backgroundColor = theme.backgroundHex,
+                    resolvedMs = resolvedMs
                 )
                 dictionaryPopupView?.showDebug(html)
             } catch (e: Throwable) {
                 Log.e(TAG, "Audio debug failed", e)
+                if (popupResults.getOrNull(entryIndex) === entry) {
+                    dictionaryPopupView?.patchAudioDebugButton(
+                        entryIndex,
+                        com.du.mangajisho.audio.AudioButtonRenderer.renderDebugButton(entryIndex, false)
+                    )
+                }
                 toast("Audio debug failed: ${e.message ?: "unknown error"}")
             }
         }
@@ -1786,7 +1810,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             params.x = baseX + deltaX
             params.y = baseY + deltaY
             windowManager.updateViewLayout(view, params)
-            updateRemoveTargetForDrag(params, screenWidth, screenHeight, tabSize)
+            updateRemoveTargetForDrag(params, screenWidth(), screenHeight(), tabSize)
         }
         view.onDragEnd = {
             sideTabDragging = false
@@ -1798,7 +1822,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 setSideTabEnabled(false)
                 toast("Side tab turned off")
             } else {
-                snapToEdge(params, screenWidth, screenHeight, tabSize)
+                snapToEdge(params, tabSize)
             }
         }
 
@@ -1924,13 +1948,16 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private fun snapToEdge(
         params: WindowManager.LayoutParams,
-        screenWidth: Int,
-        screenHeight: Int,
         tabSize: Int
     ) {
+        // Read live metrics: the tab can outlive a rotation, so values captured
+        // when it was created (e.g. portrait) would park it mid-screen in
+        // landscape.
+        val screenWidth = screenWidth()
+        val screenHeight = screenHeight()
         val centerX = params.x + tabSize / 2
         val onRightEdge = centerX >= screenWidth / 2
-        val y = params.y.coerceIn(0, screenHeight - tabSize)
+        val y = params.y.coerceIn(0, (screenHeight - tabSize).coerceAtLeast(0))
 
         params.x = edgeX(onRightEdge, screenWidth, tabSize)
         params.y = y

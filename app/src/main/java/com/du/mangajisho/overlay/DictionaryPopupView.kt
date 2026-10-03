@@ -414,7 +414,7 @@ class DictionaryPopupView(
             }
         )
         // JavaScript is ON for our own UI scripts only (in-place button
-        // updates via mjPatchAnki/mjPatchAudio): dictionary scripts are
+        // updates via mjPatchAnki/mjPatchAudio/mjPatchAudioDebug): dictionary scripts are
         // stripped at render unless the user trusts the dictionary.
         settings.javaScriptEnabled = true
         settings.textZoom = 100
@@ -458,6 +458,13 @@ class DictionaryPopupView(
         val quoted = org.json.JSONObject.quote(buttonHtml)
         post {
             webView.evaluateJavascript("try{mjPatchAudio($entryIndex,$quoted)}catch(e){}", null)
+        }
+    }
+
+    fun patchAudioDebugButton(entryIndex: Int, buttonHtml: String) {
+        val quoted = org.json.JSONObject.quote(buttonHtml)
+        post {
+            webView.evaluateJavascript("try{mjPatchAudioDebug($entryIndex,$quoted)}catch(e){}", null)
         }
     }
 

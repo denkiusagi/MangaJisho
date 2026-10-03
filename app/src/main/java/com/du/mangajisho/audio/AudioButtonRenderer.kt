@@ -79,10 +79,14 @@ object AudioButtonRenderer {
         data class Play(val entry: Int, val sourceId: String, val index: Int) : DebugAction
     }
 
-    fun renderDebugButton(entryIndex: Int): String {
+    fun renderDebugButton(entryIndex: Int, loading: Boolean = false): String {
         val href = "$DEBUG_SCHEME://$DEBUG_HOST_OPEN?entry=$entryIndex"
-        return "<a class=\"mj-audio-debug-button\" data-icon=\"TONAL\"" +
-            " title=\"Audio sources (debug)\" href=\"$href\">$DEBUG_SVG</a>"
+        val modeAttr = if (loading) "loading" else "idle"
+        // LOADING swaps the list glyph for the same CSS throbber the
+        // play-audio button uses (shown while the debug page resolves).
+        val inner = if (loading) "<span class=\"mj-spinner\"></span>" else DEBUG_SVG
+        return "<a class=\"mj-audio-debug-button\" data-mode=\"$modeAttr\" data-icon=\"TONAL\"" +
+            " title=\"Audio sources (debug)\" href=\"$href\">$inner</a>"
     }
 
     /** Pure URL parsing (JVM-testable, no Android APIs). */
