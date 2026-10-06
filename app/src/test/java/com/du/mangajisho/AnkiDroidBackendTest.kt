@@ -201,13 +201,21 @@ class AnkiDroidBackendTest {
     }
 
     @Test
-    fun updateNoteFieldsMergesFullArray() = runBlocking {
+    fun updateNoteFieldsMergesFullArrayAndRejectsUnknownFields() = runBlocking {
         val provider = FakeDroidProvider(
             notes = mutableMapOf(5L to DroidNote(5L, 100L, listOf("old-front", "old-back"), emptyList()))
         )
         val backend = AnkiDroidBackend(provider)
-        backend.updateNoteFields(5L, mapOf("Back" to "new-back", "Unknown" to "ignored"))
+        backend.updateNoteFields(5L, mapOf("Back" to "new-back"))
         assertEquals(listOf("old-front", "new-back"), provider.notes[5L]!!.fields)
+        // A field the note type doesn't have is rejected, not silently dropped
+        // (this is the bug that made screenshot edits not reach Anki).
+        try {
+            backend.updateNoteFields(5L, mapOf("Unknown" to "x"))
+            fail("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.ANKI_ERROR, e.kind)
+        }
         try {
             backend.updateNoteFields(999L, mapOf("Back" to "x"))
             fail("expected AnkiException")
@@ -274,6 +282,31 @@ class AnkiDroidBackendTest {
         } catch (e: AnkiException) {
             assertEquals(AnkiException.Kind.UNSUPPORTED, e.kind)
         }
+    }
+
+    @Test
+    fun retrieveMediaFileFallsBackToSafReader() = runBlocking {
+        val bytes = byteArrayOf(9, 8, 7)
+        var asked: String? = null
+        val backend = AnkiDroidBackend(
+            FakeDroidProvider(),
+            mediaReader = { name -> asked = name; bytes }
+        )
+        val result = backend.retrieveMediaFile("paste-abc.jpg")
+        assertTrue(result!!.contentEquals(bytes))
+        assertEquals("paste-abc.jpg", asked)
+    }
+
+    @Test
+    fun retrieveMediaFileRejectsUnsafeNames() = runBlocking {
+        var asked = false
+        val backend = AnkiDroidBackend(
+            FakeDroidProvider(),
+            mediaReader = { asked = true; byteArrayOf(1) }
+        )
+        assertEquals(null, backend.retrieveMediaFile("../secret.png"))
+        assertEquals(null, backend.retrieveMediaFile("a/b.png"))
+        assertTrue("fallback must not run for unsafe names", !asked)
     }
 
     @Test

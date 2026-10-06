@@ -9,6 +9,22 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- AnkiDroid native backend: flashcard provider (runtime-granted). -->
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
+    <!--
+      Read AnkiDroid's media files (screenshots) directly from shared storage so
+      cards not created on this device can still show their images. The provider
+      is insert-only for media, so this is the only read path on AnkiDroid.
+    -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!--
+      Android 11+ where the legacy read permission no longer grants direct-path
+      access: the user grants "All files access" (one-time, from Anki settings)
+      so AnkiDroid's collection.media can be read.
+    -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Lets the AnkiDroid backend detect the AnkiDroid provider. -->
     <queries>

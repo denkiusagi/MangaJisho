@@ -12,7 +12,7 @@ package com.du.mangajisho.anki
  * before (non-destructive integration).
  *
  * Buttons are plain `<a href="mangajisho-anki://add?...">` links (no JS):
- * [DictionaryWebViewClient] intercepts them via [parseAnkiAction].
+ * `DictionaryWebViewClient` intercepts them via [parseAnkiAction].
  * All seven [AddNoteIcon] styles share one plus glyph (inline SVG,
  * `currentColor`); only the container differs. Colors mirror Yomitan's
  * duplicate states: green (add), purple (add-duplicate), orange
@@ -97,7 +97,9 @@ object AnkiButtonRenderer {
                 "format" -> format = value.toIntOrNull()
             }
         }
-        return if (entry != null && format != null) entry!! to format!! else null
+        val entryIndex = entry ?: return null
+        val formatIndex = format ?: return null
+        return entryIndex to formatIndex
     }
 
     fun renderContainer(entryIndex: Int, buttons: List<Button>): String {

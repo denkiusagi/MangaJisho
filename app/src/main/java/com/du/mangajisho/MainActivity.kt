@@ -25,4 +25,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        // Anki may have changed while we were in the background, so re-read it
+        // the next time the Anki tab is shown instead of serving the stale list.
+        (application as MangaJishoApp).ankiManager.browser.markStale()
+    }
 }

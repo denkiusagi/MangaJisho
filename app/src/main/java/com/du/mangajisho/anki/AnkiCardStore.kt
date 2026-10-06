@@ -2,9 +2,6 @@ package com.du.mangajisho.anki
 
 import java.io.File
 import java.io.FileOutputStream
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,14 +14,13 @@ import org.json.JSONObject
 enum class AnkiCardSource { APP, IMPORTED }
 
 /**
- * One Anki note the app created (or, later, imported), as shown in the Anki
- * tab. [fields] holds the exact rendered field values sent to Anki (Anki
- * field name -> value/HTML) in insertion order.
+ * One Anki note the app created (or, later, imported). [fields] holds the exact
+ * rendered field values sent to Anki (Anki field name -> value/HTML) in
+ * insertion order.
  *
- * [dateAdded] is when the entry entered this history (epoch millis) and is the
- * primary sort key ([AnkiCardStore.NEWEST_FIRST]); it is kept separate from
- * any future Anki-provided timestamp so a "delete old cards" action can use
- * the local age reliably.
+ * [dateAdded] is when the entry entered this history (epoch millis), kept
+ * separate from any future Anki-provided timestamp so a "delete old cards"
+ * action can use the local age reliably.
  */
 data class AnkiCardRecord(
     val noteId: Long,
@@ -37,17 +33,20 @@ data class AnkiCardRecord(
     val fields: Map<String, String> = emptyMap(),
     /** Absolute path to a local copy of the screenshot, when there is one. */
     val screenshotPath: String? = null,
-    /** Epoch millis the entry was added to this history; primary sort key. */
+    /** Epoch millis the entry was added to this history. */
     val dateAdded: Long = 0L,
     val source: AnkiCardSource = AnkiCardSource.APP
 )
 
 /**
- * Local, persisted history of cards created through the app. Kept as a JSON
- * file next to the Anki settings mirror (not a database — the list is small
- * and read wholesale); screenshot crops are copied into a sibling media dir so
- * the Anki tab can show thumbnails and the detail preview can resolve
- * `{screenshot}` `<img>` tags without asking Anki for media.
+ * Local, persisted screenshot/record cache for cards created through the app,
+ * keyed by note id. The Anki tab lists from Anki itself ([AnkiCardBrowser]);
+ * this store is what lets a card's local screenshot render without asking Anki
+ * for media, and preserves each card's field HTML.
+ *
+ * Kept as a JSON file next to the Anki settings mirror (not a database — the
+ * list is small and read wholesale); screenshot crops are copied into a
+ * sibling media dir.
  *
  * Hardened the same way as [AnkiSettings]: a `.bak` copy of the previous good
  * primary is kept, every write is atomic (temp file + `fsync` + rename), and
@@ -61,26 +60,26 @@ class AnkiCardStore(
 ) {
     private val backupFile = File(cardsFile.parentFile, cardsFile.name + ".bak")
 
-    private val _cards = MutableStateFlow<List<AnkiCardRecord>>(emptyList())
-    val cards: StateFlow<List<AnkiCardRecord>> = _cards.asStateFlow()
+    /** note id -> record. Guarded by the `@Synchronized` methods below. */
+    private val records = LinkedHashMap<Long, AnkiCardRecord>()
 
     /** Absolute path of the local media dir (used as WebView base URL). */
     val mediaDirPath: String get() = mediaDir.absolutePath
 
     init {
-        _cards.value = sort(load())
+        load().forEach { records[it.noteId] = it }
     }
 
     /**
      * Inserts [record] or replaces the existing one with the same note id
-     * (an overwrite keeps its original position and any media the new add did
-     * not replace). [screenshot], when present, is copied into [mediaDir]
-     * under its effective Anki filename so field `<img>` references resolve.
-     * Returns the stored record.
+     * (an overwrite keeps its original [AnkiCardRecord.dateAdded] and any media
+     * the new add did not replace). [screenshot], when present, is copied into
+     * [mediaDir] under its effective Anki filename so field `<img>` references
+     * resolve. Returns the stored record.
      */
     @Synchronized
     fun upsert(record: AnkiCardRecord, screenshot: ScreenshotUpload? = null): AnkiCardRecord {
-        val existing = _cards.value.firstOrNull { it.noteId == record.noteId }
+        val existing = records[record.noteId]
         var next = if (existing != null) {
             record.copy(
                 dateAdded = existing.dateAdded,
@@ -92,23 +91,21 @@ class AnkiCardStore(
         if (screenshot != null) {
             saveMedia(screenshot.fileName, screenshot.bytes)?.let { next = next.copy(screenshotPath = it) }
         }
-        val list = _cards.value.toMutableList()
-        val at = list.indexOfFirst { it.noteId == next.noteId }
-        if (at >= 0) list[at] = next else list.add(next)
-        persist(sort(list))
+        records[next.noteId] = next
+        persist()
         return next
     }
 
     /** Returns the stored record for [noteId], or null when unknown. */
     @Synchronized
-    fun get(noteId: Long): AnkiCardRecord? = _cards.value.firstOrNull { it.noteId == noteId }
+    fun get(noteId: Long): AnkiCardRecord? = records[noteId]
 
     /**
      * Updates an existing card's fields in place (the Anki tab edit flow).
-     * The list's top-line expression follows the `Expression` field when the
-     * model has one. When [screenshot] is given the local media is replaced
-     * (new copy stored, previous file deleted) and [AnkiCardRecord.screenshotPath]
-     * points at the new file. Returns the updated record, or null when unknown.
+     * The top-line expression follows the `Expression` field when the model has
+     * one. When [screenshot] is given the local media is replaced (new copy
+     * stored, previous file deleted) and [AnkiCardRecord.screenshotPath] points
+     * at the new file. Returns the updated record, or null when unknown.
      */
     @Synchronized
     fun updateFields(
@@ -116,10 +113,7 @@ class AnkiCardStore(
         fields: Map<String, String>,
         screenshot: ScreenshotUpload? = null
     ): AnkiCardRecord? {
-        val list = _cards.value.toMutableList()
-        val at = list.indexOfFirst { it.noteId == noteId }
-        if (at < 0) return null
-        val old = list[at]
+        val old = records[noteId] ?: return null
         val expression = fields.entries
             .firstOrNull { it.key.equals("expression", ignoreCase = true) }
             ?.value?.let { stripHtml(it) }
@@ -135,16 +129,15 @@ class AnkiCardStore(
                 }
             }
         }
-        list[at] = next
-        persist(sort(list))
+        records[noteId] = next
+        persist()
         return next
     }
 
     @Synchronized
     fun remove(noteId: Long) {
-        val list = _cards.value.filterNot { it.noteId == noteId }
-        if (list.size == _cards.value.size) return
-        persist(sort(list))
+        if (records.remove(noteId) == null) return
+        persist()
     }
 
     /**
@@ -185,13 +178,12 @@ class AnkiCardStore(
     }
 
     /**
-     * Replaces the in-memory list immediately, then writes the primary
-     * atomically and promotes the previous good primary to `.bak`. Write
-     * failures are logged (never silent) and leave the `.bak` intact.
+     * Writes the primary atomically and promotes the previous good primary to
+     * `.bak`. Write failures are logged (never silent) and leave the `.bak`
+     * intact.
      */
-    private fun persist(list: List<AnkiCardRecord>) {
-        _cards.value = list
-        val json = serialize(list)
+    private fun persist() {
+        val json = serialize(records.values.toList())
         val previous = if (cardsFile.isFile) {
             runCatching { cardsFile.readText() }.getOrNull()
         } else {
@@ -220,6 +212,23 @@ class AnkiCardStore(
     } catch (e: Exception) {
         AnkiLog.w(TAG, "write failed for ${file.name}", e)
         false
+    }
+
+    /** Caches arbitrary media bytes (e.g. fetched from Anki) under [fileName]. */
+    fun cacheMedia(fileName: String, bytes: ByteArray): String? = saveMedia(fileName, bytes)
+
+    /**
+     * Discards every locally-stored record and cached media file, leaving the
+     * store empty. Used by the Anki tab's hard refresh so the next load reads
+     * everything fresh from Anki instead of serving anything stale.
+     */
+    @Synchronized
+    fun clearCache() {
+        records.clear()
+        runCatching {
+            mediaDir.listFiles()?.forEach { it.delete() }
+        }
+        persist()
     }
 
     private fun saveMedia(fileName: String, bytes: ByteArray): String? = runCatching {
@@ -293,19 +302,6 @@ class AnkiCardStore(
 
     companion object {
         private const val TAG = "AnkiStore"
-
-        /**
-         * Newest first. The comparator only relies on [AnkiCardRecord.dateAdded]
-         * (with note id as a stable tie-break), so records from a future import
-         * (source = IMPORTED, dateAdded = Anki's modification time) sort into
-         * the same list without special-casing.
-         */
-        val NEWEST_FIRST: Comparator<AnkiCardRecord> =
-            compareByDescending<AnkiCardRecord> { it.dateAdded }
-                .thenByDescending { it.noteId }
-
-        fun sort(records: List<AnkiCardRecord>): List<AnkiCardRecord> =
-            records.sortedWith(NEWEST_FIRST)
 
         /** Flattens a rendered field value (ruby/HTML) to plain text. */
         fun stripHtml(html: String): String = html

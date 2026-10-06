@@ -17,6 +17,7 @@ import com.du.mangajisho.anki.backend.escapeQuery
 import com.du.mangajisho.anki.backend.getRootDeckName
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -436,6 +437,50 @@ class AnkiPhase1Test {
         )
         val note = AnkiNote(mapOf("F" to "x"), emptyList(), "D", "M")
         assertNull(backend.canAddNotesWithDetail(listOf(note)))
+    }
+
+    @Test
+    fun ankiConnectRetrieveMediaFileDecodesBase64() = runBlocking {
+        val payload = byteArrayOf(1, 2, 3, 4, 5)
+        val base64 = java.util.Base64.getEncoder().encodeToString(payload)
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> """{"result": "$base64", "error": null}""" }
+        )
+        assertTrue(backend.capabilities.canRetrieveMedia)
+        assertArrayEquals(payload, backend.retrieveMediaFile("pic.png"))
+    }
+
+    @Test
+    fun ankiConnectRetrieveMediaFileReturnsNullWhenMissing() = runBlocking {
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> """{"result": false, "error": null}""" }
+        )
+        assertNull(backend.retrieveMediaFile("missing.png"))
+    }
+
+    @Test
+    fun ankiConnectUpdateRejectsUnknownField() = runBlocking {
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, body ->
+                when (JSONObject(body).getString("action")) {
+                    "notesInfo" ->
+                        """{"result":[{"noteId":1,"modelName":"Basic","fields":{}}],"error":null}"""
+                    "modelFieldNames" -> """{"result":["Front","Back"],"error":null}"""
+                    else -> """{"result":null,"error":null}"""
+                }
+            }
+        )
+        try {
+            backend.updateNoteFields(1L, mapOf("Nope" to "x"))
+            throw AssertionError("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.ANKI_ERROR, e.kind)
+        }
+        // A known field is accepted.
+        backend.updateNoteFields(1L, mapOf("Front" to "x"))
     }
 
     // ---- Note-builder engine tests live in AnkiTemplateTest ----

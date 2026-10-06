@@ -8,11 +8,11 @@ import java.util.Locale
 /**
  * Screen-region screenshots for Anki `{screenshot}` fields — the Yomitan
  * `injectAnkiNoteScreenshot` path adapted to Android: the user picks a region
- * with the OCR selection overlay ([SelectionOverlayView]), the region is
- * cropped from a screen frame, encoded per the Anki screenshot settings, and
- * stored in Anki's media collection so `{screenshot}` renders the filename.
+ * with the OCR selection overlay, the region is cropped from a screen frame,
+ * encoded per the Anki screenshot settings, and stored in Anki's media
+ * collection so `{screenshot}` renders the filename.
  *
- * Filename scheme mirrors [audioBaseName] (service-stamped and timestamped,
+ * Filename scheme mirrors the audio naming (service-stamped and timestamped,
  * never word-named).
  */
 data class ScreenshotUpload(
@@ -103,3 +103,108 @@ fun usesScreenshotMarker(fieldValues: Collection<String>): Boolean =
     fieldValues.any { SCREENSHOT_MARKER_REGEX.containsMatchIn(it) }
 
 private val SCREENSHOT_MARKER_REGEX = Regex("\\{screenshot\\}")
+
+private val IMG_SRC_REGEX = Regex(
+    """<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * Bare media filenames referenced by `<img src="...">` tags in [fieldValues],
+ * in order (quoted or unquoted). Only flat filenames (no scheme, host or path)
+ * qualify — those are the only ones that can live directly in the local media
+ * cache / Anki's `collection.media`.
+ */
+fun imageFileNames(fieldValues: Collection<String>): List<String> =
+    fieldValues.flatMap { value ->
+        IMG_SRC_REGEX.findAll(value).mapNotNull { match ->
+            val src = (
+                match.groupValues[1] + match.groupValues[2] + match.groupValues[3]
+                ).trim()
+            if (src.isNotEmpty() && !src.contains("://") && !src.startsWith("/") && !src.contains('/')) {
+                src
+            } else {
+                null
+            }
+        }.toList()
+    }
+
+/** Display state of a card's screenshot in the Anki tab. */
+enum class CardImageState {
+    /** The card's fields reference no local media image. */
+    NONE,
+
+    /** The card references an image and a local copy is available. */
+    OK,
+
+    /**
+     * The card references an image, but no local copy could be resolved — it
+     * wasn't cached and couldn't be read from Anki (e.g. Play-Store AnkiDroid
+     * keeps its media in app-private storage other apps can't read).
+     */
+    UNREADABLE
+}
+
+/**
+ * Classifies a card's screenshot for the Anki tab: [CardImageState.OK] when a
+ * local copy resolved, [CardImageState.UNREADABLE] when the fields reference a
+ * bare media image that isn't cached (so it can't be shown or zoomed), and
+ * [CardImageState.NONE] when there's no local image reference at all.
+ */
+fun cardImageState(record: AnkiCardRecord): CardImageState = when {
+    record.screenshotPath != null -> CardImageState.OK
+    imageFileNames(record.fields.values).isNotEmpty() -> CardImageState.UNREADABLE
+    else -> CardImageState.NONE
+}
+
+/** Note-type field names that conventionally hold a screenshot/image. */
+private val SCREENSHOT_FIELD_NAMES =
+    listOf("screenshot", "image", "picture", "picturefront", "photo", "snapshot", "img")
+
+/** A whole `<img ...>` tag (any attributes/order). */
+private val IMG_TAG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+/**
+ * Picks the field a screenshot should be written to on [card], given the
+ * configured [formats]. Only fields that actually exist on the note are
+ * returned, so the caller never writes to a field the note type doesn't have.
+ * Priority:
+ *  1. a configured format field (same note type) whose template uses `{screenshot}`
+ *  2. an existing field named like a screenshot/image
+ *  3. any field that already holds an `<img>` tag
+ * Returns null when the note has no plausible screenshot field.
+ */
+fun screenshotFieldFor(card: AnkiCardRecord, formats: List<AnkiCardFormat>): String? {
+    val matching = formats.filter {
+        it.model.isNotBlank() && it.model.equals(card.model, ignoreCase = true)
+    }.ifEmpty { formats }
+    matching.forEach { format ->
+        format.fields.entries
+            .firstOrNull {
+                usesScreenshotMarker(listOf(it.value.value)) && card.fields.containsKey(it.key)
+            }
+            ?.let { return it.key }
+    }
+    card.fields.keys
+        .firstOrNull { name -> SCREENSHOT_FIELD_NAMES.any { it.equals(name, ignoreCase = true) } }
+        ?.let { return it }
+    card.fields.entries
+        .firstOrNull { it.value.contains("<img", ignoreCase = true) }
+        ?.let { return it.key }
+    return null
+}
+
+/**
+ * Returns [current] with the screenshot set to `<img src="[fileName]">`:
+ * replaces an existing `<img>` tag (or an old filename reference) when there
+ * is one, otherwise fills an empty field or appends.
+ */
+fun setScreenshotValue(current: String, fileName: String, oldFileName: String? = null): String {
+    val img = "<img src=\"$fileName\" />"
+    return when {
+        oldFileName != null && current.contains(oldFileName) -> current.replace(oldFileName, fileName)
+        IMG_TAG_REGEX.containsMatchIn(current) -> IMG_TAG_REGEX.replace(current, img)
+        current.isBlank() -> img
+        else -> "$current\n$img"
+    }
+}

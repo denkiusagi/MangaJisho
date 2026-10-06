@@ -38,7 +38,9 @@ data class AnkiCapabilities(
     val canSync: Boolean = true,
     val canStoreMedia: Boolean = true,
     val canListDecksModels: Boolean = true,
-    val canDeleteNotes: Boolean = true
+    val canDeleteNotes: Boolean = true,
+    /** Backend can return a media file's bytes (AnkiConnect `retrieveMediaFile`). */
+    val canRetrieveMedia: Boolean = false
 )
 
 /**
@@ -61,6 +63,14 @@ interface AnkiBackend {
     suspend fun findNotes(query: String): List<Long>
 
     /**
+     * Batched [findNotes]: one result list per query, in input order. The
+     * default runs them sequentially; AnkiConnect overrides it with the
+     * `multi` action so several deck+model queries cost one round-trip.
+     */
+    suspend fun findNotesMulti(queries: List<String>): List<List<Long>> =
+        queries.map { findNotes(it) }
+
+    /**
      * First-field duplicate search for [note] in [scope]. Each backend builds
      * the query in its own syntax (Yomitan note-query vs Anki browser syntax),
      * so callers never format backend-specific queries themselves.
@@ -72,6 +82,14 @@ interface AnkiBackend {
      * effective filename to reference (backends may rename on collision).
      */
     suspend fun storeMediaFile(fileName: String, dataBase64: String): String
+
+    /**
+     * Reads a media file's bytes by collection filename, or null when the file
+     * is absent or the backend can't read it. Used to display images referenced
+     * by cards that weren't created on this device. Default null; backends that
+     * support it override it and set [AnkiCapabilities.canRetrieveMedia].
+     */
+    suspend fun retrieveMediaFile(fileName: String): ByteArray? = null
     suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>)
     /** Permanently deletes notes (used by the Anki tab's delete actions). */
     suspend fun deleteNotes(noteIds: List<Long>)

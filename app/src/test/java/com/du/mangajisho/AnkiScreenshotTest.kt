@@ -1,13 +1,19 @@
 package com.du.mangajisho
 
 import com.du.mangajisho.anki.AnkiCardFormat
+import com.du.mangajisho.anki.AnkiCardRecord
 import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiNoteBuilder
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.CardImageState
 import com.du.mangajisho.anki.ScreenshotUpload
+import com.du.mangajisho.anki.cardImageState
 import com.du.mangajisho.anki.screenshotExtension
+import com.du.mangajisho.anki.screenshotFieldFor
 import com.du.mangajisho.anki.screenshotFileName
+import com.du.mangajisho.anki.setScreenshotValue
+import com.du.mangajisho.anki.imageFileNames
 import com.du.mangajisho.anki.screenshotMimeType
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.buildTemplateData
@@ -103,6 +109,148 @@ class AnkiScreenshotTest {
         assertFalse(usesScreenshotMarker(listOf("screenshot")))
     }
 
+    // ---- Screenshot field resolution (Anki tab "add image") ----
+
+    private fun format(model: String, vararg fields: Pair<String, String>) = AnkiCardFormat(
+        name = "fmt",
+        model = model,
+        fields = fields.associate { it.first to AnkiField(it.second) }
+    )
+
+    @Test
+    fun screenshotFieldPrefersFormatScreenshotTemplate() {
+        val card = AnkiCardRecord(
+            noteId = 1,
+            expression = "x",
+            model = "Jitendex",
+            fields = linkedMapOf("Expression" to "x", "Image" to "")
+        )
+        val formats = listOf(
+            format("Jitendex", "Expression" to "{expression}", "Image" to "{screenshot}")
+        )
+        assertEquals("Image", screenshotFieldFor(card, formats))
+    }
+
+    @Test
+    fun screenshotFieldIgnoresFormatFieldNotOnTheNote() {
+        // The format says "Picture", but this note's type doesn't have it; the
+        // note's own image field must win so the write actually lands.
+        val card = AnkiCardRecord(
+            noteId = 1,
+            expression = "x",
+            model = "Other",
+            fields = linkedMapOf("Front" to "<img src=\"old.png\" />", "Back" to "b")
+        )
+        val formats = listOf(format("Jitendex", "Picture" to "{screenshot}"))
+        assertEquals("Front", screenshotFieldFor(card, formats))
+    }
+
+    @Test
+    fun screenshotFieldFallsBackToExistingImgField() {
+        val card = AnkiCardRecord(
+            noteId = 1,
+            expression = "x",
+            fields = linkedMapOf("Front" to "<div>hi</div>", "Pic" to "<img src=\"old.png\" />")
+        )
+        assertEquals("Pic", screenshotFieldFor(card, emptyList()))
+    }
+
+    @Test
+    fun screenshotFieldFallsBackToName() {
+        val card = AnkiCardRecord(
+            noteId = 1,
+            expression = "x",
+            fields = linkedMapOf("Front" to "hi", "Screenshot" to "")
+        )
+        assertEquals("Screenshot", screenshotFieldFor(card, emptyList()))
+    }
+
+    @Test
+    fun screenshotFieldNullWhenNone() {
+        val card = AnkiCardRecord(
+            noteId = 1,
+            expression = "x",
+            fields = linkedMapOf("Front" to "hi", "Back" to "there")
+        )
+        assertNull(screenshotFieldFor(card, emptyList()))
+    }
+
+    @Test
+    fun setScreenshotValueReplacesAppendsAndFills() {
+        assertEquals(
+            "<img src=\"new.png\" />",
+            setScreenshotValue("<img src=\"old.png\" />", "new.png")
+        )
+        // Attributes on the old tag are dropped.
+        assertEquals(
+            "<img src=\"new.png\" />",
+            setScreenshotValue("<img class=\"x\" src='old.png' width=10>", "new.png")
+        )
+        // A bare old-filename reference is swapped in place.
+        assertEquals("before new.png after", setScreenshotValue("before old.png after", "new.png", "old.png"))
+        // Empty field is filled.
+        assertEquals("<img src=\"new.png\" />", setScreenshotValue("", "new.png"))
+        // Non-empty, non-image content is preserved.
+        assertEquals(
+            "hello\n<img src=\"new.png\" />",
+            setScreenshotValue("hello", "new.png")
+        )
+    }
+
+    @Test
+    fun imageFileNamesExtractsBareFilenamesOnly() {
+        assertEquals(listOf("a.png"), imageFileNames(listOf("<img src=\"a.png\" />")))
+        assertEquals(
+            listOf("a.png", "b.jpg"),
+            imageFileNames(listOf("<img src='a.png'/><img src=\"b.jpg\">"))
+        )
+        // Scheme/absolute paths can't live in the media cache.
+        assertTrue(
+            imageFileNames(listOf("<img src=\"https://x/y.png\">", "<img src=\"/abs.png\">"))
+                .isEmpty()
+        )
+        assertTrue(imageFileNames(listOf("no img here")).isEmpty())
+    }
+
+    @Test
+    fun cardImageStateDistinguishesMissingFromUnreadable() {
+        // No image reference at all.
+        assertEquals(
+            CardImageState.NONE,
+            cardImageState(AnkiCardRecord(noteId = 1, expression = "x", fields = mapOf("F" to "text")))
+        )
+        // References an image but no local copy resolved -> can't be shown.
+        assertEquals(
+            CardImageState.UNREADABLE,
+            cardImageState(
+                AnkiCardRecord(
+                    noteId = 2,
+                    expression = "x",
+                    fields = mapOf("Picture" to "<img src=\"missing.png\" />")
+                )
+            )
+        )
+        // References an image and a local copy exists -> readable.
+        assertEquals(
+            CardImageState.OK,
+            cardImageState(
+                AnkiCardRecord(
+                    noteId = 3,
+                    expression = "x",
+                    fields = mapOf("Picture" to "<img src=\"have.png\" />"),
+                    screenshotPath = "/tmp/have.png"
+                )
+            )
+        )
+        // A resolved path with no field reference still counts as readable.
+        assertEquals(
+            CardImageState.OK,
+            cardImageState(
+                AnkiCardRecord(noteId = 4, expression = "x", screenshotPath = "/tmp/have.png")
+            )
+        )
+    }
+
     // ---- Settings persistence ----
 
     @Test
@@ -134,22 +282,50 @@ class AnkiScreenshotTest {
     @Test
     fun cardListSwipeSettingsRoundTrip() {
         val settings = AnkiSettings(
-            swipeDirection = com.du.mangajisho.anki.AnkiSwipeDirection.RIGHT,
+            swipeLeftAction = com.du.mangajisho.anki.AnkiSwipeAction.NONE,
+            swipeRightAction = com.du.mangajisho.anki.AnkiSwipeAction.DELETE,
             confirmDelete = false
         )
         val restored = AnkiSettings.fromJson(settings.toJson().toString())
         assertEquals(
-            com.du.mangajisho.anki.AnkiSwipeDirection.RIGHT,
-            restored.swipeDirection
+            com.du.mangajisho.anki.AnkiSwipeAction.NONE,
+            restored.swipeLeftAction
+        )
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.DELETE,
+            restored.swipeRightAction
         )
         assertFalse(restored.confirmDelete)
-        // Defaults and legacy payloads: swipe left, confirmation on.
-        val legacy = AnkiSettings.fromJson("""{"enable":true}""")
+        // Defaults: swiping left deletes, swiping right does nothing.
+        val defaults = AnkiSettings.fromJson(AnkiSettings().toJson().toString())
         assertEquals(
-            com.du.mangajisho.anki.AnkiSwipeDirection.LEFT,
-            legacy.swipeDirection
+            com.du.mangajisho.anki.AnkiSwipeAction.DELETE,
+            defaults.swipeLeftAction
         )
-        assertTrue(legacy.confirmDelete)
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.NONE,
+            defaults.swipeRightAction
+        )
+        assertTrue(defaults.confirmDelete)
+        // Legacy payloads used a single `swipeDirection`; it migrates to that side.
+        val legacyLeft = AnkiSettings.fromJson("""{"enable":true}""")
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.DELETE,
+            legacyLeft.swipeLeftAction
+        )
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.NONE,
+            legacyLeft.swipeRightAction
+        )
+        val legacyRight = AnkiSettings.fromJson("""{"enable":true,"swipeDirection":"RIGHT"}""")
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.NONE,
+            legacyRight.swipeLeftAction
+        )
+        assertEquals(
+            com.du.mangajisho.anki.AnkiSwipeAction.DELETE,
+            legacyRight.swipeRightAction
+        )
     }
 
     // ---- Redundant / self-healing persistence ----

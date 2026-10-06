@@ -6,6 +6,7 @@ import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.backend.AnkiBackend
 import com.du.mangajisho.anki.backend.AnkiConnectBackend
 import com.du.mangajisho.anki.backend.AnkiDroidBackend
+import com.du.mangajisho.anki.backend.AnkiDroidMediaAccess
 import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
@@ -66,12 +67,26 @@ class AnkiManager(
     val templateEngine = AnkiTemplateEngine()
 
     /**
-     * Local history of cards created through the app (the Anki tab). Persisted
-     * next to the settings mirror; screenshots are copied into `anki/cards`.
+     * Local record + screenshot cache for cards created through the app.
+     * Persisted next to the settings mirror; screenshots are copied into
+     * `anki/cards`. The Anki tab lists from [browser] (Anki is the source of
+     * truth), so this is only read for local screenshots and field HTML.
      */
     val cardStore = AnkiCardStore(
         cardsFile = File(File(context.filesDir, "anki"), "created_cards.json"),
         mediaDir = File(File(context.filesDir, "anki"), "cards")
+    )
+
+    /**
+     * Anki-as-source-of-truth browser for the Anki tab: lists every note that
+     * matches the configured deck+note-type pairs, newest-first, loaded lazily.
+     * The local [cardStore] is still written on add/edit so screenshots stay
+     * available, but the tab no longer lists from it.
+     */
+    val browser = AnkiCardBrowser(
+        settings = { _settings.value },
+        backendProvider = { backendFor(_settings.value).first },
+        localStore = cardStore
     )
 
     private val audioManager: AudioManager by lazy {
@@ -121,6 +136,16 @@ class AnkiManager(
     fun updateSettings(next: AnkiSettings) {
         _settings.value = next.copy(cardFormats = next.cardFormats.take(5))
         _settings.value.save(prefs, settingsMirror)
+        browser.markStale()
+    }
+
+    /**
+     * Discards every cache (local records, screenshots, media and the in-memory
+     * list) and reloads the Anki tab straight from Anki. Backs the Anki tab's
+     * refresh button.
+     */
+    suspend fun hardRefresh() {
+        browser.hardRefresh()
     }
 
     /** Serialized settings JSON for the Backup & restore flow. */
@@ -154,7 +179,10 @@ class AnkiManager(
                 server = { settings.server },
                 apiKey = { settings.apiKey }
             ),
-            droidBackend = AnkiDroidBackend(ContentResolverDroidProvider(context))
+            droidBackend = AnkiDroidBackend(
+                provider = ContentResolverDroidProvider(context),
+                mediaReader = { name -> AnkiDroidMediaAccess.read(context, name) }
+            )
         )
         return selection.backend to selection.kind
     }
@@ -162,13 +190,11 @@ class AnkiManager(
     suspend fun testConnection(): AnkiConnectionStatus = withContext(Dispatchers.IO) {
         val settings = _settings.value
         _status.value = _status.value.copy(checking = true, message = null)
-        val (_, kind) = backendFor(settings)
+        val (backend, kind) = backendFor(settings)
+        val label = if (kind == AnkiBackendKind.ANKIDROID) "AnkiDroid" else "AnkiConnect"
         val next = try {
-            val (backend, _) = backendFor(settings)
             val version = backend.version()
-            AnkiConnectionStatus(true, kind, version, "Connected (AnkiConnect v$version)", false)
-        } catch (e: AnkiException) {
-            AnkiConnectionStatus(false, kind, null, e.message, false)
+            AnkiConnectionStatus(true, kind, version, "Connected ($label v$version)", false)
         } catch (e: Exception) {
             AnkiConnectionStatus(false, kind, null, e.message, false)
         }
@@ -390,7 +416,7 @@ class AnkiManager(
     /**
      * Downloads an entry's pronunciation audio (bytes only, no upload).
      * Exposed so hosts can prefetch while the user picks a screenshot region,
-     * then hand the result to [addEntry] as [prefetchedAudio] — the network
+     * then hand the result to [addEntry]'s `prefetchedAudio` — the network
      * download (the slow part) overlaps the selection UI instead of
      * serializing after it. Null when no audio was found.
      */
@@ -412,6 +438,7 @@ class AnkiManager(
         val toggle = if (inApp) settings.screenshotPromptInApp else settings.screenshotPromptInPopup
         return toggle && usesScreenshotMarker(format.fields.values.map { it.value })
     }
+
     /**
      * Stores already-downloaded audio in Anki's media collection, returning
      * the stored filename (or null when the upload failed).
@@ -573,9 +600,8 @@ class AnkiManager(
                 }
                 return out
             }
-            val built = buildProbeNote(entry, format, noteContext, settings, audioFileName, screenshotFileName)
+            val note = buildProbeNote(entry, format, noteContext, settings, audioFileName, screenshotFileName)
                 ?: return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
-            val note = built
 
             var duplicateIds: List<Long> = emptyList()
             if (settings.checkForDuplicates) {
@@ -678,6 +704,7 @@ class AnkiManager(
             it.copy(fileName = screenshotFileName ?: it.fileName)
         }
         runCatching { cardStore.upsert(record, localScreenshot) }
+            .onSuccess { browser.prepend(it) }
             .onFailure { AnkiLog.w(TAG, "card history save failed", it) }
     }
 
@@ -692,6 +719,7 @@ class AnkiManager(
                 val (backend, _) = backendFor(_settings.value)
                 backend.updateNoteFields(noteId, fields)
                 cardStore.updateFields(noteId, fields)
+                browser.patchFields(noteId, fields)
                 null
             } catch (e: Exception) {
                 e.message ?: "Anki error"
@@ -710,6 +738,7 @@ class AnkiManager(
             }
             backend.deleteNotes(listOf(noteId))
             cardStore.remove(noteId)
+            browser.remove(noteId)
             null
         } catch (e: Exception) {
             e.message ?: "Anki error"
@@ -717,10 +746,12 @@ class AnkiManager(
     }
 
     /**
-     * Replaces a card's `{screenshot}` image: uploads the new crop, rewrites
-     * every field reference from the old media filename to the effective new
-     * one, updates the note in Anki, and swaps the local copy (overwriting the
-     * existing screenshot). Returns null on success, else an error message.
+     * Sets a card's `{screenshot}` image from the Anki tab. Uploads the crop,
+     * then either rewrites every field reference from the old media filename to
+     * the effective new one (an existing screenshot) or writes a fresh
+     * `<img src=...>` into the card's screenshot field (a card that had none).
+     * Updates the note in Anki, caches the media locally and patches the loaded
+     * browser list. Returns null on success, else an error message.
      */
     suspend fun replaceCardScreenshot(
         noteId: Long,
@@ -731,28 +762,36 @@ class AnkiManager(
             if (!backend.capabilities.canStoreMedia) {
                 throw AnkiException.unsupported("This backend can't store media")
             }
-            val record = cardStore.get(noteId)
-                ?: throw AnkiException.ankiError("Card not found in history")
+            // Prefer the loaded browser record (freshest, from Anki) over the
+            // local screenshot cache.
+            val record = browser.cards.value.firstOrNull { it.noteId == noteId }
+                ?: cardStore.get(noteId)
+                ?: throw AnkiException.ankiError("Card not found")
+            // The old filename is whatever the card's own `<img>` field
+            // references — not just the local cache path, which may be absent
+            // for cards created elsewhere.
             val oldName = record.screenshotPath?.let { File(it).name }
+                ?: imageFileNames(record.fields.values).firstOrNull()
             val base64 = android.util.Base64.encodeToString(
                 screenshot.bytes, android.util.Base64.NO_WRAP
             )
             val effective = backend.storeMediaFile(screenshot.fileName, base64)
-            val newFields = if (oldName != null) {
-                record.fields.mapValues { (_, value) -> value.replace(oldName, effective) }
-            } else {
-                record.fields
+            val target = screenshotFieldFor(record, _settings.value.cardFormats)
+                ?: throw AnkiException.ankiError("No screenshot field on this note type")
+            val newFields = record.fields.toMutableMap().apply {
+                put(target, setScreenshotValue(this[target].orEmpty(), effective, oldName))
             }
             backend.updateNoteFields(noteId, newFields)
-            cardStore.updateFields(
-                noteId,
-                newFields,
+            val stored = cardStore.upsert(
+                record.copy(fields = newFields),
                 screenshot.copy(fileName = effective)
             )
-            AnkiLog.d(TAG, "screenshot replaced: old=$oldName effective=$effective")
+            browser.patchFields(noteId, newFields)
+            browser.patchScreenshot(noteId, stored.screenshotPath)
+            AnkiLog.d(TAG, "screenshot set: note=$noteId field=$target old=$oldName effective=$effective")
             null
         } catch (e: Exception) {
-            AnkiLog.w(TAG, "screenshot replace failed", e)
+            AnkiLog.w(TAG, "screenshot set failed", e)
             e.message ?: "Anki error"
         }
     }

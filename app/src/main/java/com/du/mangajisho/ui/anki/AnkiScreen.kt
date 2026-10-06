@@ -8,6 +8,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +37,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.ImageNotSupported
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +51,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -70,12 +80,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.anki.AnkiBackendKind
 import com.du.mangajisho.anki.AnkiCardPageBuilder
 import com.du.mangajisho.anki.AnkiCardRecord
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiSettings
+import com.du.mangajisho.anki.CardImageState
+import com.du.mangajisho.anki.backend.AnkiDroidBackend
+import com.du.mangajisho.anki.backend.AnkiDroidMediaAccess
+import com.du.mangajisho.anki.cardImageState
 import com.du.mangajisho.anki.encodeScreenshot
+import com.du.mangajisho.anki.imageFileNames
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
 import com.du.mangajisho.ui.rememberAppearanceState
@@ -87,24 +106,48 @@ import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Anki tab: a local, newest-first history of cards created through the app.
- * Rows can be swiped (direction configurable in Anki settings) to delete the
- * card from Anki. Tapping a row opens the full card; tapping a row's thumbnail
- * opens that screenshot full-screen. The image viewer (and its replace flow)
- * is shared so it works from both the list and the card detail.
+ * Anki tab: every note in Anki matching the configured card formats' decks and
+ * note types, newest-first, loaded lazily as the user scrolls (Anki is the
+ * source of truth). Rows can be swiped (direction configurable in Anki
+ * settings) to delete the card from Anki. Tapping a row opens the full card;
+ * tapping a row's thumbnail opens that screenshot full-screen. The image viewer
+ * (and its replace flow) is shared so it works from both the list and the card
+ * detail.
  */
 @Composable
 fun AnkiScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val activity = rememberActivity()
     val manager = remember { (context.applicationContext as MangaJishoApp).ankiManager }
-    val cards by manager.cardStore.cards.collectAsState()
+    val cards by manager.browser.cards.collectAsState()
+    val hasMore by manager.browser.hasMore.collectAsState()
+    val loading by manager.browser.loading.collectAsState()
+    val error by manager.browser.error.collectAsState()
     val settings by manager.settings.collectAsState()
     val scope = rememberCoroutineScope()
+
+    // Lazy: only touch Anki when the tab is actually opened (never at launch).
+    LaunchedEffect(Unit) { manager.browser.refreshIfNeeded() }
+
+    // Re-read Anki when the app returns to the foreground: cards may have been
+    // edited in AnkiDroid while we were backgrounded (MainActivity.onStop marks
+    // the list stale), so the visible list would otherwise keep the old images.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { manager.browser.refreshIfNeeded() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -112,9 +155,11 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     var replaceTargetId by remember { mutableStateOf<Long?>(null) }
     var pickingScreenshot by rememberSaveable { mutableStateOf(false) }
     var captureHiding by remember { mutableStateOf(false) }
+    var unavailableId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val selected = selectedId?.let { id -> cards.firstOrNull { it.noteId == id } }
     val viewer = viewerId?.let { id -> cards.firstOrNull { it.noteId == id } }
+    val unavailable = unavailableId?.let { id -> cards.firstOrNull { it.noteId == id } }
     val appearance = rememberAppearanceState()
 
     BackHandler(enabled = pickingScreenshot) {
@@ -146,8 +191,23 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
                     cards = cards,
                     settings = settings,
                     manager = manager,
+                    hasMore = hasMore,
+                    loading = loading,
+                    error = error,
                     onOpen = { selectedId = it.noteId },
-                    onImageClick = { viewerId = it.noteId }
+                    onImageClick = { viewerId = it.noteId },
+                    onAddScreenshot = {
+                        replaceTargetId = it.noteId
+                        pickingScreenshot = true
+                    },
+                    onUnavailableImage = { unavailableId = it.noteId },
+                    onLoadMore = { scope.launch { manager.browser.loadMore() } },
+                    onHardRefresh = {
+                        scope.launch {
+                            manager.hardRefresh()
+                            toast("Reloaded from Anki")
+                        }
+                    }
                 )
             }
         }
@@ -210,6 +270,19 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
             )
         }
     }
+
+    if (unavailable != null) {
+        UnavailableImageDialog(
+            record = unavailable,
+            settings = settings,
+            onDismiss = { unavailableId = null },
+            onChange = {
+                replaceTargetId = unavailable.noteId
+                unavailableId = null
+                pickingScreenshot = true
+            }
+        )
+    }
 }
 
 @Composable
@@ -217,11 +290,41 @@ private fun AnkiCardList(
     cards: List<AnkiCardRecord>,
     settings: AnkiSettings,
     manager: AnkiManager,
+    hasMore: Boolean,
+    loading: Boolean,
+    error: String?,
     onOpen: (AnkiCardRecord) -> Unit,
-    onImageClick: (AnkiCardRecord) -> Unit
+    onImageClick: (AnkiCardRecord) -> Unit,
+    onAddScreenshot: (AnkiCardRecord) -> Unit,
+    onUnavailableImage: (AnkiCardRecord) -> Unit,
+    onLoadMore: () -> Unit,
+    onHardRefresh: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val needsMediaAccess = settings.backend == AnkiBackendKind.ANKIDROID &&
+        !AnkiDroidBackend.canReadExternalMedia(context)
+    // Permission-free alternative to "All files access": a persisted folder
+    // grant to AnkiDroid's collection.media (returning from the picker resumes
+    // the app, which refreshes and recomputes [needsMediaAccess]).
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) AnkiDroidMediaAccess.setTreeUri(context, uri) }
+    val currentSize by rememberUpdatedState(cards.size)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+
+    // Infinite scroll: pull the next window when the user nears the bottom.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (currentHasMore && lastVisible >= currentSize - LOAD_MORE_THRESHOLD) {
+                    currentOnLoadMore()
+                }
+            }
+    }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -232,17 +335,38 @@ private fun AnkiCardList(
                     bottom = innerPadding.calculateBottomPadding()
                 )
         ) {
-            ScreenHeader(title = "Anki")
-            if (cards.isEmpty()) {
-                EmptyAnkiState()
-            } else {
-                LazyColumn(
+            ScreenHeader(title = "Anki") {
+                IconButton(
+                    onClick = onHardRefresh,
+                    enabled = !loading,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Reload from Anki")
+                    }
+                }
+            }
+            if (needsMediaAccess) {
+                MediaAccessBanner(
+                    onGrant = { AnkiDroidBackend.openMediaAccessSettings(context) },
+                    onPickFolder = { folderLauncher.launch(null) }
+                )
+            }
+            when {
+                cards.isEmpty() && loading -> LoadingState()
+                cards.isEmpty() && error != null -> ErrorAnkiState(error)
+                cards.isEmpty() -> EmptyAnkiState()
+                else -> LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(cards, key = { it.noteId }) { record ->
-                        SwipeToDeleteCardRow(
-                            direction = settings.swipeDirection,
+                        SwipeableCardRow(
+                            swipeLeftAction = settings.swipeLeftAction,
+                            swipeRightAction = settings.swipeRightAction,
                             confirmDeletion = settings.confirmDelete,
                             onDelete = {
                                 scope.launch {
@@ -262,13 +386,94 @@ private fun AnkiCardList(
                             AnkiCardRow(
                                 record = record,
                                 thumbnailEnabled = !armed,
-                                onThumbnailClick = { onImageClick(record) }
+                                onThumbnailClick = { onImageClick(record) },
+                                onAddScreenshot = { onAddScreenshot(record) },
+                                onUnavailableImage = { onUnavailableImage(record) }
                             )
                         }
+                    }
+                    if (hasMore) {
+                        item(key = "loading-more") { LoadingFooter() }
                     }
                 }
             }
         }
+    }
+}
+
+/** Window distance from the end that triggers the next page load. */
+private const val LOAD_MORE_THRESHOLD = 3
+
+@Composable
+private fun LoadingState() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+    }
+}
+
+@Composable
+private fun LoadingFooter() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
+}
+
+/**
+ * Shown when the AnkiDroid backend is active but the app can't read
+ * AnkiDroid's media — without it, screenshots on cards created elsewhere
+ * can't be displayed.
+ */
+@Composable
+private fun MediaAccessBanner(onGrant: () -> Unit, onPickFolder: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Text(
+            "Some card images need access to AnkiDroid's media. Allow access, " +
+                "or pick the AnkiDroid folder (no special permission needed).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onGrant) { Text("Allow") }
+            TextButton(onClick = onPickFolder) { Text("Pick folder") }
+        }
+    }
+}
+
+@Composable
+private fun ErrorAnkiState(message: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            Icons.Outlined.School,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("Couldn't load cards", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.secondaryItemAlpha()
+        )
     }
 }
 
@@ -305,6 +510,8 @@ private fun AnkiCardRow(
     record: AnkiCardRecord,
     thumbnailEnabled: Boolean,
     onThumbnailClick: () -> Unit,
+    onAddScreenshot: () -> Unit,
+    onUnavailableImage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -334,9 +541,50 @@ private fun AnkiCardRow(
                 )
             }
         }
-        record.screenshotPath?.let { path ->
-            CardThumbnail(path = path, enabled = thumbnailEnabled, onClick = onThumbnailClick)
+        when (remember(record.fields, record.screenshotPath) { cardImageState(record) }) {
+            CardImageState.OK -> record.screenshotPath?.let { path ->
+                CardThumbnail(path = path, enabled = thumbnailEnabled, onClick = onThumbnailClick)
+            }
+            CardImageState.UNREADABLE -> ImagePlaceholderTile(
+                enabled = thumbnailEnabled,
+                onClick = onUnavailableImage,
+                icon = Icons.Outlined.ImageNotSupported,
+                contentDescription = "Image unavailable",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            )
+            CardImageState.NONE -> ImagePlaceholderTile(
+                enabled = thumbnailEnabled,
+                onClick = onAddScreenshot,
+                icon = Icons.Outlined.AddPhotoAlternate,
+                contentDescription = "Add screenshot"
+            )
         }
+    }
+}
+
+/** 48dp tappable image slot used for the two placeholders (add / unavailable). */
+@Composable
+private fun ImagePlaceholderTile(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(24.dp)
+        )
     }
 }
 
@@ -544,6 +792,65 @@ private fun AnkiCardDetail(
             }
         )
     }
+}
+
+/**
+ * Explains why a card's image can't be shown and offers the same replacement
+ * flow as a missing screenshot. The reason depends on the backend: with
+ * AnkiDroid and no media access the image is locked in app-private storage
+ * (Play-Store builds), otherwise the referenced file couldn't be loaded.
+ */
+@Composable
+private fun UnavailableImageDialog(
+    record: AnkiCardRecord,
+    settings: AnkiSettings,
+    onDismiss: () -> Unit,
+    onChange: () -> Unit
+) {
+    val context = LocalContext.current
+    val canReadMedia = settings.backend != AnkiBackendKind.ANKIDROID ||
+        AnkiDroidBackend.canReadExternalMedia(context)
+    val fileName = remember(record.fields) { imageFileNames(record.fields.values).firstOrNull() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Image not available") },
+        text = {
+            Column {
+                Text(
+                    if (canReadMedia) {
+                        "This card references an image that couldn't be loaded from " +
+                            "Anki's media collection."
+                    } else {
+                        "This AnkiDroid build stores its images in app-private storage " +
+                            "that other apps can't read, so MangaJisho can't display them. " +
+                            "Use the F-Droid/GitHub build of AnkiDroid with a shared folder, " +
+                            "or connect AnkiConnect, to show them."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (fileName != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.secondaryItemAlpha()
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "You can replace it with a new screenshot captured on this device.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onChange) { Text("Change screenshot") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 /** One editable text field per card field (raw HTML values). */

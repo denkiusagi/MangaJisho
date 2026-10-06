@@ -1,5 +1,6 @@
 package com.du.mangajisho.ui.settings
 
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ScrollableTabRow
@@ -46,7 +48,9 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,14 +69,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.anki.AddNoteIcon
 import com.du.mangajisho.anki.AnkiBackendKind
 import com.du.mangajisho.anki.AnkiCardFormat
 import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiSettings
-import com.du.mangajisho.anki.AnkiSwipeDirection
+import com.du.mangajisho.anki.AnkiSwipeAction
 import com.du.mangajisho.anki.backend.AnkiDroidBackend
+import com.du.mangajisho.anki.backend.AnkiDroidMediaAccess
 import com.du.mangajisho.anki.CardFormatType
 import com.du.mangajisho.anki.DisplayTagsAndFlags
 import com.du.mangajisho.anki.DuplicateBehavior
@@ -87,6 +95,7 @@ import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
+import com.du.mangajisho.ui.settings.widgets.RadioPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +103,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sub-screens reachable from the Anki settings root, for the slide transition. */
-private enum class AnkiSubScreen { Templates, Screenshot, CardSetup }
+private enum class AnkiSubScreen { Templates, Screenshot, CardSetup, Browser }
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -198,6 +207,8 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     BackHandler(enabled = showTemplates) { showTemplates = false }
     var showScreenshot by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showScreenshot) { showScreenshot = false }
+    var showBrowser by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showBrowser) { showBrowser = false }
 
     // Decks/models always refresh when this page opens and whenever the
     // backend switches (each backend has its own deck/model space).
@@ -207,6 +218,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         showTemplates -> AnkiSubScreen.Templates
         showScreenshot -> AnkiSubScreen.Screenshot
         showCardSetup -> AnkiSubScreen.CardSetup
+        showBrowser -> AnkiSubScreen.Browser
         else -> null
     }
 
@@ -326,36 +338,12 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     subtitle = screenshotSummary(settings),
                     onClick = { showScreenshot = true }
                 )
-                PreferenceGroupSpacer()
 
-                // Card list -------------------------------------------------------------
-                PreferenceGroupHeader("Card list")
-                PreferenceContentRow(
-                    title = "Swipe direction",
-                    subtitle = "Which way to swipe a card in the Anki tab to delete it"
-                ) {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf(
-                            AnkiSwipeDirection.LEFT to "Swipe left",
-                            AnkiSwipeDirection.RIGHT to "Swipe right"
-                        )
-                        options.forEachIndexed { index, (value, label) ->
-                            SegmentedButton(
-                                selected = settings.swipeDirection == value,
-                                onClick = { update(settings.copy(swipeDirection = value)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.swipeDirection == value) {} }
-                            ) {
-                                Text(label, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-                SwitchPreferenceRow(
-                    title = "Confirm before deleting",
-                    subtitle = "Highlight the swiped row (or show a dialog) and wait for confirmation",
-                    checked = settings.confirmDelete,
-                    onCheckedChange = { update(settings.copy(confirmDelete = it)) }
+                // Anki browser (sub-screen) ---------------------------------------------
+                NavigationPreferenceRow(
+                    title = "Anki Browser",
+                    subtitle = browserSummary(settings),
+                    onClick = { showBrowser = true }
                 )
                 PreferenceGroupSpacer()
 
@@ -551,6 +539,12 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     onRefreshFields = ::refreshFields,
                     onBack = { showCardSetup = false }
                 )
+
+                AnkiSubScreen.Browser -> BrowserScreen(
+                    settings = settings,
+                    onUpdate = ::update,
+                    onBack = { showBrowser = false }
+                )
             }
         }
     }
@@ -629,6 +623,52 @@ private fun ScreenshotScreen(
         }
     }
 }
+
+/**
+ * Anki Browser sub-screen (Settings -> Anki -> Anki Browser): behaviour of the
+ * Anki tab's card list - what each swipe direction does and whether deletion
+ * asks for confirmation.
+ */
+@Composable
+private fun BrowserScreen(
+    settings: AnkiSettings,
+    onUpdate: (AnkiSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsScaffoldLocal(title = "Anki Browser", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            PreferenceGroupHeader(
+                title = "Swipe actions",
+                subtitle = "Choose what each swipe gesture does"
+            )
+            SwipeActionPreferenceRow(
+                title = "Swipe left",
+                action = settings.swipeLeftAction,
+                onPick = { onUpdate(settings.copy(swipeLeftAction = it)) }
+            )
+            SwipeActionPreferenceRow(
+                title = "Swipe right",
+                action = settings.swipeRightAction,
+                onPick = { onUpdate(settings.copy(swipeRightAction = it)) }
+            )
+            SwitchPreferenceRow(
+                title = "Confirm before deleting",
+                subtitle = "Swipe to reveal the action, then confirm it",
+                checked = settings.confirmDelete,
+                onCheckedChange = { onUpdate(settings.copy(confirmDelete = it)) }
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+private fun browserSummary(settings: AnkiSettings): String =
+    "Swipe left: ${swipeActionLabel(settings.swipeLeftAction)} · " +
+        "Swipe right: ${swipeActionLabel(settings.swipeRightAction)}"
 
 private fun screenshotSummary(settings: AnkiSettings): String {
     val prompts = listOfNotNull(
@@ -1160,7 +1200,7 @@ private fun CardFormatEditor(
     // Reconcile once the field list arrives (no-op when already in sync, so
     // this never loops).
     LaunchedEffect(modelFields) {
-        if (modelFields != null && modelFields.isNotEmpty() &&
+        if (!modelFields.isNullOrEmpty() &&
             format.fields.keys.toList() != modelFields
         ) {
             val next = LinkedHashMap<String, AnkiField>()
@@ -1209,7 +1249,7 @@ private fun CardFormatEditor(
                 options = models,
                 onValueChange = { onChange(format.copy(model = it)) }
             )
-            if (modelFields != null && modelFields.isNotEmpty()) {
+            if (!modelFields.isNullOrEmpty()) {
                 modelFields.forEach { fieldName ->
                     ModelFieldEditor(
                         fieldName = fieldName,
@@ -1488,6 +1528,15 @@ private fun FieldEditor(
 private fun AnkiDroidAccessRow() {
     val context = LocalContext.current
     var refreshTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Re-check after returning from the system "All files access" screen.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val installed = remember(refreshTick) {
         refreshTick
         AnkiDroidBackend.isAnkiDroidInstalled(context)
@@ -1496,9 +1545,23 @@ private fun AnkiDroidAccessRow() {
         refreshTick
         installed && AnkiDroidBackend.hasReadWritePermission(context)
     }
+    val mediaGranted = remember(refreshTick) {
+        refreshTick
+        installed && AnkiDroidBackend.canReadExternalMedia(context)
+    }
+    val safGranted = remember(refreshTick) {
+        refreshTick
+        installed && AnkiDroidMediaAccess.isGranted(context)
+    }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
+        refreshTick++
+    }
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) AnkiDroidMediaAccess.setTreeUri(context, uri)
         refreshTick++
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1528,6 +1591,51 @@ private fun AnkiDroidAccessRow() {
                 }
             }
         }
+        if (installed) {
+            if (mediaGranted) {
+                Text(
+                    "Card images can be read from AnkiDroid's media" +
+                        if (safGranted) " (folder access)." else ".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (safGranted) {
+                    TextButton(onClick = {
+                        AnkiDroidMediaAccess.clear(context)
+                        refreshTick++
+                    }) {
+                        Text("Forget media folder")
+                    }
+                }
+            } else {
+                Text(
+                    "Allow media access so screenshots on cards created elsewhere " +
+                        "(or in AnkiDroid) load in the Anki tab.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilledTonalButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            AnkiDroidBackend.openMediaAccessSettings(context)
+                        } else {
+                            launcher.launch(AnkiDroidBackend.READ_MEDIA_PERMISSION)
+                        }
+                    }
+                ) {
+                    Text("Allow media access")
+                }
+                TextButton(onClick = { treeLauncher.launch(null) }) {
+                    Text("Or pick AnkiDroid's folder")
+                }
+                Text(
+                    "Picking AnkiDroid's folder needs no special permission — " +
+                        "choose the AnkiDroid folder (or its collection.media).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Text(
             "If adds still fail, enable Settings → Advanced → AnkiDroid API inside AnkiDroid.",
             style = MaterialTheme.typography.bodySmall,
@@ -1554,7 +1662,7 @@ private fun SettingsScaffoldLocal(
                 )
         ) {
             com.du.mangajisho.ui.ScreenHeader(title = title, onBack = onBack)
-            androidx.compose.foundation.layout.Box(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -1567,3 +1675,46 @@ private fun SettingsScaffoldLocal(
 
 @Suppress("unused")
 private fun defaultFormatTypes(): List<CardFormatType> = CardFormatType.values().toList()
+
+/** Row whose value is a swipe action; tapping it opens the action chooser. */
+@Composable
+private fun SwipeActionPreferenceRow(
+    title: String,
+    action: AnkiSwipeAction,
+    onPick: (AnkiSwipeAction) -> Unit
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    NavigationPreferenceRow(
+        title = title,
+        subtitle = swipeActionLabel(action),
+        onClick = { showDialog = true }
+    )
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(title) },
+            text = {
+                Column {
+                    AnkiSwipeAction.entries.forEach { option ->
+                        RadioPreferenceRow(
+                            title = swipeActionLabel(option),
+                            selected = action == option,
+                            onClick = {
+                                onPick(option)
+                                showDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+private fun swipeActionLabel(action: AnkiSwipeAction): String = when (action) {
+    AnkiSwipeAction.NONE -> "None"
+    AnkiSwipeAction.DELETE -> "Delete"
+}

@@ -8,14 +8,14 @@ import com.du.mangajisho.anki.ScreenshotUpload
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Anki tab history tests: newest-first ordering (future-proof for imported
- * cards), upsert-by-note-id, date-added round-trip + legacy migration, backup
- * self-healing, JSON round-trip preserving field order, local screenshot
- * media, edit-mode field updates, and the detail page builder.
+ * Anki local store tests: upsert-by-note-id, date-added round-trip + legacy
+ * migration, backup self-healing, JSON round-trip preserving field order, local
+ * screenshot media, edit-mode field updates, and the detail page builder.
  */
 class AnkiCardStoreTest {
 
@@ -54,41 +54,16 @@ class AnkiCardStoreTest {
     )
 
     @Test
-    fun `sorts newest first with note id tie-break`() {
-        val sorted = AnkiCardStore.sort(
-            listOf(
-                record(1, dateAdded = 100),
-                record(3, dateAdded = 300),
-                record(2, dateAdded = 300),
-                record(4, dateAdded = 200)
-            )
-        )
-        assertEquals(listOf(3L, 2L, 4L, 1L), sorted.map { it.noteId })
-    }
-
-    @Test
-    fun `imported cards sort by their timestamp too`() {
-        val sorted = AnkiCardStore.sort(
-            listOf(
-                record(1, dateAdded = 100, source = AnkiCardSource.APP),
-                record(2, dateAdded = 300, source = AnkiCardSource.IMPORTED)
-            )
-        )
-        assertEquals(AnkiCardSource.IMPORTED, sorted.first().source)
-    }
-
-    @Test
-    fun `upsert replaces the same note id and keeps its position`() {
+    fun `upsert replaces the same note id and keeps its date added`() {
         val store = tempStore()
         store.upsert(record(1, dateAdded = 100))
         store.upsert(record(2, dateAdded = 300))
         store.upsert(record(1, expression = "犬", dateAdded = 999), null)
 
-        assertEquals(2, store.cards.value.size)
-        val updated = store.cards.value.first { it.noteId == 1L }
-        assertEquals("犬", updated.expression)
-        assertEquals(100L, updated.dateAdded)
-        assertEquals(listOf(2L, 1L), store.cards.value.map { it.noteId })
+        val updated = store.get(1)
+        assertEquals("犬", updated?.expression)
+        assertEquals(100L, updated?.dateAdded)
+        assertNotNull(store.get(2))
     }
 
     @Test
@@ -97,11 +72,33 @@ class AnkiCardStoreTest {
         box.store.upsert(record(42, expression = "猫", dateAdded = 10))
 
         val reloaded = AnkiCardStore(box.file, box.media)
-        assertEquals(1, reloaded.cards.value.size)
-        val rec = reloaded.cards.value.first()
-        assertEquals(42L, rec.noteId)
+        val rec = reloaded.get(42)
+        assertNotNull(rec)
+        assertEquals(42L, rec!!.noteId)
         assertEquals(10L, rec.dateAdded)
         assertEquals(listOf("Expression", "Glossary"), rec.fields.keys.toList())
+    }
+
+    @Test
+    fun `clearCache wipes records and cached media files`() {
+        val store = tempStore()
+        store.upsert(
+            record(7, dateAdded = 1),
+            ScreenshotUpload(byteArrayOf(1, 2, 3), "shot.png", "image/png")
+        )
+        assertNotNull(store.get(7))
+        assertTrue(java.io.File(store.mediaDirPath, "shot.png").isFile)
+
+        store.clearCache()
+
+        assertNull(store.get(7))
+        assertTrue(java.io.File(store.mediaDirPath, "shot.png").isFile.not())
+        // Reloading from disk stays empty (the primary was rewritten).
+        val reloaded = AnkiCardStore(
+            java.io.File(java.io.File(store.mediaDirPath).parentFile, "created_cards.json"),
+            java.io.File(store.mediaDirPath)
+        )
+        assertNull(reloaded.get(7))
     }
 
     @Test
@@ -110,7 +107,7 @@ class AnkiCardStoreTest {
         box.file.writeText("""[{"noteId":3,"expression":"猫","createdAt":123}]""")
 
         val store = AnkiCardStore(box.file, box.media)
-        assertEquals(123L, store.cards.value.single().dateAdded)
+        assertEquals(123L, store.get(3)?.dateAdded)
     }
 
     @Test
@@ -122,7 +119,8 @@ class AnkiCardStoreTest {
         box.file.writeText("{not json")
 
         val recovered = AnkiCardStore(box.file, box.media)
-        assertEquals(listOf(1L), recovered.cards.value.map { it.noteId })
+        assertNotNull(recovered.get(1))
+        assertNull(recovered.get(2))
         // Primary was rewritten from the backup.
         assertTrue(box.file.readText().contains("猫"))
     }

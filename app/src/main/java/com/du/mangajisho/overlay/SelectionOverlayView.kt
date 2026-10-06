@@ -8,12 +8,9 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -86,11 +83,6 @@ class SelectionOverlayView(context: Context) : View(context) {
     private var downY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    // Last finger-following gesture-exclusion rects (coarse bucket), to avoid
-    // re-sending identical rects to the window manager on every move event.
-    private var lastExclusionTop = Int.MIN_VALUE
-    private var lastExclusionBottom = Int.MIN_VALUE
-
     private val closeBtnRect = RectF()
     private val confirmBtnRect = RectF()
 
@@ -100,57 +92,6 @@ class SelectionOverlayView(context: Context) : View(context) {
         closeBtnRect.set(
             width - btnSize - dp(16f), dp(16f),
             width - dp(16f), dp(16f) + btnSize
-        )
-        updateStaticExclusion()
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        enterImmersiveSticky()
-        updateStaticExclusion()
-    }
-
-    /**
-     * Sticky immersive mode for the selection session: edge swipes are
-     * delivered to this overlay (system bars only peek transiently) instead
-     * of triggering back/home. Removed automatically with the view. This is
-     * the primary back-gesture defense — exclusion rects below are capped at
-     * 200dp per side and can only cover part of the edge.
-     */
-    private fun enterImmersiveSticky() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val controller = windowInsetsController
-            if (controller != null) {
-                controller.hide(WindowInsets.Type.systemBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                return
-            }
-        }
-        @Suppress("DEPRECATION")
-        systemUiVisibility = (SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            or SYSTEM_UI_FLAG_FULLSCREEN
-            or SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            or SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            or SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            or SYSTEM_UI_FLAG_LAYOUT_STABLE)
-    }
-
-    /**
-     * Static edge exclusion, installed before any touch can start (the system
-     * decides edge-back at touch-down, so rects set during a drag arrive too
-     * late for that same gesture). Full-height strips are passed; the system
-     * honors the bottom 200dp per side. The finger-following update during a
-     * drag covers the active region on top of this.
-     */
-    private fun updateStaticExclusion() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width == 0 || height == 0) return
-        val w = edgeExclusionWidth()
-        lastExclusionTop = 0
-        lastExclusionBottom = height
-        systemGestureExclusionRects = listOf(
-            Rect(0, 0, w, height),
-            Rect(width - w, 0, width, height)
         )
     }
 
@@ -258,14 +199,12 @@ class SelectionOverlayView(context: Context) : View(context) {
                 pendingStart = true
                 downX = x
                 downY = y
-                updateGestureExclusion(y)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (resizingCorner >= 0) {
                     resizeCorner(resizingCorner, x, y)
-                    updateGestureExclusion(y)
                     invalidate()
                     return true
                 }
@@ -278,7 +217,6 @@ class SelectionOverlayView(context: Context) : View(context) {
                             max(downX, x).toInt(), max(downY, y).toInt()
                         )
                         hasSelection = false
-                        updateGestureExclusion(y)
                         invalidate()
                     }
                     return true
@@ -288,7 +226,6 @@ class SelectionOverlayView(context: Context) : View(context) {
                         min(downX, x).toInt(), min(downY, y).toInt(),
                         max(downX, x).toInt(), max(downY, y).toInt()
                     )
-                    updateGestureExclusion(y)
                     invalidate()
                 }
                 return true
@@ -365,56 +302,5 @@ class SelectionOverlayView(context: Context) : View(context) {
         }
     }
 
-    /**
-     * Opts the active drag region out of the system edge-back gesture so a
-     * selection starting at the screen edge draws a rectangle instead of
-     * triggering back. The system honors at most 200dp of vertical exclusion
-     * per side, so a 200dp strip on each edge follows the finger; rects are
-     * only re-sent when the finger moves to a new 24dp bucket. No-op below
-     * API 29 (no gesture back exists there).
-     */
-    private fun updateGestureExclusion(touchY: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width == 0 || height == 0) return
-        val halfH = (EXCLUSION_HEIGHT_DP * density / 2f).toInt()
-        val cy = touchY.toInt().coerceIn(0, height)
-        val top = (cy - halfH).coerceAtLeast(0)
-        val bottom = (cy + halfH).coerceAtMost(height)
-        // Coarse buckets: re-send only on noticeable movement.
-        val bucketTop = top / EXCLUSION_BUCKET_PX
-        val bucketBottom = bottom / EXCLUSION_BUCKET_PX
-        if (bucketTop == lastExclusionTop && bucketBottom == lastExclusionBottom) return
-        lastExclusionTop = bucketTop
-        lastExclusionBottom = bucketBottom
-        val w = edgeExclusionWidth()
-        systemGestureExclusionRects = listOf(
-            Rect(0, top, w, bottom),
-            Rect(width - w, top, width, bottom)
-        )
-    }
-
-    /** Width of the system back-gesture zone on each edge, in px. */
-    private fun edgeExclusionWidth(): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val insets = rootWindowInsets
-                ?.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures())
-            if (insets != null && (insets.left > 0 || insets.right > 0)) {
-                return max(insets.left, insets.right)
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            @Suppress("DEPRECATION")
-            val insets = rootWindowInsets?.mandatorySystemGestureInsets
-            if (insets != null && (insets.left > 0 || insets.right > 0)) {
-                return max(insets.left, insets.right)
-            }
-        }
-        return (EDGE_FALLBACK_DP * density).toInt()
-    }
-
     private fun dp(value: Float): Float = value * density
-
-    companion object {
-        private const val EXCLUSION_HEIGHT_DP = 200f
-        private const val EXCLUSION_BUCKET_PX = 24
-        private const val EDGE_FALLBACK_DP = 48f
-    }
 }

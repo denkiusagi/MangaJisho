@@ -38,11 +38,12 @@ data class AnkiSettings(
     val screenshotPromptInApp: Boolean = false,
     val screenshotPromptInPopup: Boolean = false,
     /**
-     * Anki tab list behaviour: which way a row is swiped to delete, and
-     * whether a deletion first asks for confirmation (on the swiped row or in
-     * a dialog for the detail screen's delete button).
+     * Anki tab list behaviour: which action (if any) each swipe direction
+     * performs, and whether a deletion first asks for confirmation (on the
+     * swiped row or in a dialog for the detail screen's delete button).
      */
-    val swipeDirection: AnkiSwipeDirection = AnkiSwipeDirection.LEFT,
+    val swipeLeftAction: AnkiSwipeAction = AnkiSwipeAction.DELETE,
+    val swipeRightAction: AnkiSwipeAction = AnkiSwipeAction.NONE,
     val confirmDelete: Boolean = true,
     val useUniversalOverwrite: Boolean = false,
     val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
@@ -86,7 +87,8 @@ data class AnkiSettings(
         o.put("screenshotQuality", screenshotQuality)
         o.put("screenshotPromptInApp", screenshotPromptInApp)
         o.put("screenshotPromptInPopup", screenshotPromptInPopup)
-        o.put("swipeDirection", swipeDirection.name)
+        o.put("swipeLeftAction", swipeLeftAction.name)
+        o.put("swipeRightAction", swipeRightAction.name)
         o.put("confirmDelete", confirmDelete)
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
@@ -200,6 +202,14 @@ data class AnkiSettings(
                     )
                 }
             }
+            // Card-list swipe actions replaced the removed single-direction
+            // `swipeDirection` (LEFT/RIGHT). Migrate old payloads: the
+            // previously-configured direction keeps DELETE, the other is NONE.
+            val legacySwipe = o.optString("swipeDirection", "")
+            val swipeLeftDefault =
+                if (legacySwipe == "RIGHT") AnkiSwipeAction.NONE else AnkiSwipeAction.DELETE
+            val swipeRightDefault =
+                if (legacySwipe == "RIGHT") AnkiSwipeAction.DELETE else AnkiSwipeAction.NONE
             return AnkiSettings(
                 enable = o.optBoolean("enable", false),
                 backend = enumOf(o.optString("backend", "ANKIDROID"), AnkiBackendKind.ANKIDROID, AnkiBackendKind.values()),
@@ -220,11 +230,24 @@ data class AnkiSettings(
                 screenshotQuality = o.optInt("screenshotQuality", 92),
                 screenshotPromptInApp = o.optBoolean("screenshotPromptInApp", false),
                 screenshotPromptInPopup = o.optBoolean("screenshotPromptInPopup", false),
-                swipeDirection = enumOf(
-                    o.optString("swipeDirection", "LEFT"),
-                    AnkiSwipeDirection.LEFT,
-                    AnkiSwipeDirection.values()
-                ),
+                swipeLeftAction = if (o.has("swipeLeftAction")) {
+                    enumOf(
+                        o.optString("swipeLeftAction", "DELETE"),
+                        AnkiSwipeAction.DELETE,
+                        AnkiSwipeAction.values()
+                    )
+                } else {
+                    swipeLeftDefault
+                },
+                swipeRightAction = if (o.has("swipeRightAction")) {
+                    enumOf(
+                        o.optString("swipeRightAction", "NONE"),
+                        AnkiSwipeAction.NONE,
+                        AnkiSwipeAction.values()
+                    )
+                } else {
+                    swipeRightDefault
+                },
                 confirmDelete = o.optBoolean("confirmDelete", true),
                 useUniversalOverwrite = o.optBoolean("useUniversalOverwrite", false),
                 universalOverwriteMode = enumOf(

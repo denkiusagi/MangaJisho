@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.du.mangajisho.anki.AnkiLog
 import com.du.mangajisho.anki.AnkiNote
@@ -41,7 +43,12 @@ import org.json.JSONObject
  * Not supported by the provider (capability-gated off): suspend, browse.
  */
 class AnkiDroidBackend(
-    private val provider: DroidProvider
+    private val provider: DroidProvider,
+    /**
+     * Permission-free fallback media reader (a persisted SAF `collection.media`
+     * grant). Tried after direct file access, which needs "All files access".
+     */
+    private val mediaReader: ((String) -> ByteArray?)? = null
 ) : AnkiBackend {
 
     override val capabilities = AnkiCapabilities(
@@ -53,12 +60,9 @@ class AnkiDroidBackend(
         canSync = true,
         canStoreMedia = true,
         canListDecksModels = true,
-        canDeleteNotes = true
+        canDeleteNotes = true,
+        canRetrieveMedia = true
     )
-
-    fun isAvailable(): Boolean = provider.providerPackage() != null
-
-    fun hasPermission(): Boolean = provider.hasPermission()
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
         try {
@@ -171,7 +175,7 @@ class AnkiDroidBackend(
         requireUsable()
         val bytes = try {
             droidBase64Decode(dataBase64)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             throw AnkiException.ankiError("Invalid media data for $fileName")
         }
         if (bytes.isEmpty()) throw AnkiException.ankiError("Empty media data for $fileName")
@@ -183,6 +187,63 @@ class AnkiDroidBackend(
         provider.insertMedia(bytes, preferred, extension)
     }
 
+    /**
+     * Reads a media file from AnkiDroid's `collection.media`. AnkiDroid's
+     * provider is insert-only for media, so images on cards that weren't created
+     * on this device can only be read via direct file access — which needs
+     * "All files access" (MANAGE_EXTERNAL_STORAGE) — or the persisted SAF folder
+     * grant ([mediaReader]). Direct access is tried first (cheaper); the SAF
+     * fallback works without any special permission. Returns null when neither
+     * is available or the file is absent.
+     */
+    override suspend fun retrieveMediaFile(fileName: String): ByteArray? = io {
+        if (fileName.isBlank() || fileName.contains('/') || fileName.contains('\\') ||
+            fileName.contains("..")
+        ) {
+            return@io null
+        }
+        val direct = runCatching {
+            for (dir in mediaDirCandidates()) {
+                val file = File(dir, fileName)
+                if (file.isFile) {
+                    val bytes = runCatching { file.readBytes() }.getOrNull()
+                    if (bytes != null) return@runCatching bytes
+                }
+            }
+            null
+        }.getOrNull()
+        direct ?: mediaReader?.invoke(fileName)
+    }
+
+    /**
+     * Every plausible AnkiDroid `collection.media` location: the default
+     * top-level `AnkiDroid` folder, the app-specific external dir, and each
+     * profile subfolder (AnkiDroid stores per-profile collections there).
+     */
+    private fun mediaDirCandidates(): List<File> {
+        val roots = buildList {
+            Environment.getExternalStorageDirectory()?.let { add(it) }
+            // Belt-and-suspenders fallback when the API returns null.
+            add(File("/sdcard"))
+        }
+        val bases = mutableListOf<File>()
+        roots.forEach { root ->
+            bases += File(root, "AnkiDroid")
+            bases += File(root, "Android/data/com.ichi2.anki/files")
+            bases += File(root, "Android/data/com.ichi2.anki/files/AnkiDroid")
+        }
+        val dirs = mutableListOf<File>()
+        bases.forEach { base ->
+            dirs += File(base, "collection.media")
+            runCatching {
+                base.listFiles()?.forEach { child ->
+                    if (child.isDirectory) dirs += File(child, "collection.media")
+                }
+            }
+        }
+        return dirs.distinct()
+    }
+
     override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = io {
         requireUsable()
         val record = provider.getNote(noteId)
@@ -192,7 +253,14 @@ class AnkiDroidBackend(
         while (merged.size < fieldNames.size) merged.add("")
         fields.forEach { (name, value) ->
             val index = fieldNames.indexOf(name)
-            if (index >= 0) merged[index] = value
+            // Never silently drop a write: a name the note type doesn't have is
+            // a bug in the caller (e.g. a screenshot field that isn't on the note).
+            if (index < 0) {
+                throw AnkiException.ankiError(
+                    "Note type \"${record.modelId}\" has no field \"$name\" (has: ${fieldNames.joinToString()})"
+                )
+            }
+            merged[index] = value
         }
         if (!provider.updateNoteFlds(noteId, joinFields(merged.take(fieldNames.size)))) {
             throw AnkiException.ankiError("Note $noteId could not be updated")
@@ -255,6 +323,47 @@ class AnkiDroidBackend(
         fun hasReadWritePermission(context: Context): Boolean =
             context.checkSelfPermission(READ_WRITE_PERMISSION) ==
                 PackageManager.PERMISSION_GRANTED
+
+        /**
+         * Runtime permission for direct shared-storage reads on API ≤ 32.
+         * (API 33+ granular media permissions don't grant direct-path reads.)
+         */
+        const val READ_MEDIA_PERMISSION = "android.permission.READ_EXTERNAL_STORAGE"
+
+        /**
+         * Whether the app can read AnkiDroid's `collection.media` at all: via
+         * direct file access ("All files access" on API 30+, otherwise the
+         * legacy read permission) or the permission-free SAF folder grant.
+         */
+        fun canReadExternalMedia(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                Environment.isExternalStorageManager()
+            ) {
+                return true
+            }
+            if (context.checkSelfPermission(READ_MEDIA_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return true
+            }
+            return AnkiDroidMediaAccess.isGranted(context)
+        }
+
+        /**
+         * Opens the system "All files access" screen for this app (Android 11+),
+         * where the user grants the permission [canReadExternalMedia] checks.
+         */
+        fun openMediaAccessSettings(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                .setData(Uri.fromParts("package", context.packageName, null))
+            val opened = runCatching { context.startActivity(appIntent) }.isSuccess
+            if (!opened) {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        }
     }
 }
 
@@ -373,8 +482,8 @@ class ContentResolverDroidProvider(
             arrayOf(DroidContract.DeckColumns.ID, DroidContract.DeckColumns.NAME),
             null, null, null
         )?.use { cursor ->
-            val idCol = cursor.getColumnIndex(DroidContract.DeckColumns.ID)
-            val nameCol = cursor.getColumnIndex(DroidContract.DeckColumns.NAME)
+            val idCol = cursor.getColumnIndexOrThrow(DroidContract.DeckColumns.ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DroidContract.DeckColumns.NAME)
             while (cursor.moveToNext()) {
                 out.add(cursor.getLong(idCol) to cursor.getString(nameCol))
             }
@@ -389,8 +498,8 @@ class ContentResolverDroidProvider(
             arrayOf(DroidContract.ModelColumns.ID, DroidContract.ModelColumns.NAME),
             null, null, null
         )?.use { cursor ->
-            val idCol = cursor.getColumnIndex(DroidContract.ModelColumns.ID)
-            val nameCol = cursor.getColumnIndex(DroidContract.ModelColumns.NAME)
+            val idCol = cursor.getColumnIndexOrThrow(DroidContract.ModelColumns.ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DroidContract.ModelColumns.NAME)
             while (cursor.moveToNext()) {
                 out.add(cursor.getLong(idCol) to cursor.getString(nameCol))
             }
@@ -407,7 +516,7 @@ class ContentResolverDroidProvider(
         )?.use { cursor ->
             if (cursor.moveToNext()) {
                 names = splitFields(
-                    cursor.getString(cursor.getColumnIndex(DroidContract.ModelColumns.FIELD_NAMES)) ?: ""
+                    cursor.getString(cursor.getColumnIndexOrThrow(DroidContract.ModelColumns.FIELD_NAMES)) ?: ""
                 )
             }
         }
@@ -432,7 +541,7 @@ class ContentResolverDroidProvider(
             "cards"
         )
         resolver.query(cardsUri, null, null, null, null)?.use { cursor ->
-            val ordCol = cursor.getColumnIndex(DroidContract.CardColumns.ORD)
+            val ordCol = cursor.getColumnIndexOrThrow(DroidContract.CardColumns.ORD)
             while (cursor.moveToNext()) {
                 val ord = cursor.getString(ordCol)
                 val cardUri = Uri.withAppendedPath(cardsUri, ord)
@@ -458,12 +567,12 @@ class ContentResolverDroidProvider(
         )?.use { cursor ->
             if (!cursor.moveToNext()) return null
             return DroidNote(
-                id = cursor.getLong(cursor.getColumnIndex(DroidContract.NoteColumns.ID)),
-                modelId = cursor.getLong(cursor.getColumnIndex(DroidContract.NoteColumns.MID)),
+                id = cursor.getLong(cursor.getColumnIndexOrThrow(DroidContract.NoteColumns.ID)),
+                modelId = cursor.getLong(cursor.getColumnIndexOrThrow(DroidContract.NoteColumns.MID)),
                 fields = splitFields(
-                    cursor.getString(cursor.getColumnIndex(DroidContract.NoteColumns.FLDS)) ?: ""
+                    cursor.getString(cursor.getColumnIndexOrThrow(DroidContract.NoteColumns.FLDS)) ?: ""
                 ),
-                tags = cursor.getString(cursor.getColumnIndex(DroidContract.NoteColumns.TAGS))
+                tags = cursor.getString(cursor.getColumnIndexOrThrow(DroidContract.NoteColumns.TAGS))
                     ?.split(' ')?.filter { it.isNotEmpty() } ?: emptyList()
             )
         }
@@ -483,13 +592,14 @@ class ContentResolverDroidProvider(
         return resolver.delete(uri, null, null) > 0
     }
 
-    override fun findNoteIdsByBrowserQuery(query: String): List<Long> {        val out = mutableListOf<Long>()
+    override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
+        val out = mutableListOf<Long>()
         resolver.query(
             DroidContract.NOTES_URI,
             arrayOf(DroidContract.NoteColumns.ID),
             query, null, null
         )?.use { cursor ->
-            val idCol = cursor.getColumnIndex(DroidContract.NoteColumns.ID)
+            val idCol = cursor.getColumnIndexOrThrow(DroidContract.NoteColumns.ID)
             while (cursor.moveToNext()) {
                 out.add(cursor.getLong(idCol))
             }

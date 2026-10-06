@@ -12,8 +12,7 @@ object BackendSelector {
 
     data class Selection(
         val backend: AnkiBackend,
-        val kind: AnkiBackendKind,
-        val reason: String
+        val kind: AnkiBackendKind
     )
 
     fun select(
@@ -29,9 +28,9 @@ object BackendSelector {
         // explicit alternative. The setting always names one of the two.
         return when (settings.backend) {
             AnkiBackendKind.ANKIDROID ->
-                Selection(droidBackend, AnkiBackendKind.ANKIDROID, "AnkiDroid selected")
+                Selection(droidBackend, AnkiBackendKind.ANKIDROID)
             AnkiBackendKind.ANKICONNECT ->
-                Selection(connectBackend, AnkiBackendKind.ANKICONNECT, "AnkiConnect selected")
+                Selection(connectBackend, AnkiBackendKind.ANKICONNECT)
         }
     }
 }

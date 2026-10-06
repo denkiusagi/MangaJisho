@@ -1,6 +1,8 @@
 package com.du.mangajisho.anki.backend
 
+import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiNote
+import com.du.mangajisho.anki.DuplicateScope
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -27,7 +29,7 @@ class AnkiConnectBackend(
     private val transport: (suspend (url: String, body: String) -> String)? = null
 ) : AnkiBackend {
 
-    override val capabilities = AnkiCapabilities()
+    override val capabilities = AnkiCapabilities(canRetrieveMedia = true)
 
     private suspend fun invoke(action: String, params: JSONObject? = null): Any? =
         withContext(Dispatchers.IO) {
@@ -163,16 +165,16 @@ class AnkiConnectBackend(
     }
 
     override suspend fun findDuplicates(
-        note: com.du.mangajisho.anki.AnkiNote,
-        scope: com.du.mangajisho.anki.DuplicateScope
+        note: AnkiNote,
+        scope: DuplicateScope
     ): List<Long> {
-        val query = com.du.mangajisho.anki.AnkiDuplicateChecker.duplicateQueryFor(note, scope)
+        val query = AnkiDuplicateChecker.duplicateQueryFor(note, scope)
             ?: return emptyList()
         return runCatching { findNotes(query) }.getOrDefault(emptyList())
     }
 
     /** Batched findNotes via the `multi` action, with sequential fallback. */
-    suspend fun findNotesMulti(queries: List<String>): List<List<Long>> {
+    override suspend fun findNotesMulti(queries: List<String>): List<List<Long>> {
         if (queries.isEmpty()) return emptyList()
         val actions = JSONArray()
         queries.forEach { q ->
@@ -190,7 +192,7 @@ class AnkiConnectBackend(
                     (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { id -> id > 0 } }
                 }) ?: emptyList()
             }
-        } catch (e: AnkiException) {
+        } catch (_: AnkiException) {
             queries.map { findNotes(it) }
         }
     }
@@ -210,7 +212,31 @@ class AnkiConnectBackend(
         return fileName
     }
 
+    /**
+     * AnkiConnect `retrieveMediaFile` returns the file as a base64 string, or
+     * `false` when it isn't in the collection.
+     */
+    override suspend fun retrieveMediaFile(fileName: String): ByteArray? {
+        val result = invoke("retrieveMediaFile", JSONObject().put("filename", fileName))
+        val base64 = result as? String ?: return null
+        if (base64.isEmpty()) return null
+        // MIME decoder tolerates the line breaks some AnkiConnect versions add.
+        return runCatching { java.util.Base64.getMimeDecoder().decode(base64) }.getOrNull()
+    }
+
     override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) {
+        // AnkiConnect ignores fields the note type doesn't have, which silently
+        // drops writes (e.g. a screenshot field that isn't on the note). Check
+        // first so the caller sees a real error instead.
+        val modelName = notesInfo(listOf(noteId)).firstOrNull()?.optString("modelName")
+        if (!modelName.isNullOrBlank()) {
+            val known = modelFieldNames(modelName).toSet()
+            fields.keys.firstOrNull { it !in known }?.let { unknown ->
+                throw AnkiException.ankiError(
+                    "Note type \"$modelName\" has no field \"$unknown\" (has: ${known.joinToString()})"
+                )
+            }
+        }
         val note = JSONObject().put("id", noteId)
         val f = JSONObject()
         fields.forEach { (k, v) -> f.put(k, v) }
@@ -226,7 +252,8 @@ class AnkiConnectBackend(
         )
     }
 
-    override suspend fun suspend(noteIds: List<Long>) {        if (noteIds.isEmpty()) return
+    override suspend fun suspend(noteIds: List<Long>) {
+        if (noteIds.isEmpty()) return
         invoke("suspend", JSONObject().put("cards", JSONArray().apply { noteIds.forEach { put(it) } }))
     }
 

@@ -42,3 +42,13 @@ fun buildDuplicateQuery(
         "\"deck:${escapeQuery(deckName)}\" $fieldQuery"
     }
 }
+
+/**
+ * Query for the Anki tab's source-of-truth browser: every note in [deckName]
+ * of note type [modelName] — `"deck:<name>" "note:<model>"`. Anki's `deck:`
+ * operator already covers child decks, and `note:` matches the note type
+ * (model) name, so one query per configured deck+model pair returns exactly
+ * the cards we track without scanning the whole collection.
+ */
+fun buildBrowserQuery(deckName: String, modelName: String): String =
+    "\"deck:${escapeQuery(deckName)}\" \"note:${escapeQuery(modelName)}\""

@@ -86,9 +86,9 @@ object AnkiNoteBuilder {
         OverwriteMode.PREPEND ->
             if (existingValue.isEmpty()) newValue else "$newValue\n$existingValue"
         OverwriteMode.COALESCE ->
-            if (existingValue.isEmpty()) newValue else existingValue
+            existingValue.ifEmpty { newValue }
         OverwriteMode.COALESCE_NEW ->
-            if (newValue.isEmpty()) existingValue else newValue
+            newValue.ifEmpty { existingValue }
         OverwriteMode.SKIP -> existingValue
     }
 
