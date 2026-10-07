@@ -36,6 +36,7 @@ import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
+import com.du.mangajisho.ocr.FuriganaCleanup
 import com.du.mangajisho.ocr.OcrResult
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.popupPalette
@@ -446,8 +447,13 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // Start the lookup at the first character that can begin a word:
                 // hoshidicts only matches prefixes of the string it is given, so
                 // leading punctuation/quotes would otherwise block every match.
-                val start = JapaneseText.firstJapaneseIndex(text)
-                val page = buildResultsHtml(text.substring(start))
+                // Look up the plain main text (furigana annotations stripped), but
+                // highlight on the displayed (annotated) text, skipping any leading
+                // `(reading)` so the first match starts on the annotated word.
+                val plain = FuriganaCleanup.stripAnnotations(text)
+                val lookupStart = JapaneseText.firstJapaneseIndex(plain)
+                val page = buildResultsHtml(plain.substring(lookupStart))
+                val start = FuriganaCleanup.firstWordIndex(text) { JapaneseText.firstJapaneseIndex(it) }
                 showDictionaryPopup(text, page, start, anchor)
             } catch (e: Throwable) {
                 Log.e(TAG, "OCR lookup failed", e)
@@ -1110,8 +1116,9 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /** After an edit: re-anchor at the first word-worthy character and look up. */
     private fun scheduleEditedLookup(text: String) {
-        val start = JapaneseText.firstJapaneseIndex(text)
-        scheduleWordLookup(start, text.substring(start))
+        val plain = FuriganaCleanup.stripAnnotations(text)
+        val start = FuriganaCleanup.firstWordIndex(text) { JapaneseText.firstJapaneseIndex(it) }
+        scheduleWordLookup(start, plain.substring(JapaneseText.firstJapaneseIndex(plain)))
     }
 
     /**

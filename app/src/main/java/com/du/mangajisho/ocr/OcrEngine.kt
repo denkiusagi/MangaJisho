@@ -25,6 +25,13 @@ interface OcrEngine {
     /** Recognizes text in [image]. Runs on a background dispatcher. */
     suspend fun recognizeText(image: Bitmap): String
 
+    /**
+     * Recognizes [image] as individual lines with their boxes, for engines that
+     * detect their own lines (e.g. the PP-OCRv6 manga det+rec pipeline). Returns
+     * null for whole-image engines, so callers fall back to [recognizeText].
+     */
+    suspend fun recognizeLines(image: Bitmap): List<OcrLine>? = null
+
     fun close()
 }
 

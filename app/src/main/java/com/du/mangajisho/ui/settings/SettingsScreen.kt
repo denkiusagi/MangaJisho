@@ -1143,7 +1143,17 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     var detectionLens by remember {
         mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_LENS, false))
     }
-    var detectorReady by remember { mutableStateOf(manager.isTextDetectorReady()) }
+    var furiganaCleanup by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_FURIGANA_CLEANUP, true))
+    }
+    var detectorId by remember {
+        mutableStateOf(
+            prefs.getString(OcrEngineManager.KEY_TEXT_DETECTOR, OcrEngineManager.DETECTOR_PPOCRV5)
+                ?: OcrEngineManager.DETECTOR_PPOCRV5
+        )
+    }
+    var detectorReady by remember { mutableStateOf(manager.isDetectorReady(detectorId)) }
+    var warmingDetector by remember { mutableStateOf<String?>(null) }
     // Observable mirror of each engine's isReady (not itself observable), so
     // status lines refresh after a background warm-up finishes.
     var readyIds by remember {
@@ -1160,6 +1170,21 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                 readyIds = manager.engines().filter { it.isReady }.map { it.id }.toSet()
                 warmingEngine = null
             }
+        }
+    }
+    fun selectDetector(id: String) {
+        detectorId = id
+        manager.setDetector(id)
+        val detector = manager.detectorById(id)
+        if (!detector.isReady && warmingDetector != id) {
+            warmingDetector = id
+            scope.launch {
+                runCatching { manager.ensureDetectorReady(id) }
+                detectorReady = manager.isDetectorReady(detectorId)
+                warmingDetector = null
+            }
+        } else {
+            detectorReady = detector.isReady
         }
     }
 
@@ -1195,6 +1220,11 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                     "Runtime" to "ONNX Runtime, CPU",
                     "Text" to "Japanese, Chinese, English (horizontal and vertical)"
                 )
+                OcrEngineManager.ENGINE_PPOCRV6 -> listOf(
+                    "Model" to "PP-OCRv6 manga (det v0.2 + rec v0.2, FP16, ~12 MB bundled)",
+                    "Runtime" to "ONNX Runtime, CPU",
+                    "Text" to "Japanese, Chinese (horizontal and vertical)"
+                )
                 else -> listOf(
                     "Model" to "manga-ocr-mobile (v1_fp16), bundled with the app",
                     "Runtime" to "LiteRT, CPU",
@@ -1203,14 +1233,30 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             }
             PreferenceGroupHeader("Active engine")
             InfoPreferenceRow(details.joinToString("\n") { "${it.first}: ${it.second}" })
+            PreferenceGroupHeader("Furigana")
+            SwitchPreferenceRow(
+                title = "Furigana cleanup",
+                subtitle = "Re-attach ruby (furigana) to the word it annotates and show it as " +
+                    "(reading)word, e.g. (ぜんこう)全校. The reading comes from OCR; the " +
+                    "dictionary is only used to split merged readings across words.\n" +
+                    "Needs line detection (or the PP-OCRv6 Manga engine).",
+                checked = furiganaCleanup,
+                onCheckedChange = { enabled ->
+                    furiganaCleanup = enabled
+                    prefs.edit()
+                        .putBoolean(OcrEngineManager.KEY_FURIGANA_CLEANUP, enabled)
+                        .apply()
+                }
+            )
             PreferenceGroupHeader("Text detection")
             SwitchPreferenceRow(
-                title = "Text detection (PP-OCRv5)",
+                title = "Detect text lines first",
                 subtitle = run {
+                    val name = manager.activeDetector().displayName
                     val status = when {
                         !detectionEnabled -> "Off"
-                        detectorReady -> "Model loaded"
-                        else -> "Model loads on first use"
+                        detectorReady -> "$name loaded"
+                        else -> "$name loads on first use"
                     }
                     "Detect text lines first, then send each line to the OCR engine " +
                         "separately. Helps models that expect a single line.\n$status"
@@ -1225,12 +1271,28 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                         .apply()
                     if (enabled && !detectorReady) {
                         scope.launch {
-                            runCatching { manager.ensureTextDetectorReady() }
-                            detectorReady = manager.isTextDetectorReady()
+                            runCatching { manager.ensureDetectorReady(detectorId) }
+                            detectorReady = manager.isDetectorReady(detectorId)
                         }
                     }
                 }
             )
+            if (detectionEnabled) {
+                manager.detectors().forEach { detector ->
+                    val warming = warmingDetector == detector.id
+                    val ready = manager.isDetectorReady(detector.id)
+                    RadioPreferenceRow(
+                        title = detector.displayName,
+                        subtitle = detector.shortDescription + "\n" + when {
+                            ready -> "Loaded and ready"
+                            warming -> "Loading…"
+                            else -> "Loads on first use"
+                        },
+                        selected = detectorId == detector.id,
+                        onClick = { selectDetector(detector.id) }
+                    )
+                }
+            }
             SwitchPreferenceRow(
                 title = "Use with Google Lens",
                 subtitle = "Google Lens already detects text lines, so this is usually unnecessary.",

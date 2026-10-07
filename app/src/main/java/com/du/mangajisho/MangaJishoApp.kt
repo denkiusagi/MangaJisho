@@ -4,6 +4,7 @@ import android.app.Application
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiSettings
 import com.du.mangajisho.audio.AudioManager
+import com.du.mangajisho.dictionary.DictionaryFuriganaDictionary
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.ocr.OcrEngineManager
 import com.du.mangajisho.ui.theme.AppearanceManager
@@ -26,7 +27,11 @@ class MangaJishoApp : Application() {
     }
 
     val ocrEngineManager: OcrEngineManager by lazy {
-        OcrEngineManager(this, getSharedPreferences(OcrEngineManager.PREFS_NAME, MODE_PRIVATE))
+        OcrEngineManager(
+            this,
+            getSharedPreferences(OcrEngineManager.PREFS_NAME, MODE_PRIVATE),
+            DictionaryFuriganaDictionary(dictionaryManager)
+        )
     }
 
     val audioManager: AudioManager by lazy {
