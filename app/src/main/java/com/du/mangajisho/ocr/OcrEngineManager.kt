@@ -234,6 +234,16 @@ class OcrEngineManager(
     /** Furigana (ruby) detection is enabled (Settings → OCR → Furigana). */
     fun isFuriganaCleanupEnabled(): Boolean = prefs.getBoolean(KEY_FURIGANA_CLEANUP, true)
 
+    /**
+     * Whether furigana cleanup can work with the current configuration: it needs
+     * line geometry, which comes either from the engine's own detection
+     * ([OcrEngine.hasBuiltInDetection] — PP-OCRv6 Manga, Google Lens) or from a
+     * shared detector being selected. A single-pass engine with detection off
+     * has no line boxes to attach ruby to.
+     */
+    fun canDetectFurigana(engineId: String = activeEngine().id): Boolean =
+        engineById(engineId).hasBuiltInDetection || detectorId() != DETECTOR_NONE
+
     /** Detected furigana is attached to the shown text (Settings → OCR → Furigana). */
     fun isFuriganaShowEnabled(): Boolean = prefs.getBoolean(KEY_FURIGANA_SHOW, true)
 

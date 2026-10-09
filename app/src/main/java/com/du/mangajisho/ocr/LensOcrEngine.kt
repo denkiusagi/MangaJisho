@@ -39,7 +39,9 @@ class LensOcrEngine(
 
     override val id: String get() = OcrEngineManager.ENGINE_LENS
     override val displayName: String get() = "Google Lens"
-    override val shortDescription: String get() = "Most accurate, handles stylized text — needs internet"
+    override val shortDescription: String get() = "Most accurate, needs internet"
+
+    override val builtInDetectorName: String get() = "Google Lens"
 
     override val isReady: Boolean get() = true
 

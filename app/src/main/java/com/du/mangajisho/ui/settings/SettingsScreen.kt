@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -118,15 +119,18 @@ import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
 import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.BasePreferenceRow
+import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.ModelTag
+import com.du.mangajisho.ui.settings.widgets.ModelTags
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
 import com.du.mangajisho.ui.settings.widgets.PreferenceTokens
 import com.du.mangajisho.ui.settings.widgets.RadioPreferenceRow
-import com.du.mangajisho.ui.settings.widgets.RecommendationTag
 import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.TagStyle
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlin.math.roundToInt
 
@@ -1150,6 +1154,12 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     // re-entered the screen).
     val statusVersion by models.statusVersion.collectAsState()
     val usedBytes = remember(statusVersion) { models.installedBytes() }
+    // Engines such as PP-OCRv6 Manga and Google Lens detect their own lines, so
+    // the standalone detector is shown as built in and its picker is disabled.
+    val builtInDetector = manager.engineById(selectedEngine).builtInDetectorName
+    // Furigana needs line geometry, which comes from the engine's own detection
+    // or a selected detector. A single-pass engine with detection off has none.
+    val canDetectFurigana = manager.canDetectFurigana(selectedEngine)
     val scope = rememberCoroutineScope()
     val prefs = remember {
         context.getSharedPreferences(OcrEngineManager.PREFS_NAME, 0)
@@ -1276,34 +1286,29 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            PreferenceGroupHeader(
-                "Models",
-                "Detection splits the selection into text lines before it is read."
-            )
+            PreferenceGroupHeader("OCR Models")
             NavigationPreferenceRow(
-                title = "Text Detection Model",
-                subtitle = detectorLabel(selectedDetector, manager),
+                title = "Text Detection",
+                subtitle = builtInDetector?.let { "$it (built-in)" }
+                    ?: detectorLabel(selectedDetector, manager),
+                enabled = builtInDetector == null,
                 onClick = { showDetectionMenu = true }
             )
             NavigationPreferenceRow(
-                title = "Text Recognition Model",
+                title = "OCR Model",
                 subtitle = engineLabel(selectedEngine, manager),
                 onClick = { showRecognitionMenu = true }
             )
 
             PreferenceGroupHeader(
                 "Furigana",
-                "Detects the small kana printed beside kanji and re-attaches them " +
-                    "to the word they belong to. Needs a text detection model (or " +
-                    "the PP-OCRv6 Manga engine, which detects its own lines)."
+                "Requires detection model or Google Lens"
             )
             SwitchPreferenceRow(
-                title = "Furigana detection",
-                subtitle = "Recognise ruby as its own OCR line and re-attach it to " +
-                    "the word it annotates. Readings come from the OCR itself; the " +
-                    "dictionary is only used to split one merged reading across " +
-                    "several words.",
+                title = "Furigana Detection",
+                subtitle = "Detect furigana in text",
                 checked = furiganaCleanup,
+                enabled = canDetectFurigana,
                 onCheckedChange = { enabled ->
                     furiganaCleanup = enabled
                     prefs.edit()
@@ -1312,23 +1317,23 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                 }
             )
             SwitchPreferenceRow(
-                title = "Show furigana",
-                subtitle = "Print the reading after the kanji, e.g. 全校(ぜんこう). " +
-                    "With this off the ruby is still detected and removed, just not " +
-                    "shown. You can also flip it per popup with the 「あ」 button.",
-                checked = furiganaShow,
-                enabled = furiganaCleanup,
-                onCheckedChange = { enabled ->
-                    furiganaShow = enabled
+                title = "Hide Furigana",
+                subtitle = "Hides detected furigana in results",
+                checked = !furiganaShow,
+                enabled = furiganaCleanup && canDetectFurigana,
+                onCheckedChange = { hide ->
+                    // The pref keeps its original "show" polarity so the popup's
+                    // 「あ」 button and existing installs are unaffected.
+                    furiganaShow = !hide
                     prefs.edit()
-                        .putBoolean(OcrEngineManager.KEY_FURIGANA_SHOW, enabled)
+                        .putBoolean(OcrEngineManager.KEY_FURIGANA_SHOW, furiganaShow)
                         .apply()
                 }
             )
             NavigationPreferenceRow(
                 title = "Furigana brackets",
                 subtitle = furiganaBrackets.sample + " — " + furiganaBrackets.label,
-                enabled = furiganaCleanup,
+                enabled = furiganaCleanup && canDetectFurigana,
                 onClick = { showBracketsMenu = true }
             )
 
@@ -1341,11 +1346,11 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
 
     if (showDetectionMenu) {
         ModelPickerDialog(
-            title = "Text Detection Model",
+            title = "Text Detection",
             rows = detectorRows,
             noneLabel = "None",
             noneSelected = selectedDetector == OcrEngineManager.DETECTOR_NONE,
-            noneDescription = "Read the whole selection in one pass",
+            noneDescription = "No detection model",
             onSelectNone = {
                 manager.setDetector(OcrEngineManager.DETECTOR_NONE)
                 showDetectionMenu = false
@@ -1356,7 +1361,7 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
 
     if (showRecognitionMenu) {
         ModelPickerDialog(
-            title = "Text Recognition Model",
+            title = "OCR Model",
             rows = engineRows,
             onDismiss = { showRecognitionMenu = false }
         )
@@ -1411,11 +1416,11 @@ private fun engineLabel(id: String, manager: OcrEngineManager): String =
     manager.engines().firstOrNull { it.id == id }?.displayName ?: id
 
 /**
- * Popup submenu listing the models for one setting: the same radio rows, Download
+ * Popup submenu listing the models for one setting: the same radio rows, download
  * buttons and long-press delete as the model list itself, so the main screen stays
  * a quiet two-row summary.
  *
- * The body scrolls and is height-capped: an [AlertDialog] measures its content
+ * The body scrolls and is height-capped: a dialog measures its content
  * unconstrained, and an unbounded Column inside one overflows the screen.
  */
 @Composable
@@ -1428,33 +1433,27 @@ private fun ModelPickerDialog(
     noneDescription: String? = null,
     onSelectNone: (() -> Unit)? = null,
 ) {
-    AlertDialog(
+    CompactAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                if (noneLabel != null && onSelectNone != null) {
-                    RadioPreferenceRow(
-                        title = noneLabel,
-                        subtitle = noneDescription,
-                        selected = noneSelected,
-                        onClick = onSelectNone
-                    )
-                }
-                rows.forEach { row ->
-                    row.Render()
-                    if (row.recommended) RecommendationTag("Recommended")
-                }
+        title = title,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (noneLabel != null && onSelectNone != null) {
+                RadioPreferenceRow(
+                    title = noneLabel,
+                    subtitle = noneDescription,
+                    selected = noneSelected,
+                    onClick = onSelectNone
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            rows.forEach { row -> row.Render() }
         }
-    )
+    }
 }
 
 /**
@@ -1468,34 +1467,31 @@ private fun FuriganaBracketsDialog(
     onSelect: (FuriganaBrackets) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    CompactAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Furigana brackets") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                FuriganaBrackets.selectable.forEach { choice ->
-                    RadioPreferenceRow(
-                        title = choice.sample + "全校",
-                        subtitle = choice.label,
-                        selected = choice == selected,
-                        onClick = { onSelect(choice) }
-                    )
-                }
+        title = "Furigana brackets",
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            FuriganaBrackets.selectable.forEach { choice ->
+                RadioPreferenceRow(
+                    title = choice.sample + "全校",
+                    subtitle = choice.label,
+                    selected = choice == selected,
+                    onClick = { onSelect(choice) }
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }
 
 /**
- * A selectable OCR model row, held as data so the picker can sort it and mark the
- * recommended option before rendering.
+ * A selectable OCR model row, held as data so the picker can sort it, mark the
+ * recommended option and build its tags before rendering.
  */
 private data class OcrModelRow(
     val id: String,
@@ -1515,11 +1511,23 @@ private data class OcrModelRow(
     val sortableUp: Boolean
         get() = status is ModelStatus.Installed || status is ModelStatus.Downloading
 
+    /**
+     * Tags shown under the description. Placeholder descriptor for now; the
+     * highlighted one marks the recommended model. Values are temporary and will
+     * be replaced with real capability tags later.
+     */
+    val tags: List<ModelTag>
+        get() = buildList {
+            add(ModelTag("Temp"))
+            if (recommended) add(ModelTag("Recommended", TagStyle.HIGHLIGHTED))
+        }
+
     @Composable
     fun Render() {
         ModelOptionRow(
             title = title,
             subtitle = subtitle,
+            tags = tags,
             pack = pack,
             status = status,
             selected = selected,
@@ -1536,7 +1544,7 @@ private data class OcrModelRow(
  * One selectable OCR model row, rendered from the pack's live [ModelStatus].
  *
  * Installed: a radio row whose long-press deletes. Missing, downloading or
- * failed: greyed out and unselectable, with the progress bar or a Download button
+ * failed: greyed out and unselectable, with the progress bar or a download icon
  * where the radio button would be. Driving this from the status (rather than a
  * bare installed flag) is what makes a download visible and a failure legible —
  * with a boolean, a failed download and an untouched one looked identical and the
@@ -1546,6 +1554,7 @@ private data class OcrModelRow(
 private fun ModelOptionRow(
     title: String,
     subtitle: String,
+    tags: List<ModelTag>,
     pack: ModelPack?,
     status: ModelStatus,
     selected: Boolean,
@@ -1568,6 +1577,8 @@ private fun ModelOptionRow(
         is ModelStatus.Absent -> "Not downloaded · $size"
     }
     val detail = if (pack == null) subtitle else "$subtitle\n$statusLine"
+    // Matches BasePreferenceRow's title inset, so tags line up with the name.
+    val tagModifier = Modifier.padding(start = PreferenceTokens.HorizontalPadding)
 
     when (status) {
         is ModelStatus.Installed -> RadioPreferenceRow(
@@ -1575,7 +1586,8 @@ private fun ModelOptionRow(
             subtitle = detail,
             selected = selected,
             onClick = onSelect,
-            onLongClick = onRequestDelete
+            onLongClick = onRequestDelete,
+            content = { ModelTags(tags, tagModifier) }
         )
         // A running download must not be re-triggered by another tap.
         is ModelStatus.Downloading -> BasePreferenceRow(
@@ -1583,6 +1595,7 @@ private fun ModelOptionRow(
             subtitle = detail,
             enabled = false,
             content = {
+                ModelTags(tags, tagModifier)
                 LinearProgressIndicator(
                     progress = { status.fraction },
                     modifier = Modifier
@@ -1599,7 +1612,16 @@ private fun ModelOptionRow(
             title = title,
             subtitle = detail,
             enabled = false,
-            trailing = { TextButton(onClick = onDownload) { Text("Download") } }
+            content = { ModelTags(tags, tagModifier) },
+            trailing = {
+                IconButton(onClick = onDownload, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        // Material "download" icon (codepoint f090), regular weight.
+                        Icons.Outlined.Download,
+                        contentDescription = "Download $title",
+                    )
+                }
+            }
         )
     }
 }

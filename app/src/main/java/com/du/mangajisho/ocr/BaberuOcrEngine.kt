@@ -39,7 +39,7 @@ class BaberuOcrEngine(
 
     override val id: String get() = OcrEngineManager.ENGINE_BABERU
     override val displayName: String get() = "Baberu OCR"
-    override val shortDescription: String get() = "Accurate multilingual manga OCR (ja/zh/en)"
+    override val shortDescription: String get() = "Accurate, multilingual (ja/zh/en)"
 
     private val models = ModelRepository(context)
 

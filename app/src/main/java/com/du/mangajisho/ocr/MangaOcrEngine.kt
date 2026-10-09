@@ -51,7 +51,7 @@ class MangaOcrEngine(
 
     override val id: String get() = OcrEngineManager.ENGINE_MANGA
     override val displayName: String get() = "Manga OCR Lite"
-    override val shortDescription: String get() = "Fast Japanese manga OCR, fully offline"
+    override val shortDescription: String get() = "Fast, offline, Japanese"
 
     private val models = ModelRepository(context)
 

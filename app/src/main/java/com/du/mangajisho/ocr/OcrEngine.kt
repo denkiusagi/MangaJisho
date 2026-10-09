@@ -40,6 +40,21 @@ interface OcrEngine {
      */
     val isVerticalText: Boolean? get() = null
 
+    /**
+     * Name of the line detection this engine performs internally, or null when
+     * it needs the shared [TextDetector] to get line geometry.
+     *
+     * PP-OCRv6 Manga is a det+rec pipeline, and Google Lens returns per-line
+     * geometry in its response, so both detect their own lines and
+     * [OcrEngineManager.usesTextDetection] is false for them. Reporting it here
+     * lets Settings show detection as built in (and disable the standalone
+     * detector picker) instead of implying a separately selected detector runs.
+     */
+    val builtInDetectorName: String? get() = null
+
+    /** True when the engine detects its own lines (see [builtInDetectorName]). */
+    val hasBuiltInDetection: Boolean get() = builtInDetectorName != null
+
     fun close()
 }
 

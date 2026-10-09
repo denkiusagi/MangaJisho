@@ -1,8 +1,8 @@
 package com.du.mangajisho.ui.settings.widgets
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,15 +14,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,10 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 
 /**
  * Visual tokens ported from Komikku's preference widgets
@@ -271,6 +272,7 @@ fun RadioPreferenceRow(
     icon: ImageVector? = null,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     BasePreferenceRow(
         title = title,
@@ -280,6 +282,7 @@ fun RadioPreferenceRow(
         modifier = modifier,
         onClick = onClick,
         onLongClick = onLongClick,
+        content = content,
         trailing = {
             RadioButton(
                 selected = selected,
@@ -290,51 +293,114 @@ fun RadioPreferenceRow(
     )
 }
 
+/** Visual weight of a [ModelTag]: a muted descriptor or a bright highlight. */
+enum class TagStyle { DESCRIPTOR, HIGHLIGHTED }
+
 /**
- * Small pill label used to annotate a preference (e.g. "Recommended"). Built from
- * Material's `AssistChip` so it inherits the app's shape, typography and
- * colour scheme in both light and dark, rather than hardcoding a tint.
- *
- * Not clickable: [onClick] is optional so it can be used as a passive tag.
+ * A small label attached to a model (e.g. a capability or "Recommended"). Kept as
+ * plain data so callers can build the list without knowing the styling.
+ */
+data class ModelTag(
+    val text: String,
+    val style: TagStyle = TagStyle.DESCRIPTOR,
+)
+
+/**
+ * Tiny, icon-free chip for one [ModelTag]. Colours come from the theme in both
+ * light and dark: descriptors use `surfaceContainerHighest`, which is one step
+ * away from the dialog's `surfaceContainerHigh` background in every scheme (so
+ * it stays visible instead of blending), and highlights use the brighter
+ * `primaryContainer` (e.g. the "Recommended" marker).
  */
 @Composable
-fun RecommendationTag(
-    text: String,
+fun ModelTagChip(
+    tag: ModelTag,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .padding(
-                start = PreferenceTokens.HorizontalPadding,
-                end = PreferenceTokens.HorizontalPadding,
-                bottom = 8.dp,
-            )
+    val (container, content) = when (tag.style) {
+        TagStyle.DESCRIPTOR ->
+            MaterialTheme.colorScheme.surfaceContainerHighest to
+                MaterialTheme.colorScheme.onSurfaceVariant
+        TagStyle.HIGHLIGHTED ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = container,
     ) {
-        AssistChip(
-            onClick = {},
-            enabled = false,
-            label = {
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Filled.Star,
-                    contentDescription = null,
-                    modifier = Modifier.size(AssistChipDefaults.IconSize),
-                )
-            },
-            shape = RoundedCornerShape(8.dp),
-            colors = AssistChipDefaults.assistChipColors(
-                disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                disabledLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                disabledLeadingIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            ),
-            border = null,
+        Text(
+            text = tag.text,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            color = content,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
+    }
+}
+
+/** Row of [ModelTagChip]s. Renders nothing when there are no tags. */
+@Composable
+fun ModelTags(
+    tags: List<ModelTag>,
+    modifier: Modifier = Modifier,
+) {
+    if (tags.isEmpty()) return
+    Row(
+        modifier = modifier.padding(top = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        tags.forEach { ModelTagChip(it) }
+    }
+}
+
+/**
+ * Compact alert dialog used by the OCR sub-menus. Slightly wider than the M3
+ * default, with squarer 16dp corners and tighter content padding (16dp instead
+ * of the 24dp baked into [androidx.compose.material3.AlertDialog]).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CompactAlertDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    BasicAlertDialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth(0.92f),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                )
+                // Full-bleed: rows carry their own horizontal padding so their
+                // ripple highlight spans the whole dialog width.
+                content()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    confirmButton()
+                }
+            }
+        }
     }
 }
 

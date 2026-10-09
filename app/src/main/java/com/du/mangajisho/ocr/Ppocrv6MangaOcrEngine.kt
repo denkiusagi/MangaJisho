@@ -57,7 +57,9 @@ class Ppocrv6MangaOcrEngine(
     override val id: String get() = OcrEngineManager.ENGINE_PPOCRV6
     override val displayName: String get() = "PP-OCRv6 Manga"
     override val shortDescription: String
-        get() = "Manga-tuned PP-OCRv6 line detector + recognizer (ja/zh)"
+        get() = "Manga-tuned detector + recognizer (ja/zh)"
+
+    override val builtInDetectorName: String get() = DbDetectors.PPOCR_V6_MANGA.displayName
 
     private val models = ModelRepository(context)
 

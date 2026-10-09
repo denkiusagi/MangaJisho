@@ -95,7 +95,7 @@ object DbDetectors {
     val PPOCR_V5 = DbDetectorConfig(
         id = OcrEngineManager.DETECTOR_PPOCRV5,
         displayName = "PP-OCRv5",
-        shortDescription = "General scene/document text detector",
+        shortDescription = "General text detector",
         modelSpec = ModelCatalogue.V5_DETECTOR,
         resizeMode = ResizeMode.LONG_SIDE,
         channelOrder = ChannelOrder.RGB,
@@ -113,7 +113,7 @@ object DbDetectors {
     val PPOCR_V6_MANGA = DbDetectorConfig(
         id = OcrEngineManager.DETECTOR_PPOCRV6_MANGA,
         displayName = "PP-OCRv6 Manga",
-        shortDescription = "Manga/anime-tuned detector, better on stylized vertical text",
+        shortDescription = "Manga-tuned, better on vertical text",
         // FP32, not the published FP16: ONNX Runtime on arm64 runs FP16 natively
         // and the detector's large (~960x960) inputs overflow to an all-zero
         // probability map there (no lines detected), while it is fine on x86_64.
