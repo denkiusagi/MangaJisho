@@ -2140,6 +2140,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         prefs().getBoolean(KEY_POPUP_DRAG_HIDE, true)
 
     /**
+     * Public entry point so in-app screens can show the same chip instead of a
+     * system toast (see [AppToast.show], the app-wide entry point).
+     */
+    fun showToast(message: String) = toast(message)
+
+    /**
      * Service feedback via our own always-on-top chip. System toasts are
      * suppressed once the app is backgrounded — exactly when the overlay is
      * in use (e.g. the Anki add confirmation from the popup) — so they never

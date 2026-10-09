@@ -3,7 +3,6 @@ package com.du.mangajisho.overlay
 import android.content.Context
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.widget.Toast
 
 /**
  * Quick Settings tile that toggles the side tab without opening the app.
@@ -38,11 +37,7 @@ class SideTabTileService : TileService() {
         }
         updateTile()
         if (enabled && !SideTabAccessibilityService.isEnabled(this)) {
-            Toast.makeText(
-                this,
-                "Enable MangaJisho accessibility to show the side tab",
-                Toast.LENGTH_SHORT
-            ).show()
+            AppToast.show(this, "Enable MangaJisho accessibility to show the side tab")
         }
     }
 

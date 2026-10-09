@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +94,7 @@ import com.du.mangajisho.anki.backend.AnkiDroidMediaAccess
 import com.du.mangajisho.anki.cardImageState
 import com.du.mangajisho.anki.encodeScreenshot
 import com.du.mangajisho.anki.imageFileNames
+import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
 import com.du.mangajisho.ui.rememberAppearanceState
@@ -148,7 +148,7 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) = AppToast.show(context, message)
 
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var viewerId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -372,11 +372,7 @@ private fun AnkiCardList(
                                 scope.launch {
                                     val message = manager.deleteCard(record.noteId)
                                     if (message != null) {
-                                        Toast.makeText(
-                                            context,
-                                            "Delete failed: $message",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        AppToast.show(context, "Delete failed: $message")
                                     }
                                 }
                             },
@@ -637,7 +633,7 @@ private fun AnkiCardDetail(
         resolveDictionaryPageTheme(context, appearance, appearance.mainUseAppBackground)
     }
     val scope = rememberCoroutineScope()
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun toast(message: String) = AppToast.show(context, message)
 
     var editing by rememberSaveable(record.noteId) { mutableStateOf(false) }
     var draft by remember(record.noteId) { mutableStateOf(record.fields) }

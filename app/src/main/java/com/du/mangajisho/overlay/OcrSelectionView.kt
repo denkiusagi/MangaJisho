@@ -497,7 +497,7 @@ class OcrSelectionView(
         manager.setPrimaryClip(
             android.content.ClipData.newPlainText("ocr", text)
         )
-        android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+        AppToast.show(context, "Copied")
     }
 
     private fun enterEditMode() {

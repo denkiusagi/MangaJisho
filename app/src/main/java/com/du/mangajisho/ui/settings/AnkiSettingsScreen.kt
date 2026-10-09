@@ -1,7 +1,6 @@
 package com.du.mangajisho.ui.settings
 
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -87,6 +86,7 @@ import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.NoteGuiMode
 import com.du.mangajisho.anki.OverwriteMode
+import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
@@ -170,11 +170,10 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     } != null
                 }.getOrDefault(false)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(
+                    AppToast.show(
                         context,
-                        if (ok) "Anki settings exported" else "Export failed",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        if (ok) "Anki settings exported" else "Export failed"
+                    )
                 }
             }
         }
@@ -190,11 +189,10 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 }.getOrNull()
                 val parsed = raw?.let { manager.importSettingsJson(it) }
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(
+                    AppToast.show(
                         context,
-                        if (parsed != null) "Anki settings imported" else "Could not import settings",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        if (parsed != null) "Anki settings imported" else "Could not import settings"
+                    )
                 }
             }
         }

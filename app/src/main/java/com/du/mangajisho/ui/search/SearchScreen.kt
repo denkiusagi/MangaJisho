@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebView
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.du.mangajisho.anki.AnkiButtonRenderer
 import com.du.mangajisho.audio.AudioButtonRenderer
+import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.RESULT_BASE_URL
 import kotlinx.coroutines.launch
@@ -76,14 +76,14 @@ fun SearchScreen(
     LaunchedEffect(ankiMessage) {
         val message = ankiMessage
         if (message != null) {
-            Toast.makeText(toastContext, message, Toast.LENGTH_SHORT).show()
+            AppToast.show(toastContext, message)
             viewModel.clearAnkiMessage()
         }
     }
     LaunchedEffect(audioMessage) {
         val message = audioMessage
         if (message != null) {
-            Toast.makeText(toastContext, message, Toast.LENGTH_SHORT).show()
+            AppToast.show(toastContext, message)
             viewModel.clearAudioMessage()
         }
     }
