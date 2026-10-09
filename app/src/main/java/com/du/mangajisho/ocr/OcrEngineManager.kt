@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelsMissingException
+import com.du.mangajisho.ocr.models.ModelRepository
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -30,13 +33,17 @@ import java.util.Locale
  * Optionally runs line detection first ([TextDetector]): when enabled, the crop
  * is split into individual text lines and each line is sent to the active engine
  * separately. The detector is itself selectable (PP-OCRv5 or PP-OCRv6 Manga).
- * Google Lens has its own opt-in toggle because it already detects lines itself,
- * and PP-OCRv6 Manga is a det+rec pipeline that always detects its own lines.
+ *
+ * Only engines that cannot detect lines themselves use it: PP-OCRv6 Manga is a
+ * det+rec pipeline, and Google Lens returns per-line geometry in its response,
+ * so neither ever loads a detector — see [usesTextDetection].
  */
 class OcrEngineManager(
     context: Context,
     private val prefs: SharedPreferences,
-    private val furiganaDictionary: FuriganaDictionary? = null
+    private val furiganaDictionary: FuriganaDictionary? = null,
+    /** Shared with the engines so models are resolved/downloaded exactly once. */
+    val modelRepository: ModelRepository = ModelRepository(context)
 ) {
     private val appContext = context.applicationContext
 
@@ -80,53 +87,159 @@ class OcrEngineManager(
     /** All available line detectors. */
     fun detectors(): List<TextDetector> = listOf(ppocrv5Detector, ppocrv6MangaDetector)
 
+    /**
+     * The selected line detector, [DETECTOR_NONE] when detection is off.
+     *
+     * Exposed as a [StateFlow] so the settings screen follows changes made
+     * outside it — notably the repair performed after a model is deleted. A local
+     * `var` mirror went stale and left the picker pointing at a deleted model,
+     * which is the same class of bug as a button that does nothing.
+     */
+    private val _detector = MutableStateFlow(detectorId())
+    val detector: StateFlow<String> = _detector.asStateFlow()
+
     fun detectorById(id: String): TextDetector = when (id) {
         DETECTOR_PPOCRV6_MANGA -> ppocrv6MangaDetector
         else -> ppocrv5Detector
     }
 
-    /** The detector selected in Settings → OCR. */
+    /** The detector selected in Settings → OCR ([DETECTOR_NONE] when off). */
     fun activeDetector(): TextDetector = detectorById(detectorId())
 
-    /** Persists the detector choice. */
+    /**
+     * Persists the detector choice. [DETECTOR_NONE] turns detection off; any real
+     * detector turns it on. Detection stays a derived concept rather than its own
+     * toggle, so the old `KEY_TEXT_DETECTION_ENABLED` pref remains the single
+     * source of truth and existing installs need no migration.
+     */
     fun setDetector(id: String) {
-        val normalized = when (id) {
-            DETECTOR_PPOCRV6_MANGA -> DETECTOR_PPOCRV6_MANGA
-            else -> DETECTOR_PPOCRV5
+        if (id == DETECTOR_NONE) {
+            prefs.edit().putBoolean(KEY_TEXT_DETECTION_ENABLED, false).apply()
+        } else {
+            prefs.edit()
+                .putBoolean(KEY_TEXT_DETECTION_ENABLED, true)
+                .putString(KEY_TEXT_DETECTOR, id)
+                .apply()
         }
-        prefs.edit().putString(KEY_TEXT_DETECTOR, normalized).apply()
+        _detector.value = detectorId()
     }
 
     private fun detectorId(): String =
-        prefs.getString(KEY_TEXT_DETECTOR, DETECTOR_PPOCRV5) ?: DETECTOR_PPOCRV5
+        if (!prefs.getBoolean(KEY_TEXT_DETECTION_ENABLED, false)) {
+            DETECTOR_NONE
+        } else {
+            prefs.getString(KEY_TEXT_DETECTOR, DETECTOR_PPOCRV5) ?: DETECTOR_PPOCRV5
+        }
 
-    /** True once the active detection model is loaded (for Settings status). */
-    fun isTextDetectorReady(): Boolean = activeDetector().isReady
+    // ------------------------------------------------------------------
+    // Keeping a usable configuration after a model is deleted
+    // ------------------------------------------------------------------
+
+    /** True when [id]'s engine can run right now (weights present, or cloud). */
+    fun isEngineAvailable(id: String): Boolean {
+        val pack = ModelCatalogue.pack(id) ?: return true
+        return modelRepository.isPackInstalled(pack)
+    }
+
+    /** True when [id]'s detector can run right now. */
+    fun isDetectorAvailable(id: String): Boolean {
+        val pack = ModelCatalogue.pack(id) ?: return false
+        return modelRepository.isPackInstalled(pack)
+    }
+
+    /** Engine ids that can run now, in [engines]' order. */
+    fun availableEngineIds(): List<String> =
+        engines().map { it.id }.filter { isEngineAvailable(it) }
+
+    /** What [reconcileAfterModelChange] changed, so the UI can refresh itself. */
+    data class SelectionFix(
+        /** The engine now selected, if it changed. */
+        val engineId: String? = null,
+        /** The detector now selected, if it changed ([DETECTOR_NONE] turns it off). */
+        val detectorId: String? = null,
+        /** True when recognition fell back to the cloud engine. */
+        val fellBackToCloud: Boolean = false
+    ) {
+        val changed: Boolean get() = engineId != null || detectorId != null
+    }
+
+    /**
+     * Repairs the OCR configuration after a model pack is deleted, so the app is
+     * never left pointing at a model that cannot run.
+     *
+     * Engine: keep the current one if it survived, else the **recommended** engine
+     * (PP-OCRv6 Manga), else any other installed engine, else Google Lens.
+     *
+     * Detector: keep the current one if it survived, else the **recommended**
+     * detector, else **None**. It deliberately does *not* silently substitute a
+     * different detector — picking "None" is the honest, predictable result when
+     * the model you chose is gone.
+     *
+     * With nothing downloaded at all this ends up as recognition on Google Lens
+     * and detection off, which is the only configuration that can still work.
+     */
+    fun reconcileAfterModelChange(): SelectionFix {
+        val availableEngines = availableEngineIds()
+
+        var engineId: String? = null
+        val chosen = chooseEngineAfterRemoval(_selected.value, availableEngines.toSet())
+        if (chosen != _selected.value) {
+            setSelected(chosen)
+            engineId = chosen
+        }
+
+        var detectorId: String? = null
+        val chosenDetector = chooseDetectorAfterRemoval(detectorId(), ::isDetectorAvailable)
+        if (chosenDetector != detectorId()) {
+            setDetector(chosenDetector)
+            detectorId = chosenDetector
+        }
+
+        return SelectionFix(
+            engineId = engineId,
+            detectorId = detectorId,
+            // Google Lens is always selectable, so "available engines" is never
+            // empty. This flag means the stronger thing: no *local* weights are
+            // installed at all, which is why recognition had to go to the cloud.
+            fellBackToCloud = engineId == ENGINE_LENS &&
+                    ModelCatalogue.packs.none { modelRepository.isPackInstalled(it) }
+        )
+    }
 
     /** True once [id]'s detection model is loaded. */
     fun isDetectorReady(id: String): Boolean = detectorById(id).isReady
 
-    /** Loads the active detection model in the background (Settings warm-up). */
-    suspend fun ensureTextDetectorReady() {
-        activeDetector().ensureInitialized()
-    }
-
-    /** Loads [id]'s detection model in the background (Settings warm-up). */
-    suspend fun ensureDetectorReady(id: String) {
-        detectorById(id).ensureInitialized()
-    }
-
-    /** Text detection is enabled globally, and for Lens only if its opt-in is on. */
+    /**
+     * Whether the shared [TextDetector] runs before recognition for [engineId].
+     *
+     * Only for engines that cannot detect lines themselves. PP-OCRv6 manga is a
+     * det+rec pipeline, and Google Lens returns per-line geometry in its
+     * response (`LensOcrEngine.recognizeLines`) — running the detector for Lens
+     * would replace free geometry with N separate HTTPS requests, one per
+     * detected line. There used to be a Settings opt-in for that; it was a
+     * workaround for Lens having no geometry, so it is gone.
+     *
+     * This is the **only** gate on detector use: [recognizeLines] returns the
+     * engine's own lines as soon as it returns false here, and nothing else on
+     * the recognition path initialises a detector. That matters because a
+     * detector model must never be downloaded or loaded just to run a cloud
+     * lookup — Lens works with no local weights at all.
+     */
     fun usesTextDetection(engineId: String = activeEngine().id): Boolean {
-        // PP-OCRv6 manga is itself a det+rec pipeline and detects its own lines.
-        if (engineId == ENGINE_PPOCRV6) return false
-        if (!prefs.getBoolean(KEY_TEXT_DETECTION_ENABLED, false)) return false
-        if (engineId == ENGINE_LENS && !prefs.getBoolean(KEY_TEXT_DETECTION_LENS, false)) return false
+        if (engineId == ENGINE_PPOCRV6 || engineId == ENGINE_LENS) return false
+        if (detectorId() == DETECTOR_NONE) return false
         return true
     }
 
-    /** Furigana (ruby) cleanup is enabled (Settings → OCR). */
+    /** Furigana (ruby) detection is enabled (Settings → OCR → Furigana). */
     fun isFuriganaCleanupEnabled(): Boolean = prefs.getBoolean(KEY_FURIGANA_CLEANUP, true)
+
+    /** Detected furigana is attached to the shown text (Settings → OCR → Furigana). */
+    fun isFuriganaShowEnabled(): Boolean = prefs.getBoolean(KEY_FURIGANA_SHOW, true)
+
+    /** Bracket pair wrapped around readings (Settings → OCR → Furigana). */
+    fun furiganaBrackets(): FuriganaBrackets =
+        FuriganaBrackets.fromId(prefs.getString(KEY_FURIGANA_BRACKETS, null))
 
     suspend fun recognizeText(image: Bitmap): OcrResult {
         val engine = activeEngine()
@@ -135,6 +248,9 @@ class OcrEngineManager(
         if (prefs.getBoolean(KEY_OCR_DEBUG_CAPTURE, false)) {
             withContext(Dispatchers.IO) { OcrDebugCapture.saveBitmap(appContext, image, engine.id) }
         }
+        // Whether the shared detector runs decides where the lines came from, and the
+        // engine may only speak for lines *it* produced this lookup.
+        val sharedDetectorRan = usesTextDetection(engine.id)
         val lines = recognizeLines(engine, image)
         if (lines == null) {
             // Whole-image engine (or detection disabled): no line geometry, so
@@ -147,16 +263,40 @@ class OcrEngineManager(
         }
         if (isFuriganaCleanupEnabled()) {
             val pagePortrait = image.height >= image.width
-            val vertical = DbPostProcess.isVerticalOrientation(
+            // Prefer the engine's own statement: Google Lens reports a writing
+            // direction per paragraph, which is strictly better than inferring
+            // orientation from box shapes. Engines that cannot say (null) keep
+            // the heuristic, which is all the DBNet path has ever had.
+            //
+            // Only consulted when the engine produced these lines. When the
+            // shared detector ran, the engine's value describes a *previous*
+            // lookup, and believing it would silently mis-orient this one.
+            val vertical = if (sharedDetectorRan) {
+                null
+            } else {
+                engine.isVerticalText
+            } ?: DbPostProcess.isVerticalOrientation(
                 lines.map { it.box.toDbBox() }, pagePortrait
             )
             val cleaned = runCatching {
-                FuriganaCleanup.clean(lines, pagePortrait, vertical, furiganaDictionary)
+                FuriganaCleanup.clean(lines, vertical, furiganaDictionary, furiganaBrackets())
             }.getOrElse {
                 Log.w(TAG, "Furigana cleanup failed; using raw text", it)
                 null
             }
-            if (!cleaned.isNullOrBlank()) return OcrResult.Success(cleaned)
+            // Both forms are kept even when only one is displayed, so the popup
+            // can show/hide the readings for one lookup without re-running OCR.
+            // The cleaned text is preferred whenever the run produced any: its
+            // ruby lines were identified and absorbed, so falling back to the
+            // raw join would put them back in as stray kana.
+            if (cleaned != null) {
+                val shown = cleaned.text(isFuriganaShowEnabled())
+                if (shown.isNotBlank()) {
+                    // No payload when no reading actually resolved onto a word:
+                    // there is then nothing for the popup's kana toggle to do.
+                    return OcrResult.Success(shown, cleaned.takeIf { it.hasFurigana })
+                }
+            }
         }
         return resultOf(engine, lines.joinToString("\n") { it.text })
     }
@@ -196,10 +336,24 @@ class OcrEngineManager(
         for (rect in boxes) {
             val crop = cropLine(image, rect)
             if (debugCrops) {
-                withContext(Dispatchers.IO) { OcrDebugCapture.saveBitmap(appContext, crop, "det_${engine.id}") }
+                withContext(Dispatchers.IO) {
+                    OcrDebugCapture.saveBitmap(
+                        appContext,
+                        crop,
+                        "det_${engine.id}"
+                    )
+                }
             }
-            val text = runCatching { engine.recognizeText(crop) }.getOrElse {
-                Log.w(TAG, "Line OCR failed at $rect", it)
+            val text = try {
+                engine.recognizeText(crop)
+            } catch (e: ModelsMissingException) {
+                // Actionable, so re-throw it: swallowing it here failed *every*
+                // line and reported "No text detected", which looks exactly like
+                // the model merely finding nothing to read.
+                crop.recycle()
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Line OCR failed at $rect", e)
                 null
             }
             crop.recycle()
@@ -248,25 +402,81 @@ class OcrEngineManager(
 
         const val PREFS_NAME = "mangajisho_prefs"
         const val KEY_OCR_ENGINE = "ocr_engine"
+
         /** Debug: save every OCR crop to Pictures/MangaJishoDebug. */
         const val KEY_OCR_DEBUG_CAPTURE = "ocr_debug_capture"
+
         /** Debug: save each text-detection line crop to Pictures/MangaJishoDebug. */
         const val KEY_DEBUG_DETECTION_CROPS = "debug_detection_crops"
+
         /** Run line detection before recognition. */
         const val KEY_TEXT_DETECTION_ENABLED = "ocr_detect_lines"
+
         /** Which line detector to use (see [DbDetectors]). */
         const val KEY_TEXT_DETECTOR = "ocr_text_detector"
-        /** Also run detection for Google Lens (off by default; Lens detects lines itself). */
-        const val KEY_TEXT_DETECTION_LENS = "ocr_detect_lines_lens"
-        /** Post-OCR furigana (ruby) cleanup: re-associate ruby as `(reading)word`. */
+
+        /** Post-OCR furigana (ruby) detection: re-associate ruby with its word. */
         const val KEY_FURIGANA_CLEANUP = "ocr_furigana_cleanup"
+
+        /**
+         * Whether detected furigana is *attached* to the text. Independent of
+         * [KEY_FURIGANA_CLEANUP] on purpose: with detection on but this off the
+         * ruby lines are still identified and removed, just not shown, so the
+         * user can flip it without re-running OCR.
+         */
+        const val KEY_FURIGANA_SHOW = "ocr_furigana_show"
+
+        /** Id of the bracket pair wrapped around readings (see [FuriganaBrackets]). */
+        const val KEY_FURIGANA_BRACKETS = "ocr_furigana_brackets"
         const val DETECTOR_PPOCRV5 = "ppocrv5"
         const val DETECTOR_PPOCRV6_MANGA = "ppocrv6_manga"
+
+        /** Detection off: no line detector runs. */
+        const val DETECTOR_NONE = "none"
         const val ENGINE_MANGA = "manga_ocr"
         const val ENGINE_BABERU = "baberu"
         const val ENGINE_PPOCRV6 = "ppocrv6_manga"
         const val ENGINE_LENS = "lens"
     }
+}
+
+/**
+ * Picks the engine to use after a model was deleted.
+ *
+ * Prefers [OcrEngineManager.ENGINE_PPOCRV6] (the "Recommended" tag in Settings)
+ * whenever it survived the deletion, then any other still-downloaded engine, and
+ * finally Google Lens, which needs no on-device weights. Keeping the current
+ * engine when it is still usable means deleting an unrelated model never moves
+ * the user's choice.
+ *
+ * Pure so it can be unit-tested without a Context.
+ */
+internal fun chooseEngineAfterRemoval(current: String, available: Set<String>): String = when {
+    current in available -> current
+    OcrEngineManager.ENGINE_PPOCRV6 in available -> OcrEngineManager.ENGINE_PPOCRV6
+    OcrEngineManager.ENGINE_LENS in available -> OcrEngineManager.ENGINE_LENS
+    else -> available.firstOrNull() ?: OcrEngineManager.ENGINE_LENS
+}
+
+/**
+ * Picks the line detector after a model was deleted: keep it if it survived, else
+ * the recommended detector, else [OcrEngineManager.DETECTOR_NONE].
+ *
+ * Unlike the engine fallback this never substitutes a *different* real detector.
+ * Switching someone onto PP-OCRv5 because PP-OCRv6 was deleted would silently
+ * change how their text is read (and PP-OCRv5 is noticeably weaker on vertical
+ * manga); "None" is the honest state until they choose again.
+ */
+internal fun chooseDetectorAfterRemoval(
+    current: String,
+    isAvailable: (String) -> Boolean
+): String = when {
+    current == OcrEngineManager.DETECTOR_NONE -> OcrEngineManager.DETECTOR_NONE
+    isAvailable(current) -> current
+    isAvailable(OcrEngineManager.DETECTOR_PPOCRV6_MANGA) ->
+        OcrEngineManager.DETECTOR_PPOCRV6_MANGA
+
+    else -> OcrEngineManager.DETECTOR_NONE
 }
 
 /**

@@ -80,6 +80,58 @@ class AnkiTemplateTest {
         url = ""
     )
 
+    /**
+     * The OCR'd readings live in their own variable; `sentence` must stay clean
+     * even when they are present, because the stock Yomitan template renders
+     * `{sentence}` and most cards want it bare.
+     */
+    @Test
+    fun furiganaSentenceIsASeparateVariable() = runBlocking {
+        val annotated = AnkiNoteContext(
+            fullQuery = "ご飯(ごはん)を食べる",
+            sentence = "ご飯を食べる",
+            sentenceWithFurigana = "ご飯(ごはん)を食べる"
+        )
+        val data = buildTemplateData(
+            richEntry(), annotated, emptyMap(), ::tagResolver, { _, _ -> null }
+        ).root
+
+        assertEquals("ご飯を食べる", data["sentence"])
+        assertEquals("ご飯(ごはん)を食べる", data["sentenceWithFurigana"])
+
+        @Suppress("UNCHECKED_CAST")
+        val context = data["context"] as Map<String, Any?>
+        assertEquals("ご飯を食べる", context["sentence"])
+        assertEquals("ご飯(ごはん)を食べる", context["sentenceWithFurigana"])
+
+        // The cloze body still comes from the bare sentence, so offsets line up.
+        @Suppress("UNCHECKED_CAST")
+        val cloze = data["definition"].let { (it as Map<String, Any?>)["cloze"] } as Map<String, Any?>
+        assertEquals("ご飯を食べる", cloze["sentence"])
+    }
+
+    @Test
+    fun sentenceWithFuriganaFallsBackToTheBareSentence() = runBlocking {
+        val data = buildTemplateData(
+            richEntry(), context(), emptyMap(), ::tagResolver, { _, _ -> null }
+        ).root
+        assertEquals(data["sentence"], data["sentenceWithFurigana"])
+        assertEquals("ご飯を食べる", data["sentenceWithFurigana"])
+    }
+
+    @Test
+    fun furiganaSentenceRendersThroughTheTemplate() = runBlocking {
+        val annotated = AnkiNoteContext(
+            fullQuery = "ご飯(ごはん)を食べる",
+            sentence = "ご飯を食べる",
+            sentenceWithFurigana = "ご飯(ごはん)を食べる"
+        )
+        val build = buildTemplateData(
+            richEntry(), annotated, emptyMap(), ::tagResolver, { _, _ -> null }
+        )
+        assertEquals("ご飯(ごはん)を食べる", renderInline("{{sentenceWithFurigana}}", build.root))
+    }
+
     private fun build(
         entry: LookupResult = richEntry(),
         mediaLoader: suspend (String, String) -> ByteArray? = { _, _ -> null }

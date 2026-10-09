@@ -7,6 +7,7 @@ import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryFuriganaDictionary
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.ocr.OcrEngineManager
+import com.du.mangajisho.ocr.models.ModelRepository
 import com.du.mangajisho.ui.theme.AppearanceManager
 import java.io.File
 
@@ -26,11 +27,14 @@ class MangaJishoApp : Application() {
         )
     }
 
+    val modelRepository: ModelRepository by lazy { ModelRepository(this) }
+
     val ocrEngineManager: OcrEngineManager by lazy {
         OcrEngineManager(
-            this,
-            getSharedPreferences(OcrEngineManager.PREFS_NAME, MODE_PRIVATE),
-            DictionaryFuriganaDictionary(dictionaryManager)
+            context = this,
+            prefs = getSharedPreferences(OcrEngineManager.PREFS_NAME, MODE_PRIVATE),
+            furiganaDictionary = DictionaryFuriganaDictionary(dictionaryManager),
+            modelRepository = modelRepository
         )
     }
 
@@ -43,6 +47,16 @@ class MangaJishoApp : Application() {
 
     val appearanceManager: AppearanceManager by lazy {
         AppearanceManager(getSharedPreferences(AppearanceManager.PREFS_NAME, MODE_PRIVATE))
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Force the lazy model repository now. Constructing it is what kicks off
+        // the background copy of the bundled weights in a dev build, so they land
+        // on disk whether or not the user ever opens Settings or selects an
+        // engine (it used to happen only on an engine's first initialise, which
+        // left every unused pack looking undownloaded).
+        modelRepository.preinstallBundledModels()
     }
 
     companion object {

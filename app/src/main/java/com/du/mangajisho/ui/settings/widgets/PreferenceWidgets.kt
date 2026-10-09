@@ -1,6 +1,8 @@
 package com.du.mangajisho.ui.settings.widgets
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -12,8 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -25,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,8 +99,13 @@ fun PreferenceGroupHeader(
 /**
  * Base row for every preference widget: optional leading icon, title +
  * optional subtitle, optional trailing widget, and optional custom content
- * stacked under the title. The whole row is clickable when [onClick] is set.
+ * stacked under the title. The whole row is clickable when [onClick] is set and
+ * long-pressable when [onLongClick] is set.
+ *
+ * [onLongClick] is a separate gesture (not a longer `onClick`) so rows can offer
+ * a destructive action without making the tap target feel sticky.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BasePreferenceRow(
     title: String? = null,
@@ -103,6 +115,7 @@ fun BasePreferenceRow(
     iconTint: Color = MaterialTheme.colorScheme.primary,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -110,7 +123,11 @@ fun BasePreferenceRow(
         modifier = modifier
             .fillMaxWidth()
             .sizeIn(minHeight = PreferenceTokens.MinHeight)
-            .clickable(enabled = onClick != null && enabled) { onClick?.invoke() },
+            .combinedClickable(
+                enabled = enabled && (onClick != null || onLongClick != null),
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -201,12 +218,14 @@ fun NavigationPreferenceRow(
     subtitle: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     BasePreferenceRow(
         title = title,
         subtitle = subtitle,
-        onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
+        onClick = onClick,
     )
 }
 
@@ -251,6 +270,7 @@ fun RadioPreferenceRow(
     enabled: Boolean = true,
     icon: ImageVector? = null,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     BasePreferenceRow(
         title = title,
@@ -259,6 +279,7 @@ fun RadioPreferenceRow(
         enabled = enabled,
         modifier = modifier,
         onClick = onClick,
+        onLongClick = onLongClick,
         trailing = {
             RadioButton(
                 selected = selected,
@@ -267,6 +288,54 @@ fun RadioPreferenceRow(
             )
         },
     )
+}
+
+/**
+ * Small pill label used to annotate a preference (e.g. "Recommended"). Built from
+ * Material's `AssistChip` so it inherits the app's shape, typography and
+ * colour scheme in both light and dark, rather than hardcoding a tint.
+ *
+ * Not clickable: [onClick] is optional so it can be used as a passive tag.
+ */
+@Composable
+fun RecommendationTag(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(
+                start = PreferenceTokens.HorizontalPadding,
+                end = PreferenceTokens.HorizontalPadding,
+                bottom = 8.dp,
+            )
+    ) {
+        AssistChip(
+            onClick = {},
+            enabled = false,
+            label = {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Star,
+                    contentDescription = null,
+                    modifier = Modifier.size(AssistChipDefaults.IconSize),
+                )
+            },
+            shape = RoundedCornerShape(8.dp),
+            colors = AssistChipDefaults.assistChipColors(
+                disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                disabledLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                disabledLeadingIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ),
+            border = null,
+        )
+    }
 }
 
 /**

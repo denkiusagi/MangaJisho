@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -17,7 +19,9 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import com.du.mangajisho.R
+import com.du.mangajisho.ocr.FuriganaSentence
 import com.du.mangajisho.ui.theme.PopupPalette
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.PopupHistory
@@ -26,18 +30,21 @@ import kotlin.math.abs
 
 /**
  * Dictionary popup: a compact header row (back arrow left, drag grabber
- * centered, close X right — all on one vertical line) that is draggable, the
- * interactive OCR text field (see [OcrSelectionView]) and a WebView rendering the Yomitan-style result HTML
- * (see ResultPageBuilder). Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by
- * the accessibility service, either as a floating window or a full-width bottom
- * sheet.
+ * centered, kana toggle and close right — all on one vertical line) that is
+ * draggable, an interactive OCR text field (see [OcrSelectionView]), and a
+ * WebView rendering the Yomitan-style result HTML (see `ResultPageBuilder`).
+ * Hosted as a `TYPE_ACCESSIBILITY_OVERLAY` window by the accessibility service,
+ * either as a floating window or a full-width bottom sheet.
  *
  * The OCR field lets the user choose where a word begins (tap a character or
  * drag the underline bar) or fix the text (long-press to edit); the host runs
- * the lookup, finds the word end and highlights the matched span. Tapping an
- * internal "see also" link loads that term's results into the same view and
- * pushes the current page onto a local back-stack; the top-left back button
- * pops the stack (local back behavior, no JavaScript involved).
+ * the lookup, finds the word end and highlights the matched span. Both forms of
+ * the recognised text (with and without its readings) live in the field, so the
+ * kana toggle switches what is *shown* without touching the query — see
+ * [FuriganaSentence]. Tapping an internal "see also" link loads that term's
+ * results into the same view and pushes the current page onto a local
+ * back-stack; the top-left back button pops the stack (local back behavior, no
+ * JavaScript involved).
  */
 class DictionaryPopupView(
     context: Context,
@@ -68,8 +75,7 @@ class DictionaryPopupView(
     var onLookupTerm: ((String) -> Unit)? = null
 
     /** Fired when the user picks a new word start; host looks the remainder up. */
-    var onAnchorChanged: ((anchorIndex: Int, remainder: String) -> Unit)? = null
-
+    var onAnchorChanged: ((anchorIndex: Int) -> Unit)? = null
     /** Fired when an Anki add button is tapped; host runs the add flow. */
     var onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
 
@@ -90,6 +96,7 @@ class DictionaryPopupView(
     private val webView: WebView
     private val ocrSelectionView: OcrSelectionView
     private lateinit var grabber: View
+    private lateinit var furiganaButton: TextView
     private var resizeGrip: View? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val history = PopupHistory()
@@ -144,12 +151,15 @@ class DictionaryPopupView(
         ocrSelectionView = OcrSelectionView(context, palette).apply {
             // Qualify the outer property: unqualified `onAnchorChanged` here would
             // resolve to this OcrSelectionView's own property and recurse forever.
-            onAnchorChanged = { index, remainder ->
-                this@DictionaryPopupView.onAnchorChanged?.invoke(index, remainder)
+            onAnchorChanged = { index ->
+                this@DictionaryPopupView.onAnchorChanged?.invoke(index)
             }
             onTextEdited = { text ->
                 this@DictionaryPopupView.onTextEdited?.invoke(text)
             }
+            // Keeps the kana toggle in step with the field: it has to appear and
+            // disappear with the readings, including when an edit drops them.
+            onFuriganaStateChanged = { applyFuriganaButton() }
         }
         content.addView(
             ocrSelectionView,
@@ -195,8 +205,6 @@ class DictionaryPopupView(
             if (value || !resizeEnabled) View.GONE else View.VISIBLE
     }
 
-    fun isCollapsed(): Boolean = collapsed
-
     /** Enables/disables the corner resize grip (Settings → Popup → lock). */
     fun setResizeEnabled(enabled: Boolean) {
         resizeEnabled = enabled
@@ -240,18 +248,22 @@ class DictionaryPopupView(
         canvas.drawPath(outlinePath, outlinePaint)
     }
 
-    /** Fills the interactive OCR text field (clears any highlight). */
-    fun setOcrText(text: String) {
-        ocrSelectionView.setText(text)
+    /**
+     * Fills the OCR field with a passage carrying furigana, shown or hidden per
+     * [showFurigana]. The kana toggle appears next to the close button only when
+     * the passage actually has readings to show.
+     */
+    fun setOcrText(sentence: FuriganaSentence, showFurigana: Boolean) {
+        ocrSelectionView.setText(sentence, showFurigana)
     }
 
-    /** Highlights the engine-matched word span for the given start character. */
-    fun showOcrWord(anchorIndex: Int, matchedLength: Int) {
-        ocrSelectionView.showWord(anchorIndex, matchedLength)
+    /** Highlights the engine-matched word span for the given plain-text start. */
+    fun showOcrWord(plainAnchorIndex: Int, plainMatchedLength: Int) {
+        ocrSelectionView.showWord(plainAnchorIndex, plainMatchedLength)
     }
 
-    /** The word-start character currently picked in the OCR field, or -1. */
-    fun currentOcrAnchor(): Int = ocrSelectionView.currentAnchor()
+    /** The word-start character currently picked, in plain-text coordinates. */
+    fun currentOcrAnchor(): Int = ocrSelectionView.plainAnchor()
 
     /**
      * Shows or hides the underline picker bar under the OCR text, shrinking
@@ -271,8 +283,8 @@ class DictionaryPopupView(
 
     /**
      * Single compact header row: back arrow on the left, the drag grabber
-     * centered, close on the right — all centered on the same vertical line.
-     * The whole row is the drag handle for floating mode.
+     * centered, kana toggle and close on the right — all centered on the same
+     * vertical line. The whole row is the drag handle for floating mode.
      */
     private fun buildHeader(): View {
         val row = FrameLayout(context).apply {
@@ -310,6 +322,16 @@ class DictionaryPopupView(
         row.addView(
             grabber,
             FrameLayout.LayoutParams(dp(36), dp(4), Gravity.CENTER)
+        )
+
+        furiganaButton = buildFuriganaButton()
+        row.addView(
+            furiganaButton,
+            FrameLayout.LayoutParams(
+                dp(HEADER_SIZE),
+                dp(HEADER_SIZE),
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply { marginEnd = dp(HEADER_SIZE) }
         )
 
         val close = ImageView(context).apply {
@@ -378,6 +400,50 @@ class DictionaryPopupView(
         if (row.width <= 0) return false
         val centerX = row.width / 2f
         return abs(event.x - centerX) <= dpF(GRABBER_TAP_HALF_DP)
+    }
+
+    /**
+     * Furigana show/hide toggle, sitting immediately left of the close button.
+     *
+     * A text button rather than a vector: 「あ」 *is* the kana glyph every
+     * Japanese reader recognises, and drawing it as a path would only produce a
+     * worse copy of the font that is already on the device. A filled tonal
+     * circle carries the on/off state, which a bare tint would not do legibly
+     * at this size.
+     */
+    private fun buildFuriganaButton(): TextView = TextView(context).apply {
+        text = KANA_GLYPH
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FURIGANA_BUTTON_SP)
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        contentDescription = "Show furigana"
+        isClickable = true
+        isFocusable = true
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+        }
+        setOnClickListener {
+            // Swap first: the view owns the text, so the state has to be read
+            // back from it rather than tracked here.
+            if (ocrSelectionView.setFuriganaShown(!ocrSelectionView.isFuriganaShown())) {
+                applyFuriganaButton()
+            }
+        }
+    }
+
+    /** Hides the toggle when there are no readings, and tints it for the state. */
+    private fun applyFuriganaButton() {
+        val available = ocrSelectionView.hasFurigana()
+        furiganaButton.visibility = if (available) View.VISIBLE else View.GONE
+        if (!available) return
+        val shown = ocrSelectionView.isFuriganaShown()
+        furiganaButton.setTextColor(if (shown) palette.confirm else palette.hint)
+        (furiganaButton.background as? GradientDrawable)?.setColor(
+            if (shown) palette.actionBackground else Color.TRANSPARENT
+        )
+        furiganaButton.contentDescription =
+            if (shown) "Hide furigana" else "Show furigana"
     }
 
     /** Highlight the grabber (primary colour) while the popup is collapsed. */
@@ -501,13 +567,6 @@ class DictionaryPopupView(
         return true
     }
 
-    fun clear() {
-        pendingScrollY = null
-        loadGen++
-        history.clear()
-        webView.loadUrl("about:blank")
-    }
-
     fun destroy() {
         try {
             webView.stopLoading()
@@ -582,6 +641,11 @@ class DictionaryPopupView(
 
     companion object {
         private const val HEADER_SIZE = 36
+
+        /** Glyph on the furigana toggle; 「あ」 is the universal kana icon. */
+        private const val KANA_GLYPH = "あ"
+
+        private const val FURIGANA_BUTTON_SP = 15f
 
         /** Subtle corner radius for the popup / bottom sheet. */
         private const val CORNER_DP = 12

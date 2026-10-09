@@ -19,7 +19,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelsMissingException
+import com.du.mangajisho.ocr.models.ModelRepository
 import kotlin.math.min
+
+private const val MANGA_PACK_ID = OcrEngineManager.ENGINE_MANGA
 
 /**
  * On-device OCR via the manga-ocr-mobile model (bluolightning/manga-ocr-mobile).
@@ -34,9 +39,10 @@ import kotlin.math.min
  *  - decoder `init`:  encoder states + start token -> logits [1,9415] + KV slices
  *  - decoder `step`:  encoder states + prev token + position + KV caches -> logits + KV slices
  *
- * Models + vocab are bundled under assets/ocr_fast/. This is a port of yomihon's
- * FastOcrEngine, with the vocab loaded from an asset file instead of generated
- * Kotlin arrays.
+ * Files come from [ModelRepository]: downloaded on demand from the pinned
+ * upstream revision, or copied from bundled assets in a dev build. This is a port
+ * of yomihon's FastOcrEngine, with the vocab loaded from a model file instead of
+ * generated Kotlin arrays.
  */
 class MangaOcrEngine(
     private val context: Context,
@@ -46,6 +52,8 @@ class MangaOcrEngine(
     override val id: String get() = OcrEngineManager.ENGINE_MANGA
     override val displayName: String get() = "Manga OCR Lite"
     override val shortDescription: String get() = "Fast Japanese manga OCR, fully offline"
+
+    private val models = ModelRepository(context)
 
     private val inferenceMutex = Mutex()
     private var initialized = false
@@ -149,10 +157,6 @@ class MangaOcrEngine(
         const val STEP_OUTPUT_LOGITS = "output_0"
         const val STEP_OUTPUT_SELF_K_SLICE = "output_1"
         const val STEP_OUTPUT_SELF_V_SLICE = "output_2"
-
-        const val ENCODER_MODEL_PATH = "ocr_fast/encoder.tflite"
-        const val DECODER_MODEL_PATH = "ocr_fast/decoder.tflite"
-        const val VOCAB_PATH = "ocr_fast/vocab.txt"
     }
 
     /** Ensures the models are loaded. Safe to call repeatedly; blocks until ready. */
@@ -160,8 +164,17 @@ class MangaOcrEngine(
         if (initialized) return
         inferenceMutex.withLock {
             if (!initialized) {
-                val ok = runCatching { init() }.getOrElse {
-                    Log.e(TAG, "Failed to initialize OCR models", it)
+                // No-op in download-only builds until the user downloads the pack.
+                models.prepare(MANGA_PACK_ID)
+                // ModelsMissingException is actionable (the user has to download the model),
+                // so it keeps its type instead of being flattened into a generic
+                // IllegalStateException the host cannot explain.
+                val ok = try {
+                    init()
+                } catch (e: ModelsMissingException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to initialize OCR models", e)
                     closeInternal()
                     false
                 }
@@ -181,14 +194,12 @@ class MangaOcrEngine(
 
         val environment = Environment.create()
         encoderModel = CompiledModel.create(
-            context.assets,
-            ENCODER_MODEL_PATH,
+            models.requireFile(MANGA_PACK_ID, ModelCatalogue.MANGA_ENCODER).absolutePath,
             encoderOptions,
             environment
         )
         decoderModel = CompiledModel.create(
-            context.assets,
-            DECODER_MODEL_PATH,
+            models.requireFile(MANGA_PACK_ID, ModelCatalogue.MANGA_DECODER).absolutePath,
             decoderOptions,
             environment
         )
@@ -263,12 +274,7 @@ class MangaOcrEngine(
 
     private fun loadVocab(): Array<String> {
         val lines = ArrayList<String>(VOCAB_SIZE)
-        context.assets.open(VOCAB_PATH).bufferedReader(Charsets.UTF_8).use { reader ->
-            while (true) {
-                val line = reader.readLine() ?: break
-                lines.add(line.trim())
-            }
-        }
+        models.readText(MANGA_PACK_ID, ModelCatalogue.MANGA_VOCAB).lines().forEach { lines.add(it.trim()) }
         return lines.toTypedArray()
     }
 

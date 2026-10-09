@@ -22,6 +22,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.du.mangajisho.R
+import com.du.mangajisho.ocr.FuriganaSentence
 import com.du.mangajisho.ui.theme.PopupPalette
 
 /**
@@ -31,6 +32,12 @@ import com.du.mangajisho.ui.theme.PopupPalette
  * where it ends (the longest prefix of the text from that point that resolves
  * to an entry after deinflection). This view only renders that span; the host
  * runs the lookup and calls [showWord] with the engine's matched length.
+ *
+ * The text exists in two forms ([FuriganaSentence]) — with and without the
+ * readings — and the view owns the mapping between them, so it reports the
+ * picked anchor in [plain] coordinates ([plainAnchor]) whatever form is on
+ * screen, and keeps the highlight on the same word when the reader flips the
+ * display.
  *
  * A rounded box spans the popup width and is always visible. Inside it the
  * recognised string scrolls horizontally on a single line, with a full-width
@@ -48,13 +55,20 @@ class OcrSelectionView(
 
     /**
      * Fired when the user picks a new word start. [anchorIndex] is the character
-     * index in the full string; [remainder] is the string from there (what the
-     * host should look up).
+     * index in the **displayed** text; hosts use [plainAnchor] instead to get the
+     * position the dictionary engine should be queried from.
      */
-    var onAnchorChanged: ((anchorIndex: Int, remainder: String) -> Unit)? = null
+    var onAnchorChanged: ((anchorIndex: Int) -> Unit)? = null
 
     /** Fired when the user saves an edit; the host re-anchors and re-looks-up. */
     var onTextEdited: ((text: String) -> Unit)? = null
+
+    /**
+     * Fired whenever the passage or its furigana visibility changes — on set,
+     * on toggle and when an edit drops the readings. The host uses it to keep
+     * a furigana control in step; nothing here is a lookup trigger.
+     */
+    var onFuriganaStateChanged: (() -> Unit)? = null
 
     private val box: LinearLayout
     private val scrollView: HorizontalScrollView
@@ -64,8 +78,25 @@ class OcrSelectionView(
     private lateinit var editText: EditText
 
     private var fullText: String = ""
+
+    /** Bare main text; identical to [fullText] when there is no furigana. */
+    private var plainText: String = ""
+
+    /** Both forms of the current passage, or null when nothing was annotated. */
+    private var furigana: FuriganaSentence? = null
+
+    /** Whether [fullText] currently shows the readings. */
+    private var furiganaShown = false
+
+    /** Anchor in [fullText] coordinates. */
     private var anchorIndex = -1
-    private var matchLength = 0
+
+    /** Anchor in [plainText] coordinates; the one the engine is queried from. */
+    private var plainAnchorIndex = -1
+
+    /** Engine-matched length, in [plainText] characters. */
+    private var plainMatchLength = 0
+
     private var editing = false
 
     private var displaySpannable: Spannable? = null
@@ -148,17 +179,79 @@ class OcrSelectionView(
     /** The character index currently picked as the word start, or -1. */
     fun currentAnchor(): Int = anchorIndex
 
+    /**
+     * The picked word start in [plain] coordinates — the position the dictionary
+     * engine has to be queried from. Equal to [currentAnchor] unless the
+     * readings are on screen, where it skips over them.
+     */
+    fun plainAnchor(): Int = plainAnchorIndex
+
+    /** True when the passage carries readings that can be shown or hidden. */
+    fun hasFurigana(): Boolean = furigana?.hasFurigana == true
+
+    /** True when the readings are currently displayed. */
+    fun isFuriganaShown(): Boolean = furiganaShown
+
+    /**
+     * Switches between the annotated and bare forms in place, keeping the
+     * picked word and its highlight on the same characters. Returns false when
+     * there is nothing to switch.
+     *
+     * The dictionary lookup does **not** change — only what is shown does — so
+     * the caller does not need to re-query. Deliberately instance-local: the
+     * popup's toggle never writes the Settings preference.
+     */
+    fun setFuriganaShown(shown: Boolean): Boolean {
+        val sentence = furigana?.takeIf { it.hasFurigana } ?: return false
+        val next = shown
+        if (next == furiganaShown) return false
+        furiganaShown = next
+        val keepAnchor = plainAnchorIndex
+        val keepMatch = plainMatchLength
+        fullText = sentence.text(next)
+        anchorIndex = -1
+        plainAnchorIndex = -1
+        plainMatchLength = 0
+        renderText()
+        if (keepAnchor >= 0) showWord(keepAnchor, keepMatch)
+        onFuriganaStateChanged?.invoke()
+        return true
+    }
+
     /** Shows or hides the underline picker bar under the text. */
     fun setSelectionBarVisible(visible: Boolean) {
         bar.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
-    /** Replaces the displayed text, clears the highlight and scrolls to start. */
-    fun setText(text: String) {
-        cancelEdit()
+    /**
+     * Replaces the displayed text with a passage that carries furigana in both
+     * forms, clears the highlight and scrolls to the start.
+     */
+    fun setText(sentence: FuriganaSentence, showFurigana: Boolean) {
+        val next = showFurigana && sentence.hasFurigana
+        furigana = sentence
+        furiganaShown = next
+        fullText = sentence.text(next)
+        plainText = sentence.plain
+        resetSelection()
+        onFuriganaStateChanged?.invoke()
+    }
+
+    /** Replaces the displayed text with plain text (no furigana available). */
+    fun setPlainText(text: String) {
+        furigana = null
+        furiganaShown = false
         fullText = text
+        plainText = text
+        resetSelection()
+        onFuriganaStateChanged?.invoke()
+    }
+
+    private fun resetSelection() {
+        cancelEdit()
         anchorIndex = -1
-        matchLength = 0
+        plainAnchorIndex = -1
+        plainMatchLength = 0
         renderText()
         bar.clearSelection()
         scrollView.post {
@@ -168,22 +261,32 @@ class OcrSelectionView(
     }
 
     /**
-     * Sets the word span from the engine result. [anchor] must match the anchor
-     * the user picked (stale results are ignored). [length] is the matched
-     * length in characters; 0 keeps the provisional single-character highlight.
+     * Sets the word span from the engine result. [anchor] and [length] are in
+     * **plain** coordinates (the form the engine was queried with), so the host
+     * never has to know which form is on screen. A [anchor] that no longer
+     * matches the picked one is a stale reply and ignored.
      */
     fun showWord(anchor: Int, length: Int) {
-        if (fullText.isEmpty()) return
+        if (plainText.isEmpty()) return
         // No anchor yet (initial lookup / after an edit): adopt the host's.
-        if (anchorIndex < 0) anchorIndex = anchor.coerceIn(0, fullText.length - 1)
-        if (anchor != anchorIndex) return
-        matchLength = length.coerceAtLeast(0)
+        if (plainAnchorIndex < 0) {
+            plainAnchorIndex = anchor.coerceIn(0, plainText.length - 1)
+        }
+        if (anchor != plainAnchorIndex) return
+        plainMatchLength = length.coerceAtLeast(0)
+        anchorIndex = displayedAnchorOf(plainAnchorIndex)
         updateHighlight()
         updateBarSelection()
     }
 
-    /**
-     * [contentX] is in the text's own coordinate space (i.e. already includes the
+    /** Displayed offset for a plain-text offset. */
+    private fun displayedAnchorOf(plainAnchor: Int): Int {
+        val sentence = furigana
+        return if (sentence == null || !furiganaShown) plainAnchor
+        else sentence.annotatedIndexOf(plainAnchor)
+    }
+
+    /** [contentX] is in the text's own coordinate space (i.e. already includes the
      * horizontal scroll), which is what MotionEvent x is for the TextView but not
      * for the fixed bar.
      */
@@ -191,11 +294,32 @@ class OcrSelectionView(
         if (fullText.isEmpty()) return
         val index = charIndexAtContentX(contentX).coerceIn(0, fullText.length - 1)
         if (index == anchorIndex) return
+        val sentence = furigana
+        plainAnchorIndex =
+            if (sentence == null || !furiganaShown) index else sentence.plainIndexOf(index)
         anchorIndex = index
-        matchLength = 0
+        plainMatchLength = 0
         updateHighlight()
         updateBarSelection()
-        onAnchorChanged?.invoke(index, fullText.substring(index))
+        onAnchorChanged?.invoke(index)
+    }
+
+    /** Provisional highlight is a single character until the engine replies. */
+    private fun highlightEnd(): Int {
+        if (anchorIndex < 0) return anchorIndex
+        val sentence = furigana
+        if (sentence != null && plainAnchorIndex >= 0 && furiganaShown) {
+            val span = sentence.annotatedSpanFor(
+                plainAnchorIndex,
+                plainAnchorIndex + plainMatchLength
+            )
+            // A zero match length (nothing found, or the tap has not been
+            // answered yet) yields an empty span, which still highlights one
+            // character — and must never reach IntRange.last, which throws.
+            return if (span.isEmpty()) anchorIndex + 1 else span.last + 1
+        }
+        val length = if (plainMatchLength > 0) plainMatchLength else 1
+        return (anchorIndex + length).coerceAtMost(fullText.length)
     }
 
     private fun renderText() {
@@ -205,13 +329,6 @@ class OcrSelectionView(
         textView.setText(sp, TextView.BufferType.SPANNABLE)
         updateHighlight()
         textView.post { updateBarSelection() }
-    }
-
-    /** Provisional highlight is a single character until the engine replies. */
-    private fun highlightEnd(): Int {
-        if (anchorIndex < 0) return anchorIndex
-        val length = if (matchLength > 0) matchLength else 1
-        return (anchorIndex + length).coerceAtMost(fullText.length)
     }
 
     private fun updateHighlight() {
@@ -402,15 +519,9 @@ class OcrSelectionView(
         val newText = editText.text.toString()
         exitEditMode()
         if (newText.isBlank()) return
-        fullText = newText
-        anchorIndex = -1
-        matchLength = 0
-        renderText()
-        bar.clearSelection()
-        scrollView.post {
-            scrollView.scrollTo(0, 0)
-            updateBarSelection()
-        }
+        // An edit is authoritative: any readings the user deleted or retyped go
+        // away with the furigana data, so the field drops back to plain text.
+        setPlainText(newText)
         onTextEdited?.invoke(newText)
     }
 

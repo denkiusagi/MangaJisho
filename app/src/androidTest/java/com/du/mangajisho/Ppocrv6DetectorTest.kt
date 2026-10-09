@@ -11,6 +11,7 @@ import com.du.mangajisho.ocr.DbDetectors
 import com.du.mangajisho.ocr.DbTextDetector
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -32,6 +33,11 @@ class Ppocrv6DetectorTest {
     @Test
     fun detectsLargeInputOnArm64() = runBlocking {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        // Skipped in a download-only build, where the detector is not in the APK.
+        assumeTrue(
+            "PP-OCRv6 detector is not bundled in this build",
+            com.du.mangajisho.ocr.models.ModelRepository(ctx).modelsAreBundled
+        )
         val detector = DbTextDetector(ctx, DbDetectors.PPOCR_V6_MANGA)
         try {
             detector.ensureInitialized()

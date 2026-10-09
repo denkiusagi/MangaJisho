@@ -3,6 +3,17 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// OCR model weights (~152 MB) normally live outside the APK and are downloaded
+// on demand (see ModelRepository). A dev build can instead package them from
+// src/models/assets so nothing has to be downloaded while testing:
+//
+//   .\gradlew.bat assembleDebug                          (models bundled - default)
+//   .\gradlew.bat assembleDebug -PmjBundleModels=false   (download-only, small APK)
+//
+// The release build type always unbundles them, so a shipping APK can never
+// accidentally carry 152 MB of weights.
+val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
+
 android {
     namespace = "com.du.mangajisho"
     compileSdk {
@@ -18,10 +29,23 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // Read by ModelRepository to decide whether a missing model can be
+        // satisfied from assets (bundled dev build) or must be downloaded.
+        buildConfigField("boolean", "MJ_BUNDLED_MODELS", bundleModels.toString())
+
         // libonnxruntime.so is large per ABI; arm64 covers all modern phones and
         // x86_64 covers the emulator. Revisit if 32-bit support is ever needed.
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    // Bundled dev builds only. Release builds never package model weights.
+    sourceSets {
+        getByName("debug") {
+            if (bundleModels) {
+                assets.srcDir("src/models/assets")
+            }
         }
     }
 
@@ -30,6 +54,7 @@ android {
             optimization {
                 enable = false
             }
+            buildConfigField("boolean", "MJ_BUNDLED_MODELS", "false")
         }
     }
     compileOptions {
@@ -38,6 +63,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     // Quantized ONNX weights are high-entropy; skip compression CPU/time.
     aaptOptions {

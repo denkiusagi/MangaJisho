@@ -82,9 +82,31 @@ object LensProto {
     private const val F_TEXT_LAYOUT = 1
     private const val F_LAYOUT_PARAGRAPHS = 1
     private const val F_PARAGRAPH_LINES = 2
+    private const val F_PARAGRAPH_WRITING_DIRECTION = 4
     private const val F_LINE_WORDS = 1
+    private const val F_LINE_GEOMETRY = 2
     private const val F_WORD_TEXT = 2
     private const val F_WORD_SEPARATOR = 3
+
+    // -- Geometry / CenterRotatedBox (lens_overlay_geometry.proto) ------------
+    private const val F_GEOMETRY_BOUNDING_BOX = 1
+    private const val F_BOX_CENTER_X = 1
+    private const val F_BOX_CENTER_Y = 2
+    private const val F_BOX_WIDTH = 3
+    private const val F_BOX_HEIGHT = 4
+    private const val F_BOX_COORDINATE_TYPE = 6
+
+    /**
+     * `CoordinateType.COORDINATE_TYPE_IMAGE` — the box is in pixel units of the
+     * uploaded image. The other defined value (1, `NORMALIZED`) means 0..1
+     * fractions, which is what every live capture has returned so far; both are
+     * handled, with the flag recorded in [LensBox.normalized] so the caller can
+     * scale by whichever dimensions apply.
+     */
+    private const val COORDINATE_TYPE_IMAGE = 2
+
+    /** `WritingDirection.WRITING_DIRECTION_TOP_TO_BOTTOM` (vertical text). */
+    const val WRITING_DIRECTION_TOP_TO_BOTTOM = 2
 
     // -- wire types ------------------------------------------------------------
     private const val WIRE_VARINT = 0
@@ -142,17 +164,16 @@ object LensProto {
         imageBytes: ByteArray,
         width: Int,
         height: Int,
-        uuid: Long,
-        sequenceId: Int = 1,
-        imageSequenceId: Int = 1
+        uuid: Long
     ): ByteArray {
         val out = ByteArrayOutputStream()
         messageField(F_REQ_OBJECTS, { objects ->
             messageField(F_OBJECTS_CONTEXT, { ctx ->
                 messageField(F_CTX_REQUEST_ID, { rid ->
                     varintField(F_RID_UUID, uuid, rid)
-                    varintField(F_RID_SEQUENCE, sequenceId.toLong(), rid)
-                    varintField(F_RID_IMAGE_SEQUENCE, imageSequenceId.toLong(), rid)
+                    // A single-shot session always reports sequence 1/1.
+                    varintField(F_RID_SEQUENCE, 1L, rid)
+                    varintField(F_RID_IMAGE_SEQUENCE, 1L, rid)
                 }, ctx)
                 messageField(F_CTX_CLIENT, { client ->
                     varintField(F_CLIENT_PLATFORM, PLATFORM_WEB.toLong(), client)
@@ -238,11 +259,10 @@ object LensProto {
     }
 
     /** Parses top-level fields of one message (no schema; unknown fields are kept as bytes). */
-    fun parseFields(bytes: ByteArray, start: Int = 0, end: Int = bytes.size): List<ProtoField> {
+    fun parseFields(bytes: ByteArray): List<ProtoField> {
         val reader = Reader(bytes)
-        reader.pos = start
         val fields = ArrayList<ProtoField>()
-        while (reader.pos < end) {
+        while (reader.pos < bytes.size) {
             val key = reader.readVarint()
             val number = (key ushr 3).toInt()
             when ((key and 7).toInt()) {
@@ -268,6 +288,42 @@ object LensProto {
     private fun ProtoField.stringValue(): String? =
         ((value as? ProtoValue.Bytes)?.bytes)?.toString(Charsets.UTF_8)
 
+    /**
+     * A `float` field. `fixed32` is the wire type the protos use for every
+     * `float`; `fixed64` is accepted as a fallback because proto2 encoders are
+     * free to widen it and misreading a double as a float would silently
+     * produce garbage geometry.
+     */
+    private fun List<ProtoField>.floatValue(number: Int): Float? =
+        firstOrNull { it.number == number }?.value?.let {
+            when (it) {
+                is ProtoValue.Fixed32 -> Float.fromBits(it.bits)
+                is ProtoValue.Fixed64 -> Double.fromBits(it.long).toFloat()
+                else -> null
+            }
+        }
+
+    /**
+     * Parses a `Geometry` message into its bounding box, or null when the
+     * message carries none. `rotation_z` is deliberately dropped: Lens returns
+     * an axis-aligned box for vertical Japanese (verified on the live captures
+     * — `writing_direction = TOP_TO_BOTTOM` with rotation ~0.000), so the
+     * un-rotated extent is what we want. The segmentation polygon
+     * (`Geometry.segmentation_polygon`) is not parsed; its bounding box is a
+     * superset of the line box and would only blur ruby/main separation.
+     */
+    private fun parseGeometry(geometry: List<ProtoField>): LensBox? {
+        val box = geometry.firstOrNull { it.number == F_GEOMETRY_BOUNDING_BOX }?.messageFields()
+            ?: return null
+        val cx = box.floatValue(F_BOX_CENTER_X) ?: return null
+        val cy = box.floatValue(F_BOX_CENTER_Y) ?: return null
+        val w = box.floatValue(F_BOX_WIDTH) ?: return null
+        val h = box.floatValue(F_BOX_HEIGHT) ?: return null
+        val coordinateType = (box.firstOrNull { it.number == F_BOX_COORDINATE_TYPE }
+            ?.value as? ProtoValue.Varint)?.value?.toInt()
+        return LensBox(cx, cy, w, h, normalized = coordinateType != COORDINATE_TYPE_IMAGE)
+    }
+
     private fun List<ProtoField>.firstMessage(field: Int): List<ProtoField>? =
         firstOrNull { it.number == field }?.messageFields()
 
@@ -278,13 +334,49 @@ object LensProto {
         return if (type != null && type.value != 0L) type.value else null
     }
 
+    /**
+     * A `Geometry.bounding_box` (`CenterRotatedBox`): the box centre and extent,
+     * either as 0..1 fractions of the image ([normalized]) or in pixels of the
+     * uploaded image.
+     */
+    data class LensBox(
+        val centerX: Float,
+        val centerY: Float,
+        val width: Float,
+        val height: Float,
+        val normalized: Boolean
+    )
+
+    /**
+ * One word of a line. Word-level geometry (`Word.geometry`, field 4) is on the
+ * wire but deliberately not parsed: furigana cleanup classifies ruby against
+ * main text by comparing *line* boxes, so a box per word would be an extra parse
+ * on every response for nothing.
+ */
     data class LensWord(val text: String, val separator: String)
-    data class LensLine(val words: List<LensWord>)
-    data class LensParagraph(val lines: List<LensLine>)
+
+    data class LensLine(val words: List<LensWord>, val box: LensBox? = null)
+    data class LensParagraph(
+        val lines: List<LensLine>,
+        val writingDirection: Int? = null
+    ) {
+        /** True when Lens reported this block as vertical (top-to-bottom) text. */
+        val isVertical: Boolean get() = writingDirection == WRITING_DIRECTION_TOP_TO_BOTTOM
+    }
+
+    /**
+     * A paragraph's words joined the way the proto documents: its lines are
+     * soft-wrapped continuations and take no separator.
+     */
+    private fun paragraphText(paragraph: LensParagraph): String =
+        paragraph.lines.joinToString("") { line ->
+            line.words.joinToString("") { it.text + it.separator }
+        }
 
     /**
      * Extracts `objects_response.text.text_layout` paragraphs from a
-     * `LensOverlayServerResponse`. Unknown/newer fields (e.g. extra paragraph
+     * `LensOverlayServerResponse`, including each line's geometry and each
+     * paragraph's writing direction. Unknown/newer fields (e.g. extra paragraph
      * metadata the server adds) are ignored.
      */
     fun parseResponse(response: ByteArray): List<LensParagraph> {
@@ -292,10 +384,12 @@ object LensProto {
         val text = objects.firstMessage(F_OBJECTS_TEXT) ?: return emptyList()
         val layout = text.firstMessage(F_TEXT_LAYOUT) ?: return emptyList()
         return layout.filter { it.number == F_LAYOUT_PARAGRAPHS }.map { paragraph ->
-            val lines = paragraph.messageFields()
+            val pf = paragraph.messageFields()
+            val lines = pf
                 .filter { it.number == F_PARAGRAPH_LINES }
                 .map { line ->
-                    val words = line.messageFields()
+                    val lf = line.messageFields()
+                    val words = lf
                         .filter { it.number == F_LINE_WORDS }
                         .map { word ->
                             val wf = word.messageFields()
@@ -303,9 +397,20 @@ object LensProto {
                             val sep = wf.firstOrNull { it.number == F_WORD_SEPARATOR }?.stringValue() ?: ""
                             LensWord(plain, sep)
                         }
-                    LensLine(words)
+                    LensLine(
+                        words,
+                        lf.firstOrNull { it.number == F_LINE_GEOMETRY }
+                            ?.messageFields()?.let { parseGeometry(it) }
+                    )
                 }
-            LensParagraph(lines)
+            LensParagraph(
+                lines,
+                // Absent on some captures (the server only sets it when it has
+                // made a judgement), so callers must treat null as "unknown"
+                // rather than assuming horizontal.
+                (pf.firstOrNull { it.number == F_PARAGRAPH_WRITING_DIRECTION }?.value
+                    as? ProtoValue.Varint)?.value?.toInt()
+            )
         }
     }
 
@@ -319,9 +424,5 @@ object LensProto {
      * text blocks) become newlines.
      */
     fun fullText(paragraphs: List<LensParagraph>): String =
-        paragraphs.joinToString("\n") { paragraph ->
-            paragraph.lines.joinToString("") { line ->
-                line.words.joinToString("") { it.text + it.separator }
-            }
-        }
+        paragraphs.joinToString("\n") { paragraphText(it) }
 }

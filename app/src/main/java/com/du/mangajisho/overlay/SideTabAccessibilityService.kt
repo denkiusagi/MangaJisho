@@ -37,7 +37,10 @@ import com.du.mangajisho.capture.ScreenCaptureService
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
 import com.du.mangajisho.ocr.FuriganaCleanup
+import com.du.mangajisho.ocr.FuriganaSentence
 import com.du.mangajisho.ocr.OcrResult
+import com.du.mangajisho.ocr.models.ModelRepository
+import com.du.mangajisho.ocr.models.ModelsMissingException
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.popupPalette
 import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
@@ -165,6 +168,22 @@ class SideTabAccessibilityService : AccessibilityService() {
      */
     private var popupResults: List<LookupResult> = emptyList()
     private var popupQuery: String = ""
+
+    /**
+     * The passage behind the popup in both forms. Null when the OCR run produced
+     * no readings (detection off, no line geometry, or no ruby), which is also
+     * exactly when the kana toggle must stay hidden.
+     */
+    private var popupFurigana: FuriganaSentence? = null
+
+    /** Bare main text of [popupFurigana]; what [popupQuery] indexes into. */
+    private var popupPlainSentence: String = ""
+
+    /**
+     * The same span as [popupQuery] but with the readings attached, for the
+     * Anki `{sentenceWithFurigana}` field. Empty when there is no furigana data.
+     */
+    private var popupSentenceFurigana: String = ""
 
     private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -420,41 +439,61 @@ class SideTabAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
-                val result = runCatching { app.ocrEngineManager.recognizeText(crop) }
+                val rawResult = runCatching { app.ocrEngineManager.recognizeText(crop) }
                     .getOrElse {
                         Log.e(TAG, "OCR failed", it)
                         frame.recycle()
                         crop.recycle()
-                        toast("OCR failed: ${it.message ?: "unknown error"}")
+                        // A missing model is a setup step, not a crash: point the
+                        // user at the download screen instead of a stack trace.
+                        val missing = it as? ModelsMissingException
+                        toast(
+                            if (missing != null) {
+                                "Download the ${missing.packTitle} model " +
+                                    "(${ModelRepository.formatBytes(missing.sizeBytes)}) " +
+                                    "in Settings → OCR"
+                            } else {
+                                "OCR failed: ${it.message ?: "unknown error"}"
+                            }
+                        )
                         return@launch
                     }
                 frame.recycle()
                 crop.recycle()
 
-                val text = when (result) {
+                val result = when (rawResult) {
                     is OcrResult.DetectionEmpty -> {
                         toast("No text detected in the selection")
                         return@launch
                     }
                     is OcrResult.EngineEmpty -> {
-                        toast("${result.engineName} found no text")
+                        toast("${rawResult.engineName} found no text")
                         return@launch
                     }
-                    is OcrResult.Success -> result.text
+                    is OcrResult.Success -> rawResult
                 }
-                Log.i(TAG, "OCR result: $text")
+                Log.i(TAG, "OCR result: ${result.text}")
+
+                // Both display forms of the passage; identical when the run
+                // produced no readings. `furigana` is null in that case, which is
+                // what keeps the kana toggle out of the popup header.
+                val sentence = result.furigana ?: FuriganaSentence.plain(result.text)
+                popupFurigana = result.furigana
+                popupPlainSentence = sentence.plain
 
                 // Start the lookup at the first character that can begin a word:
                 // hoshidicts only matches prefixes of the string it is given, so
                 // leading punctuation/quotes would otherwise block every match.
-                // Look up the plain main text (furigana annotations stripped), but
-                // highlight on the displayed (annotated) text, skipping any leading
-                // `(reading)` so the first match starts on the annotated word.
-                val plain = FuriganaCleanup.stripAnnotations(text)
-                val lookupStart = JapaneseText.firstJapaneseIndex(plain)
-                val page = buildResultsHtml(plain.substring(lookupStart))
-                val start = FuriganaCleanup.firstWordIndex(text) { JapaneseText.firstJapaneseIndex(it) }
-                showDictionaryPopup(text, page, start, anchor)
+                // The dictionary always sees the bare main text (the readings are
+                // annotation for the eye, never part of a query); the highlight
+                // lives in plain-text coordinates and the popup maps it onto
+                // whichever form is displayed.
+                val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                val page = buildResultsHtml(
+                    sentence.plain.substring(lookupStart),
+                    furiganaSuffixAt(lookupStart)
+                )
+                showDictionaryPopup(sentence, page, lookupStart, anchor)
             } catch (e: Throwable) {
                 Log.e(TAG, "OCR lookup failed", e)
                 toast("OCR lookup failed: ${e.message ?: "unknown error"}")
@@ -635,9 +674,16 @@ class SideTabAccessibilityService : AccessibilityService() {
         val audio: Deferred<AudioManager.AnkiAudio?>
     )
 
-    private suspend fun buildResultsHtml(text: String): LookupPage = withContext(Dispatchers.Default) {
+    /**
+ * Looks [text] up and renders the page. [textWithFurigana] is the same span of
+ * the same passage with the readings attached; it is stored for the Anki
+ * `{sentenceWithFurigana}` field and never sent to the dictionary.
+ */
+    private suspend fun buildResultsHtml(text: String, textWithFurigana: String = ""): LookupPage =
+        withContext(Dispatchers.Default) {
         val app = app
         popupQuery = text
+        popupSentenceFurigana = textWithFurigana
         if (app.dictionaryManager.dictionaries.value.isEmpty()) {
             app.dictionaryManager.importFromZipDir(
                 File(getExternalFilesDir(null), "dictionaries")
@@ -653,6 +699,34 @@ class SideTabAccessibilityService : AccessibilityService() {
         schedulePopupAnkiRefresh(results, text)
         page
     }
+
+    /**
+     * The annotated counterpart of the plain suffix starting at [plainAnchor],
+     * i.e. what an Anki `{sentenceWithFurigana}` field should receive for the
+     * current lookup. Empty when the popup has no readings.
+     *
+     * Covers exactly the same characters as `popupPlainSentence.substring(
+     * plainAnchor)`, so the two fields can be swapped freely.
+     */
+    private fun furiganaSuffixAt(plainAnchor: Int): String {
+        val sentence = popupFurigana ?: return ""
+        return sentence.annotated.substring(
+            sentence.annotatedIndexOf(plainAnchor.coerceIn(0, sentence.plain.length))
+        )
+    }
+
+    /**
+     * Note context for the current popup lookup.
+     *
+     * `sentence` is the bare text, always — readings go to the separate
+     * `sentenceWithFurigana` variable so the stock `{sentence}` marker stays
+     * usable on the stock Yomitan template without the user having to edit it.
+     */
+    private fun popupNoteContext(query: String) = AnkiNoteContext(
+        fullQuery = query,
+        sentence = query,
+        sentenceWithFurigana = popupSentenceFurigana
+    )
 
     /**
      * Deck-probe refresh for the current popup page: checks every shown entry
@@ -756,9 +830,9 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     private fun showDictionaryPopup(
-        text: String,
+        sentence: FuriganaSentence,
         page: LookupPage,
-        initialAnchor: Int,
+        plainAnchor: Int,
         anchor: Rect?
     ) {
         dismissDictionaryPopup()
@@ -822,12 +896,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (style != POPUP_STYLE_BOTTOM_SHEET) {
             view.setResizeEnabled(!preferences.getBoolean(KEY_POPUP_FLOAT_LOCK, false))
         }
-        view.setOcrText(text)
+        view.setOcrText(sentence, app.ocrEngineManager.isFuriganaShowEnabled())
         view.setSelectionBarVisible(
             preferences.getBoolean(KEY_POPUP_SHOW_BAR, true)
         )
-        view.showOcrWord(initialAnchor, page.matchedLength)
-        view.onAnchorChanged = { index, remainder -> scheduleWordLookup(index, remainder) }
+        view.showOcrWord(plainAnchor, page.matchedLength)
+        view.onAnchorChanged = { scheduleLookup(currentPopupAnchor()) }
         view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
         view.onClose = { dismissDictionaryPopup() }
         view.onBack = {
@@ -1093,32 +1167,49 @@ class SideTabAccessibilityService : AccessibilityService() {
      * highlights (Yomitan behaviour: the user chooses the start, the dictionary
      * chooses the end). Debounced so dragging the picker stays smooth; the
      * result replaces the current page (it is not pushed onto the back-stack).
+     *
+     * [plainAnchor] indexes the bare main text, so the readings never reach the
+     * dictionary no matter which form the field is showing.
      */
-    private fun scheduleWordLookup(anchorIndex: Int, remainder: String) {
+    private fun scheduleLookup(plainAnchor: Int) {
+        if (plainAnchor < 0 || plainAnchor >= popupPlainSentence.length) return
+        val remainder = popupPlainSentence.substring(plainAnchor)
         if (remainder.isBlank()) return
         selectionLookupJob?.cancel()
         selectionLookupJob = ocrScope.launch {
             delay(SELECTION_DEBOUNCE_MS)
             try {
                 val view = dictionaryPopupView ?: return@launch
-                val page = buildResultsHtml(remainder)
                 // Ignore a result whose anchor is no longer the picked one
                 // (-1 means the text was just edited and is awaiting an anchor).
                 val current = view.currentOcrAnchor()
-                if (current >= 0 && current != anchorIndex) return@launch
+                if (current >= 0 && current != plainAnchor) return@launch
+                val page = buildResultsHtml(remainder, furiganaSuffixAt(plainAnchor))
                 view.replaceHtml(page.html)
-                view.showOcrWord(anchorIndex, page.matchedLength)
+                view.showOcrWord(plainAnchor, page.matchedLength)
             } catch (e: Throwable) {
                 Log.e(TAG, "Word lookup failed", e)
             }
         }
     }
 
+    /**
+     * The popup's picked word start in bare-text coordinates, or -1 when there
+     * is nothing picked (which is also how an edit asks for a fresh lookup).
+     */
+    private fun currentPopupAnchor(): Int = dictionaryPopupView?.currentOcrAnchor() ?: -1
+
     /** After an edit: re-anchor at the first word-worthy character and look up. */
     private fun scheduleEditedLookup(text: String) {
-        val plain = FuriganaCleanup.stripAnnotations(text)
-        val start = FuriganaCleanup.firstWordIndex(text) { JapaneseText.firstJapaneseIndex(it) }
-        scheduleWordLookup(start, plain.substring(JapaneseText.firstJapaneseIndex(plain)))
+        // The user has taken over the text, so whatever readings were in it are
+        // no longer trustworthy: the field drops back to plain text (see
+        // OcrSelectionView.commitEdit) and the readings leave the Anki sentence
+        // too. Pattern-stripping is the only option here — this text has no
+        // build-time provenance left — so it runs in the user's bracket style.
+        popupFurigana = null
+        popupPlainSentence =
+            FuriganaCleanup.stripAnnotations(text, app.ocrEngineManager.furiganaBrackets())
+        scheduleLookup(JapaneseText.firstJapaneseIndex(popupPlainSentence))
     }
 
     /**
@@ -1154,7 +1245,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 val result = app.ankiManager.addEntry(
                     entry,
                     formatIndex,
-                    AnkiNoteContext(fullQuery = query, sentence = query)
+                    popupNoteContext(query)
                 )
                 completePopupAnkiAdd(entry, entryIndex, formatIndex, format, prior, result)
             } catch (e: Throwable) {
@@ -1328,7 +1419,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 val result = app.ankiManager.addEntry(
                     pending.entry,
                     pending.formatIndex,
-                    AnkiNoteContext(fullQuery = pending.query, sentence = pending.query),
+                    popupNoteContext(pending.query),
                     prefetchedAudio = audio,
                     screenshot = upload
                 )
@@ -1535,6 +1626,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAnkiJob = null
         popupAnkiGen++
         popupAnkiStates = emptyMap()
+        popupFurigana = null
+        popupPlainSentence = ""
+        popupSentenceFurigana = ""
         popupHiddenForScreenshot = false
         popupCollapsed = false
         popupDragBaseX = null

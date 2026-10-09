@@ -31,7 +31,9 @@ class Ppocrv6MangaTest {
 
     @Test
     fun bundledDictHasExpectedVocabSize() {
-        val dict = File("src/main/assets/ocr_ppocrv6/ppocrv6_dict.txt")
+        // Lives in the optional-models source set, which only the bundled dev
+        // build packages (see the mjBundleModels flag in build.gradle.kts).
+        val dict = File("src/models/assets/ocr_ppocrv6/ppocrv6_dict.txt")
         assertTrue("dict not found from ${File(".").absolutePath}", dict.isFile)
         val lines = dict.bufferedReader(Charsets.UTF_8).use { it.readLines() }
         val vocab = Ppocrv6Decode.buildVocab(lines)

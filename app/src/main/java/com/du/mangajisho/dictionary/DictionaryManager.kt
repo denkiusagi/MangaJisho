@@ -141,9 +141,6 @@ class DictionaryManager(
     fun getTag(dictName: String, tagName: String): DictionaryTagInfo? =
         tagSnapshot[dictName]?.get(tagName)
 
-    /** All tag metadata for a dictionary, or null when its tag bank wasn't loaded. */
-    fun getTags(dictName: String): Map<String, DictionaryTagInfo>? = tagSnapshot[dictName]
-
     /** Whether [title]'s dictionary scripts are trusted (default false). */
     fun isScriptsAllowed(title: String): Boolean = _scriptsAllowed.value.contains(title)
 
@@ -184,19 +181,15 @@ class DictionaryManager(
         }
     }
 
-    suspend fun ensureInitialized() = mutex.withLock {
-        if (initialized) return
-        storageDir.mkdirs()
-        session = hoshi.createLookupObject()
-        initialized = true
-    }
-
     /**
      * Scans [zipDir] for `*.zip` Yomitan dictionaries and imports any that are
      * new. Already-imported dictionaries (materialized output present) are
-     * picked up from cache without re-importing. Rebuilds the query afterwards.
-     * Returns the imported dictionaries in priority order. Progress is reported
-     * through [importProgress]; failed zips through [importFailures].
+     * picked up from cache without re-importing, and a dictionary whose source
+     * `.zip` has since been removed is kept as long as its materialized output
+     * survives — dropping it would silently remove it from every lookup.
+     * Rebuilds the query afterwards. Returns the imported dictionaries in
+     * priority order. Progress is reported through [importProgress]; failed zips
+     * through [importFailures].
      */
     suspend fun importFromZipDir(zipDir: File): List<ImportedDictionary> = withContext(Dispatchers.Default) {
         mutex.withLock {
@@ -263,12 +256,27 @@ class DictionaryManager(
             // Keep existing priority order for known dictionaries, append new
             // ones; then sink disabled entries to the bottom (enabled flags
             // survive via importLocked, fresh imports default to enabled).
+            //
+            // `restorePersistedState` loaded the previous list, so anything the
+            // zip scan did not mention is a dictionary whose **source zip is
+            // gone but whose materialized output is still on disk** — the
+            // normal state after a user reclaims ~1 GB by deleting the zips
+            // they imported from. Filtering those out (only paths seen in
+            // `imported` survive) silently emptied the list and
+            // `rebuildLocked` then registered nothing: every lookup returned
+            // empty and the furigana segmenter could not split a single run,
+            // with no error anywhere. Keep them, as long as the data is still
+            // actually there.
             val currentOrder = _dictionaries.value.map { it.storagePath }
-            val present = imported.map { it.storagePath }.toSet()
+            val present = (imported.map { it.storagePath } + currentOrder).toSet()
+            val byPath = imported.associateBy { it.storagePath }
+            val carriedOver = _dictionaries.value.filter {
+                it.storagePath !in byPath && hasMaterializedOutput(it.storagePath)
+            }
             val orderedPaths = currentOrder.filter { it in present } +
                 imported.filter { it.storagePath !in currentOrder }.map { it.storagePath }
-            val byPath = imported.associateBy { it.storagePath }
-            val scanned = orderedPaths.mapNotNull { byPath[it] }
+            val byPathOrCarried = byPath + carriedOver.associateBy { it.storagePath }
+            val scanned = orderedPaths.mapNotNull { byPathOrCarried[it] }
             val merged = scanned.filter { it.enabled } + scanned.filterNot { it.enabled }
 
             _dictionaries.value = merged
@@ -675,16 +683,6 @@ class DictionaryManager(
         mutex.withLock {
             if (!initialized) return@withLock null
             runCatching { hoshi.getMediaFile(session, dictName, mediaPath) }.getOrNull()
-        }
-    }
-
-    suspend fun destroy() = withContext(Dispatchers.Default) {
-        mutex.withLock {
-            if (initialized) {
-                runCatching { hoshi.destroyLookupObject(session) }
-                initialized = false
-                _dictionaries.value = emptyList()
-            }
         }
     }
 

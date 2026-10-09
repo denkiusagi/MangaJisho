@@ -205,8 +205,12 @@ suspend fun buildTemplateData(
         }
     }
 
-    // ---- Cloze ----
+// ---- Cloze ----
     val sentence = context.sentence.ifBlank { context.fullQuery }
+    // Never derived from `sentence`: the readings the OCR recovered are carried
+    // separately so `{sentence}` stays plain and a template opts in to the
+    // annotated form through `{sentenceWithFurigana}`.
+    val sentenceWithFurigana = context.sentenceWithFurigana.ifBlank { sentence }
     val offset = sentence.indexOf(entry.matched).takeIf { it >= 0 } ?: 0
     val end = (offset + entry.matched.length).coerceAtMost(sentence.length)
     val body = sentence.substring(offset, end)
@@ -332,9 +336,16 @@ suspend fun buildTemplateData(
         "pitches" to pitchGroups,
         "pitchCount" to pitchCount,
         "phoneticTranscriptions" to emptyList<Any?>(),
+        // App-specific pair (not a Yomitan variable): the same sentence in its
+        // bare and its OCR-annotated form, so a card format can show readings
+        // without them leaking into `{sentence}`.
+        "sentence" to sentence,
+        "sentenceWithFurigana" to sentenceWithFurigana,
         "context" to mapOf(
             "query" to context.fullQuery,
             "fullQuery" to context.fullQuery,
+            "sentence" to sentence,
+            "sentenceWithFurigana" to sentenceWithFurigana,
             "document" to mapOf("title" to context.documentTitle)
         ),
         "media" to mapOf(

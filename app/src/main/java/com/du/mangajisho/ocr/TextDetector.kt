@@ -11,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelRepository
+import com.du.mangajisho.ocr.models.ModelSpec
 import java.nio.FloatBuffer
 import java.util.ArrayDeque
 import kotlin.math.abs
@@ -59,17 +61,20 @@ enum class ChannelOrder { RGB, BGR }
 enum class ReadingOrder { HORIZONTAL_ROWS, MANGA_BLOCKS }
 
 /**
- * Configuration for a DBNet ([DbPostProcess]) detector backed by a bundled ONNX
+ * Configuration for a DBNet ([DbPostProcess]) detector backed by an ONNX
  * model. Lets PP-OCRv5 (general scene/document) and PP-OCRv6 manga (manga-tuned)
  * share one implementation while differing in model, resize rule, channel order,
  * DB post-processing thresholds and reading order.
+ *
+ * [id] doubles as the [com.du.mangajisho.ocr.models.ModelPack] id, so the
+ * weights are resolved through [ModelRepository] and downloaded (or taken from
+ * bundled assets) rather than read straight out of the APK.
  */
 class DbDetectorConfig(
     val id: String,
     val displayName: String,
     val shortDescription: String,
-    val assetDir: String,
-    val modelFile: String,
+    val modelSpec: ModelSpec,
     val resizeMode: ResizeMode,
     val channelOrder: ChannelOrder,
     val readingOrder: ReadingOrder,
@@ -85,14 +90,13 @@ class DbDetectorConfig(
     val outputFallback: String = "fetch_name_0"
 )
 
-/** The bundled detector configurations. */
+/** The detector configurations. */
 object DbDetectors {
     val PPOCR_V5 = DbDetectorConfig(
         id = OcrEngineManager.DETECTOR_PPOCRV5,
         displayName = "PP-OCRv5",
         shortDescription = "General scene/document text detector",
-        assetDir = "ocr_det",
-        modelFile = "ch_PP-OCRv5_mobile_det.onnx",
+        modelSpec = ModelCatalogue.V5_DETECTOR,
         resizeMode = ResizeMode.LONG_SIDE,
         channelOrder = ChannelOrder.RGB,
         readingOrder = ReadingOrder.HORIZONTAL_ROWS,
@@ -110,12 +114,10 @@ object DbDetectors {
         id = OcrEngineManager.DETECTOR_PPOCRV6_MANGA,
         displayName = "PP-OCRv6 Manga",
         shortDescription = "Manga/anime-tuned detector, better on stylized vertical text",
-        assetDir = "ocr_ppocrv6",
-        // FP32, not the published FP16: ONNX Runtime on arm64 runs FP16
-        // natively and the detector's large (~960x960) inputs overflow to an
-        // all-zero probability map there (no lines detected), while it is fine
-        // on x86_64. FP32 reproduces the FP16 outputs exactly and works on both.
-        modelFile = "manga_det_v0.2.onnx",
+        // FP32, not the published FP16: ONNX Runtime on arm64 runs FP16 natively
+        // and the detector's large (~960x960) inputs overflow to an all-zero
+        // probability map there (no lines detected), while it is fine on x86_64.
+        modelSpec = ModelCatalogue.V6_DETECTOR,
         resizeMode = ResizeMode.AREA,
         channelOrder = ChannelOrder.BGR,
         readingOrder = ReadingOrder.MANGA_BLOCKS,
@@ -135,9 +137,9 @@ object DbDetectors {
 /**
  * DBNet text-line detector on ONNX Runtime, configured by [DbDetectorConfig].
  * Splits an OCR crop into individual lines (in reading order) before
- * recognition. Models are resolved through [ensureModelFile] from bundled
- * assets (the seam for a future downloadable detector). Independent of any
- * [OcrEngine], so it can pair with any recognizer.
+ * recognition. Weights come from [ModelRepository] (downloaded on demand, or
+ * copied from bundled assets in a dev build). Independent of any [OcrEngine],
+ * so it can pair with any recognizer.
  */
 class DbTextDetector(
     private val context: Context,
@@ -147,6 +149,8 @@ class DbTextDetector(
     override val id: String get() = config.id
     override val displayName: String get() = config.displayName
     override val shortDescription: String get() = config.shortDescription
+
+    private val models = ModelRepository(context)
 
     private val inferenceMutex = Mutex()
     @Volatile private var initialized = false
@@ -160,13 +164,16 @@ class DbTextDetector(
     override suspend fun ensureInitialized() {
         if (initialized) return
         inferenceMutex.withLock {
-            if (!initialized) init()
+            if (initialized) return
+            // Download-only builds have nothing on disk yet; this is a no-op
+            // there and requireFile() below raises ModelsMissingException.
+            models.prepare(config.id)
+            init()
         }
     }
 
     private fun init() {
-        val filesDir = File(context.filesDir, config.assetDir).apply { mkdirs() }
-        val modelPath = ensureModelFile(filesDir, config.modelFile)
+        val modelPath = models.requireFile(config.id, config.modelSpec).absolutePath
         val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(cpuThreads)
@@ -180,20 +187,6 @@ class DbTextDetector(
             TAG,
             "${config.displayName} detector initialized (threads=$cpuThreads, in=$inputName, out=$outputName)"
         )
-    }
-
-    /** Resolves the model in [dir], copying the bundled asset when missing/mismatched. */
-    private fun ensureModelFile(dir: File, name: String): String {
-        val target = File(dir, name)
-        val assetLength = runCatching {
-            context.assets.openFd("${config.assetDir}/$name").use { it.length }
-        }.getOrNull()
-        if (!target.exists() || (assetLength != null && target.length() != assetLength)) {
-            context.assets.open("${config.assetDir}/$name").use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-        return target.absolutePath
     }
 
     override suspend fun detect(bitmap: Bitmap): List<Rect> = withContext(Dispatchers.Default) {

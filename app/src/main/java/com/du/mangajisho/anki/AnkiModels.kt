@@ -122,6 +122,16 @@ data class AnkiNoteContext(
     val fullQuery: String = "",
     /** Surrounding sentence for cloze markers; defaults to [fullQuery]. */
     val sentence: String = "",
+    /**
+     * The same span as [sentence] with the OCR'd furigana attached
+     * (`全校(ぜんこう)朝礼`), exposed to templates as `sentenceWithFurigana`.
+     *
+     * Kept apart from [sentence] on purpose: `{sentence}` is what almost every
+     * card wants and must never be polluted with readings, while a template
+     * that *does* want them opts in by naming the other variable. Falls back to
+     * [sentence] when the lookup carried no readings.
+     */
+    val sentenceWithFurigana: String = "",
     val documentTitle: String = "MangaJisho",
     val url: String = ""
 )

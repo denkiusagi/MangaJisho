@@ -101,7 +101,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.ocr.FuriganaBrackets
 import com.du.mangajisho.ocr.OcrEngineManager
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelPack
+import com.du.mangajisho.ocr.models.ModelRepository
+import com.du.mangajisho.ocr.models.ModelStatus
+import com.du.mangajisho.ocr.models.guardModelDownload
 import com.du.mangajisho.audio.AudioSourceState
 import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
@@ -111,6 +117,7 @@ import com.du.mangajisho.overlay.SideTabView
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
 import com.du.mangajisho.ui.rememberAppearanceState
+import com.du.mangajisho.ui.settings.widgets.BasePreferenceRow
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
@@ -118,6 +125,7 @@ import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
 import com.du.mangajisho.ui.settings.widgets.PreferenceTokens
 import com.du.mangajisho.ui.settings.widgets.RadioPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.RecommendationTag
 import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import kotlin.math.roundToInt
@@ -1132,61 +1140,135 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val app = remember { context.applicationContext as MangaJishoApp }
     val manager = remember { app.ocrEngineManager }
-    val selected by manager.selected.collectAsState()
+    val models = remember { app.modelRepository }
+    val selectedEngine by manager.selected.collectAsState()
+    val selectedDetector by manager.detector.collectAsState()
+    // statusVersion (not the diffable status map) is what invalidates this screen.
+    // It MUST be read somewhere in the body: an unused collected State does not
+    // invalidate a composable, which froze the rows at their first-composition
+    // values (a downloaded model kept showing "Not downloaded" until you left and
+    // re-entered the screen).
+    val statusVersion by models.statusVersion.collectAsState()
+    val usedBytes = remember(statusVersion) { models.installedBytes() }
     val scope = rememberCoroutineScope()
     val prefs = remember {
         context.getSharedPreferences(OcrEngineManager.PREFS_NAME, 0)
     }
-    var detectionEnabled by remember {
-        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, false))
-    }
-    var detectionLens by remember {
-        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_LENS, false))
-    }
+
     var furiganaCleanup by remember {
         mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_FURIGANA_CLEANUP, true))
     }
-    var detectorId by remember {
+    var furiganaShow by remember {
+        mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_FURIGANA_SHOW, true))
+    }
+    var furiganaBrackets by remember {
         mutableStateOf(
-            prefs.getString(OcrEngineManager.KEY_TEXT_DETECTOR, OcrEngineManager.DETECTOR_PPOCRV5)
-                ?: OcrEngineManager.DETECTOR_PPOCRV5
+            FuriganaBrackets.fromId(prefs.getString(OcrEngineManager.KEY_FURIGANA_BRACKETS, null))
         )
     }
-    var detectorReady by remember { mutableStateOf(manager.isDetectorReady(detectorId)) }
-    var warmingDetector by remember { mutableStateOf<String?>(null) }
-    // Observable mirror of each engine's isReady (not itself observable), so
-    // status lines refresh after a background warm-up finishes.
+    var warmingEngine by remember { mutableStateOf<String?>(null) }
+    // Observable mirror of each engine's isReady (not itself observable), so the
+    // "Ready" line refreshes after a background warm-up finishes.
     var readyIds by remember {
         mutableStateOf(manager.engines().filter { it.isReady }.map { it.id }.toSet())
     }
-    var warmingEngine by remember { mutableStateOf<String?>(null) }
-    fun selectEngine(id: String) {
-        manager.setSelected(id)
+
+    var showDetectionMenu by remember { mutableStateOf(false) }
+    var showRecognitionMenu by remember { mutableStateOf(false) }
+    var showBracketsMenu by remember { mutableStateOf(false) }
+    // Pack whose confirmation dialog is open, if any (long-press to delete).
+    var pendingDelete by remember { mutableStateOf<ModelPack?>(null) }
+
+    fun warmUp(id: String) {
         val engine = manager.engineById(id)
-        if (!engine.isReady && warmingEngine != id) {
-            warmingEngine = id
-            scope.launch {
-                runCatching { engine.ensureInitialized() }
-                readyIds = manager.engines().filter { it.isReady }.map { it.id }.toSet()
-                warmingEngine = null
+        if (engine.isReady || warmingEngine == id) return
+        warmingEngine = id
+        scope.launch {
+            runCatching { engine.ensureInitialized() }
+            readyIds = manager.engines().filter { it.isReady }.map { it.id }.toSet()
+            warmingEngine = null
+        }
+    }
+
+    /**
+     * Downloads [pack]. Every failure has to be absorbed here: [ModelRepository.
+     * download] publishes it as [ModelStatus.Failed] (which the row renders) and
+     * then rethrows, and a rethrow from a [rememberCoroutineScope] coroutine has
+     * no handler, so it reaches the process' default handler and kills the app —
+     * which is exactly what an offline device did on the first Download tap.
+     */
+    fun downloadPack(pack: ModelPack) {
+        scope.launch { guardModelDownload { models.download(pack) } }
+    }
+
+    /**
+     * Deletes [pack] and repairs the configuration. The manager publishes the new
+     * selection through its StateFlows, which is what keeps this screen's rows in
+     * sync (a local mirror went stale and left it pointing at a deleted model).
+     */
+    fun deletePack(pack: ModelPack) {
+        scope.launch {
+            if (!models.delete(pack)) return@launch
+            val fix = manager.reconcileAfterModelChange()
+            if (fix.detectorId != null) {
+                // Detection was switched off (or moved) by the repair.
+                showDetectionMenu = false
+            }
+            fix.engineId?.let { id ->
+                if (id != OcrEngineManager.ENGINE_LENS) warmUp(id)
             }
         }
     }
-    fun selectDetector(id: String) {
-        detectorId = id
-        manager.setDetector(id)
-        val detector = manager.detectorById(id)
-        if (!detector.isReady && warmingDetector != id) {
-            warmingDetector = id
-            scope.launch {
-                runCatching { manager.ensureDetectorReady(id) }
-                detectorReady = manager.isDetectorReady(detectorId)
-                warmingDetector = null
-            }
-        } else {
-            detectorReady = detector.isReady
-        }
-    }
+
+    // One source of truth per list: the pack's live [ModelStatus], read during
+    // composition (never a remembered boolean), so the rows reflect a delete, a
+    // download in progress, or a failure.
+    //
+    // Sorted so packs that are installed *or downloading* sit above the ones the
+    // user has not fetched yet, so a running download does not shuffle away.
+    val engineRows = manager.engines().map { engine ->
+        val pack = ModelCatalogue.pack(engine.id)
+        OcrModelRow(
+            id = engine.id,
+            title = engine.displayName,
+            subtitle = engine.shortDescription,
+            pack = pack,
+            // Cloud-only engines (Google Lens) have no pack, so they always qualify.
+            status = pack?.let { models.statusOf(it) } ?: ModelStatus.Installed,
+            selected = selectedEngine == engine.id,
+            warming = warmingEngine == engine.id,
+            ready = engine.id in readyIds,
+            recommended = engine.id == OcrEngineManager.ENGINE_PPOCRV6,
+            onSelect = {
+                manager.setSelected(engine.id)
+                if (engine.id != OcrEngineManager.ENGINE_LENS) warmUp(engine.id)
+                showRecognitionMenu = false
+            },
+            onDownload = { pack?.let { downloadPack(it) } },
+            onRequestDelete = { pack?.let { pendingDelete = it } }
+        )
+    }.sortedBy { if (it.sortableUp) 0 else 1 }
+
+    val detectorRows = manager.detectors().map { detector ->
+        val pack = ModelCatalogue.pack(detector.id)
+        OcrModelRow(
+            id = detector.id,
+            title = detector.displayName,
+            subtitle = detector.shortDescription,
+            pack = pack,
+            status = pack?.let { models.statusOf(it) } ?: ModelStatus.Absent,
+            selected = selectedDetector == detector.id,
+            warming = false,
+            ready = manager.isDetectorReady(detector.id),
+            recommended = detector.id == OcrEngineManager.DETECTOR_PPOCRV6_MANGA,
+            onSelect = {
+                manager.setDetector(detector.id)
+                showDetectionMenu = false
+            },
+            onDownload = { pack?.let { downloadPack(it) } },
+            onRequestDelete = { pack?.let { pendingDelete = it } }
+        )
+    }.sortedBy { if (it.sortableUp) 0 else 1 }
 
     SettingsScaffold(title = "OCR", onBack = onBack) {
         Column(
@@ -1194,52 +1276,33 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            PreferenceGroupHeader("OCR engine")
-            manager.engines().forEach { engine ->
-                val warming = warmingEngine == engine.id
-                val ready = engine.id in readyIds
-                RadioPreferenceRow(
-                    title = engine.displayName,
-                    subtitle = engine.shortDescription + "\n" + when {
-                        ready -> "Loaded and ready"
-                        warming -> "Loading…"
-                        else -> "Loads on first use"
-                    },
-                    selected = selected == engine.id,
-                    onClick = { selectEngine(engine.id) }
-                )
-            }
-            val details = when (selected) {
-                OcrEngineManager.ENGINE_LENS -> listOf(
-                    "Model" to "Google Lens (cloud, no on-device model)",
-                    "Runtime" to "HTTPS upload, ~1s per lookup",
-                    "Text" to "Japanese + others (horizontal and vertical)"
-                )
-                OcrEngineManager.ENGINE_BABERU -> listOf(
-                    "Model" to "Baberu OCR (115M, vision_int4 + int8 decoders, ~121 MB bundled)",
-                    "Runtime" to "ONNX Runtime, CPU",
-                    "Text" to "Japanese, Chinese, English (horizontal and vertical)"
-                )
-                OcrEngineManager.ENGINE_PPOCRV6 -> listOf(
-                    "Model" to "PP-OCRv6 manga (det v0.2 + rec v0.2, FP16, ~12 MB bundled)",
-                    "Runtime" to "ONNX Runtime, CPU",
-                    "Text" to "Japanese, Chinese (horizontal and vertical)"
-                )
-                else -> listOf(
-                    "Model" to "manga-ocr-mobile (v1_fp16), bundled with the app",
-                    "Runtime" to "LiteRT, CPU",
-                    "Text" to "Japanese (horizontal and vertical)"
-                )
-            }
-            PreferenceGroupHeader("Active engine")
-            InfoPreferenceRow(details.joinToString("\n") { "${it.first}: ${it.second}" })
-            PreferenceGroupHeader("Furigana")
+            PreferenceGroupHeader(
+                "Models",
+                "Detection splits the selection into text lines before it is read."
+            )
+            NavigationPreferenceRow(
+                title = "Text Detection Model",
+                subtitle = detectorLabel(selectedDetector, manager),
+                onClick = { showDetectionMenu = true }
+            )
+            NavigationPreferenceRow(
+                title = "Text Recognition Model",
+                subtitle = engineLabel(selectedEngine, manager),
+                onClick = { showRecognitionMenu = true }
+            )
+
+            PreferenceGroupHeader(
+                "Furigana",
+                "Detects the small kana printed beside kanji and re-attaches them " +
+                    "to the word they belong to. Needs a text detection model (or " +
+                    "the PP-OCRv6 Manga engine, which detects its own lines)."
+            )
             SwitchPreferenceRow(
-                title = "Furigana cleanup",
-                subtitle = "Re-attach ruby (furigana) to the word it annotates and show it as " +
-                    "(reading)word, e.g. (ぜんこう)全校. The reading comes from OCR; the " +
-                    "dictionary is only used to split merged readings across words.\n" +
-                    "Needs line detection (or the PP-OCRv6 Manga engine).",
+                title = "Furigana detection",
+                subtitle = "Recognise ruby as its own OCR line and re-attach it to " +
+                    "the word it annotates. Readings come from the OCR itself; the " +
+                    "dictionary is only used to split one merged reading across " +
+                    "several words.",
                 checked = furiganaCleanup,
                 onCheckedChange = { enabled ->
                     furiganaCleanup = enabled
@@ -1248,80 +1311,302 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                         .apply()
                 }
             )
-            PreferenceGroupHeader("Text detection")
             SwitchPreferenceRow(
-                title = "Detect text lines first",
-                subtitle = run {
-                    val name = manager.activeDetector().displayName
-                    val status = when {
-                        !detectionEnabled -> "Off"
-                        detectorReady -> "$name loaded"
-                        else -> "$name loads on first use"
-                    }
-                    "Detect text lines first, then send each line to the OCR engine " +
-                        "separately. Helps models that expect a single line.\n$status"
-                },
-                checked = detectionEnabled,
+                title = "Show furigana",
+                subtitle = "Print the reading after the kanji, e.g. 全校(ぜんこう). " +
+                    "With this off the ruby is still detected and removed, just not " +
+                    "shown. You can also flip it per popup with the 「あ」 button.",
+                checked = furiganaShow,
+                enabled = furiganaCleanup,
                 onCheckedChange = { enabled ->
-                    detectionEnabled = enabled
+                    furiganaShow = enabled
                     prefs.edit()
-                        .putBoolean(
-                            OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, enabled
-                        )
-                        .apply()
-                    if (enabled && !detectorReady) {
-                        scope.launch {
-                            runCatching { manager.ensureDetectorReady(detectorId) }
-                            detectorReady = manager.isDetectorReady(detectorId)
-                        }
-                    }
-                }
-            )
-            if (detectionEnabled) {
-                manager.detectors().forEach { detector ->
-                    val warming = warmingDetector == detector.id
-                    val ready = manager.isDetectorReady(detector.id)
-                    RadioPreferenceRow(
-                        title = detector.displayName,
-                        subtitle = detector.shortDescription + "\n" + when {
-                            ready -> "Loaded and ready"
-                            warming -> "Loading…"
-                            else -> "Loads on first use"
-                        },
-                        selected = detectorId == detector.id,
-                        onClick = { selectDetector(detector.id) }
-                    )
-                }
-            }
-            SwitchPreferenceRow(
-                title = "Use with Google Lens",
-                subtitle = "Google Lens already detects text lines, so this is usually unnecessary.",
-                checked = detectionLens,
-                enabled = detectionEnabled,
-                onCheckedChange = { enabled ->
-                    detectionLens = enabled
-                    prefs.edit()
-                        .putBoolean(
-                            OcrEngineManager.KEY_TEXT_DETECTION_LENS, enabled
-                        )
+                        .putBoolean(OcrEngineManager.KEY_FURIGANA_SHOW, enabled)
                         .apply()
                 }
             )
-            val online = selected == OcrEngineManager.ENGINE_LENS
-            PreferenceGroupHeader(if (online) "Online OCR" else "On-device OCR")
+            NavigationPreferenceRow(
+                title = "Furigana brackets",
+                subtitle = furiganaBrackets.sample + " — " + furiganaBrackets.label,
+                enabled = furiganaCleanup,
+                onClick = { showBracketsMenu = true }
+            )
+
             InfoPreferenceRow(
-                if (online) {
-                    "Each lookup uploads the selected region to Google Lens " +
-                        "and needs an internet connection."
-                } else {
-                    "Recognition runs fully offline on your device."
-                }
+                "Downloaded models use ${ModelRepository.formatBytes(usedBytes)}."
             )
             Spacer(Modifier.height(16.dp))
         }
     }
+
+    if (showDetectionMenu) {
+        ModelPickerDialog(
+            title = "Text Detection Model",
+            rows = detectorRows,
+            noneLabel = "None",
+            noneSelected = selectedDetector == OcrEngineManager.DETECTOR_NONE,
+            noneDescription = "Read the whole selection in one pass",
+            onSelectNone = {
+                manager.setDetector(OcrEngineManager.DETECTOR_NONE)
+                showDetectionMenu = false
+            },
+            onDismiss = { showDetectionMenu = false }
+        )
+    }
+
+    if (showRecognitionMenu) {
+        ModelPickerDialog(
+            title = "Text Recognition Model",
+            rows = engineRows,
+            onDismiss = { showRecognitionMenu = false }
+        )
+    }
+
+    if (showBracketsMenu) {
+        FuriganaBracketsDialog(
+            selected = furiganaBrackets,
+            onSelect = { choice ->
+                furiganaBrackets = choice
+                prefs.edit()
+                    .putString(OcrEngineManager.KEY_FURIGANA_BRACKETS, choice.id)
+                    .apply()
+                showBracketsMenu = false
+            },
+            onDismiss = { showBracketsMenu = false }
+        )
+    }
+
+    // Long-press delete confirmation. Only reachable for installed packs.
+    pendingDelete?.let { pack ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete ${pack.title}?") },
+            text = {
+                Text(
+                    "Frees ${ModelRepository.formatBytes(pack.sizeBytes)}. " +
+                        "You can download it again at any time."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    deletePack(pack)
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
+/** Subtitle for the detection row: just the name of the active model. */
+private fun detectorLabel(id: String, manager: OcrEngineManager): String = when (id) {
+    OcrEngineManager.DETECTOR_NONE -> "None"
+    else -> manager.detectors().firstOrNull { it.id == id }?.displayName ?: id
+}
+
+/** Subtitle for the recognition row: just the name of the active model. */
+private fun engineLabel(id: String, manager: OcrEngineManager): String =
+    manager.engines().firstOrNull { it.id == id }?.displayName ?: id
+
+/**
+ * Popup submenu listing the models for one setting: the same radio rows, Download
+ * buttons and long-press delete as the model list itself, so the main screen stays
+ * a quiet two-row summary.
+ *
+ * The body scrolls and is height-capped: an [AlertDialog] measures its content
+ * unconstrained, and an unbounded Column inside one overflows the screen.
+ */
+@Composable
+private fun ModelPickerDialog(
+    title: String,
+    rows: List<OcrModelRow>,
+    onDismiss: () -> Unit,
+    noneLabel: String? = null,
+    noneSelected: Boolean = false,
+    noneDescription: String? = null,
+    onSelectNone: (() -> Unit)? = null,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (noneLabel != null && onSelectNone != null) {
+                    RadioPreferenceRow(
+                        title = noneLabel,
+                        subtitle = noneDescription,
+                        selected = noneSelected,
+                        onClick = onSelectNone
+                    )
+                }
+                rows.forEach { row ->
+                    row.Render()
+                    if (row.recommended) RecommendationTag("Recommended")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+/**
+ * Bracket picker for furigana readings. Each row shows the pair rendered around
+ * a real reading, because the difference between `〔〕` and `【】` is invisible in
+ * a name and obvious in a sample.
+ */
+@Composable
+private fun FuriganaBracketsDialog(
+    selected: FuriganaBrackets,
+    onSelect: (FuriganaBrackets) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Furigana brackets") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                FuriganaBrackets.selectable.forEach { choice ->
+                    RadioPreferenceRow(
+                        title = choice.sample + "全校",
+                        subtitle = choice.label,
+                        selected = choice == selected,
+                        onClick = { onSelect(choice) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+/**
+ * A selectable OCR model row, held as data so the picker can sort it and mark the
+ * recommended option before rendering.
+ */
+private data class OcrModelRow(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val pack: ModelPack?,
+    val status: ModelStatus,
+    val selected: Boolean,
+    val warming: Boolean,
+    val ready: Boolean,
+    val recommended: Boolean,
+    val onSelect: () -> Unit,
+    val onDownload: () -> Unit,
+    val onRequestDelete: () -> Unit,
+) {
+    /** Installed or in flight: sits above the packs the user has not fetched. */
+    val sortableUp: Boolean
+        get() = status is ModelStatus.Installed || status is ModelStatus.Downloading
+
+    @Composable
+    fun Render() {
+        ModelOptionRow(
+            title = title,
+            subtitle = subtitle,
+            pack = pack,
+            status = status,
+            selected = selected,
+            warming = warming,
+            ready = ready,
+            onSelect = onSelect,
+            onDownload = onDownload,
+            onRequestDelete = onRequestDelete
+        )
+    }
+}
+
+/**
+ * One selectable OCR model row, rendered from the pack's live [ModelStatus].
+ *
+ * Installed: a radio row whose long-press deletes. Missing, downloading or
+ * failed: greyed out and unselectable, with the progress bar or a Download button
+ * where the radio button would be. Driving this from the status (rather than a
+ * bare installed flag) is what makes a download visible and a failure legible —
+ * with a boolean, a failed download and an untouched one looked identical and the
+ * button appeared to do nothing.
+ */
+@Composable
+private fun ModelOptionRow(
+    title: String,
+    subtitle: String,
+    pack: ModelPack?,
+    status: ModelStatus,
+    selected: Boolean,
+    warming: Boolean,
+    ready: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val size = pack?.let { ModelRepository.formatBytes(it.sizeBytes) }
+    val statusLine = when (status) {
+        is ModelStatus.Installed -> when {
+            warming -> "Loading…"
+            ready -> "Ready"
+            else -> "Loads on first use"
+        }
+        is ModelStatus.Downloading ->
+            "Downloading ${ModelRepository.formatBytes(status.bytes)} / $size"
+        is ModelStatus.Failed -> "Download failed: ${status.message}"
+        is ModelStatus.Absent -> "Not downloaded · $size"
+    }
+    val detail = if (pack == null) subtitle else "$subtitle\n$statusLine"
+
+    when (status) {
+        is ModelStatus.Installed -> RadioPreferenceRow(
+            title = title,
+            subtitle = detail,
+            selected = selected,
+            onClick = onSelect,
+            onLongClick = onRequestDelete
+        )
+        // A running download must not be re-triggered by another tap.
+        is ModelStatus.Downloading -> BasePreferenceRow(
+            title = title,
+            subtitle = detail,
+            enabled = false,
+            content = {
+                LinearProgressIndicator(
+                    progress = { status.fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = PreferenceTokens.HorizontalPadding,
+                            end = PreferenceTokens.HorizontalPadding,
+                            top = 8.dp,
+                        )
+                )
+            }
+        )
+        is ModelStatus.Failed, is ModelStatus.Absent -> BasePreferenceRow(
+            title = title,
+            subtitle = detail,
+            enabled = false,
+            trailing = { TextButton(onClick = onDownload) { Text("Download") } }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OCR overlay (side tab + selection)
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // OCR overlay (side tab + selection)
 // ---------------------------------------------------------------------------

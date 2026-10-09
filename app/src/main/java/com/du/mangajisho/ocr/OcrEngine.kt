@@ -32,6 +32,14 @@ interface OcrEngine {
      */
     suspend fun recognizeLines(image: Bitmap): List<OcrLine>? = null
 
+    /**
+     * Whether the engine reported its own output as vertical (top-to-bottom)
+     * text, or null when it cannot say. Engines that know should override this
+     * so the caller does not have to infer orientation from box shapes, which
+     * is only ever a heuristic. Google Lens states it per paragraph.
+     */
+    val isVerticalText: Boolean? get() = null
+
     fun close()
 }
 
@@ -44,9 +52,18 @@ interface OcrEngine {
  * - [EngineEmpty]: the OCR engine itself returned nothing (whole-image, or
  *   every detected line was blank). [engineName] names the engine so the
  *   message can attribute the miss (e.g. "Google Lens found no text").
+ *
+ * [Success.furigana] is the furigana-cleanup output when that ran. It is null
+ * when detection is off, when the engine had no line geometry to work with, or
+ * when the passage contained no ruby at all — in all three cases there is
+ * nothing to show/hide, and a host must not offer the toggle.
  */
 sealed interface OcrResult {
-    data class Success(val text: String) : OcrResult
+    data class Success(
+        val text: String,
+        /** Both display forms of [text] plus the index maps between them. */
+        val furigana: FuriganaSentence? = null
+    ) : OcrResult
     data object DetectionEmpty : OcrResult
     data class EngineEmpty(val engineName: String) : OcrResult
 }

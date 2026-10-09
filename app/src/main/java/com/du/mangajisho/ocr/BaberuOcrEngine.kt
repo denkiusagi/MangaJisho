@@ -11,9 +11,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import java.io.File
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelsMissingException
+import com.du.mangajisho.ocr.models.ModelRepository
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+
+private const val BABERU_PACK_ID = OcrEngineManager.ENGINE_BABERU
 
 /**
  * On-device OCR via Baberu OCR (genshiai-daichi/baberu-ocr, Apache-2.0):
@@ -22,13 +26,11 @@ import java.nio.LongBuffer
  *
  * Runs the three ONNX graphs (vision -> decoder prefill -> decoder step with
  * KV cache) through onnxruntime-android on CPU, with the published decode
- * (greedy + repetition penalty 1.2 + content-run cap 12). Bundled tier is the
- * smallest one: `vision_int4` + int8 decoders (~121 MB under assets/).
+ * (greedy + repetition penalty 1.2 + content-run cap 12). The download is the
+ * smallest tier: `vision_int4` + int8 decoders (~121 MB).
  *
- * Model files are resolved through [ensureModelFiles], which currently copies
- * the bundled assets into filesDir on first use. That is the seam for the
- * planned post-install downloader: once models are downloaded into the same
- * directory, the asset copy becomes a fallback.
+ * Model files are resolved through [ModelRepository]: downloaded on demand from
+ * the pinned upstream revision, or copied from bundled assets in a dev build.
  */
 class BaberuOcrEngine(
     private val context: Context,
@@ -38,6 +40,8 @@ class BaberuOcrEngine(
     override val id: String get() = OcrEngineManager.ENGINE_BABERU
     override val displayName: String get() = "Baberu OCR"
     override val shortDescription: String get() = "Accurate multilingual manga OCR (ja/zh/en)"
+
+    private val models = ModelRepository(context)
 
     private val inferenceMutex = Mutex()
     private var initialized = false
@@ -59,13 +63,7 @@ class BaberuOcrEngine(
         const val TAG = "BaberuOcrEngine"
         const val IMAGE_SIZE = 224
 
-        const val ASSET_DIR = "ocr_baberu"
-        const val VISION_FILE = "vision_int4.onnx"
-        const val PREFILL_FILE = "decoder_prefill_int8.onnx"
-        const val STEP_FILE = "decoder_step_int8.onnx"
-        const val VOCAB_FILE = "vocab.json"
-
-        const val INPUT_PIXEL_VALUES = "pixel_values"
+        val INPUT_PIXEL_VALUES = "pixel_values"
         const val INPUT_VISION_EMBEDS = "vision_embeds"
         const val INPUT_IDS = "input_ids"
         const val INPUT_POSITION_IDS = "position_ids"
@@ -92,8 +90,17 @@ class BaberuOcrEngine(
         if (initialized) return
         inferenceMutex.withLock {
             if (!initialized) {
-                val ok = runCatching { init() }.getOrElse {
-                    Log.e(TAG, "Failed to initialize Baberu OCR models", it)
+                // No-op in download-only builds until the user downloads the pack.
+                models.prepare(BABERU_PACK_ID)
+                // ModelsMissingException is actionable (the user has to download the model),
+                // so it keeps its type instead of being flattened into a generic
+                // IllegalStateException the host cannot explain.
+                val ok = try {
+                    init()
+                } catch (e: ModelsMissingException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to initialize Baberu OCR models", e)
                     closeInternal()
                     false
                 }
@@ -103,10 +110,9 @@ class BaberuOcrEngine(
     }
 
     private fun init(): Boolean {
-        val filesDir = File(context.filesDir, ASSET_DIR).apply { mkdirs() }
-        val visionPath = ensureModelFiles(filesDir, VISION_FILE)
-        val prefillPath = ensureModelFiles(filesDir, PREFILL_FILE)
-        val stepPath = ensureModelFiles(filesDir, STEP_FILE)
+        val visionPath = models.requireFile(BABERU_PACK_ID, ModelCatalogue.BABERU_VISION).absolutePath
+        val prefillPath = models.requireFile(BABERU_PACK_ID, ModelCatalogue.BABERU_PREFILL).absolutePath
+        val stepPath = models.requireFile(BABERU_PACK_ID, ModelCatalogue.BABERU_STEP).absolutePath
 
         val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val options = OrtSession.SessionOptions().apply {
@@ -130,28 +136,8 @@ class BaberuOcrEngine(
         return true
     }
 
-    /**
-     * Resolves one model file in [dir], copying the bundled asset over it
-     * when missing or size-mismatched. Returns the absolute file path for
-     * the ORT session.
-     */
-    private fun ensureModelFiles(dir: File, name: String): String {
-        val target = File(dir, name)
-        val assetLength = runCatching {
-            context.assets.openFd("$ASSET_DIR/$name").use { it.length }
-        }.getOrNull()
-        if (!target.exists() || (assetLength != null && target.length() != assetLength)) {
-            context.assets.open("$ASSET_DIR/$name").use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-        return target.absolutePath
-    }
-
     private fun loadVocab(): Pair<List<String>, Int> {
-        val json = context.assets.open("$ASSET_DIR/$VOCAB_FILE")
-            .bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val array = JSONArray(json)
+        val array = JSONArray(models.readText(BABERU_PACK_ID, ModelCatalogue.BABERU_VOCAB))
         val chars = ArrayList<String>(array.length())
         for (i in 0 until array.length()) {
             chars.add(array.optString(i, ""))

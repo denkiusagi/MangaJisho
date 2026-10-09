@@ -257,9 +257,10 @@ internal fun stitchOcrLines(text: String): String {
 
 /**
  * Characters that, at the end of an OCR line, signal a clause/sentence boundary
- * where a joining space is appropriate.
+ * where a joining space is appropriate. Shared with `FuriganaSentence.joinLines`
+ * so the cleaned and un-cleaned paths break lines in exactly the same places.
  */
-private val STITCH_PUNCTUATION: Set<Char> = setOf(
+internal val STITCH_PUNCTUATION: Set<Char> = setOf(
     // Sentence terminators (ASCII + Japanese full-width)
     '.', '．', '。', '!', '！', '?', '？', '…', '‥',
     // Separators (comma, colon, semicolon)

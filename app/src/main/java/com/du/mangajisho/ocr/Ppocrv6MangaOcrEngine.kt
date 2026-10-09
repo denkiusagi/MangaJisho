@@ -15,11 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
+import com.du.mangajisho.ocr.models.ModelCatalogue
+import com.du.mangajisho.ocr.models.ModelsMissingException
+import com.du.mangajisho.ocr.models.ModelRepository
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+private const val PPOCRV6_PACK_ID = OcrEngineManager.ENGINE_PPOCRV6
 
 /**
  * On-device OCR via PP-OCRv6_manga (`Kellenok/PP-OCRv6_manga`, Apache-2.0):
@@ -34,8 +38,13 @@ import kotlin.math.roundToInt
  *
  * Ported from the model card's `examples/onnx_openvino.py`. Backed by
  * onnxruntime-android on CPU. The recognizer ships FP16 (~10 MB); the detector
- * is bundled FP32 because ONNX Runtime on arm64 runs FP16 natively and the
- * detector's large inputs overflow there (see [DbDetectors.PPOCR_V6_MANGA]).
+ * is FP32 because ONNX Runtime on arm64 runs FP16 natively and the detector's
+ * large inputs overflow there (see [DbDetectors.PPOCR_V6_MANGA]).
+ *
+ * Files come from [ModelRepository]: downloaded on demand from the pinned
+ * upstream revision, or copied from bundled assets in a dev build. The same pack
+ * also backs the standalone detector in Settings → OCR, since both use the id
+ * `ppocrv6_manga`.
  *
  * Because it detects its own lines, [OcrEngineManager.usesTextDetection] is
  * false for this engine (the shared detector must not run first).
@@ -49,6 +58,8 @@ class Ppocrv6MangaOcrEngine(
     override val displayName: String get() = "PP-OCRv6 Manga"
     override val shortDescription: String
         get() = "Manga-tuned PP-OCRv6 line detector + recognizer (ja/zh)"
+
+    private val models = ModelRepository(context)
 
     private val inferenceMutex = Mutex()
     @Volatile private var initialized = false
@@ -72,8 +83,18 @@ class Ppocrv6MangaOcrEngine(
         if (initialized) return
         inferenceMutex.withLock {
             if (!initialized) {
-                val ok = runCatching { init() }.getOrElse {
-                    Log.e(TAG, "Failed to initialize PP-OCRv6 manga models", it)
+                // No-op in download-only builds until the user downloads the pack.
+                models.prepare(PPOCRV6_PACK_ID)
+                // ModelsMissingException is actionable (the user has to download the model),
+                // so it keeps its type instead of being flattened into a generic
+                // IllegalStateException the host cannot explain. The shared
+                // detector can raise it too, since it needs the same pack.
+                val ok = try {
+                    init()
+                } catch (e: ModelsMissingException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to initialize PP-OCRv6 manga models", e)
                     closeInternal()
                     false
                 }
@@ -84,8 +105,7 @@ class Ppocrv6MangaOcrEngine(
 
     private suspend fun init(): Boolean {
         detector.ensureInitialized()
-        val filesDir = File(context.filesDir, ASSET_DIR).apply { mkdirs() }
-        val recPath = ensureModelFile(filesDir, REC_FILE)
+        val recPath = models.requireFile(PPOCRV6_PACK_ID, ModelCatalogue.V6_RECOGNIZER).absolutePath
 
         val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val options = OrtSession.SessionOptions().apply {
@@ -109,27 +129,16 @@ class Ppocrv6MangaOcrEngine(
         return true
     }
 
-    /**
-     * Resolves one ONNX model in [dir], copying the bundled asset over it when
-     * missing or size-mismatched. Returns the absolute path for the ORT session.
-     */
-    private fun ensureModelFile(dir: File, name: String): String {
-        val target = File(dir, name)
-        val assetLength = runCatching {
-            context.assets.openFd("$ASSET_DIR/$name").use { it.length }
-        }.getOrNull()
-        if (!target.exists() || (assetLength != null && target.length() != assetLength)) {
-            context.assets.open("$ASSET_DIR/$name").use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-        return target.absolutePath
-    }
-
     private fun loadDict(): List<String> =
-        context.assets.open("$ASSET_DIR/$DICT_FILE")
-            .bufferedReader(Charsets.UTF_8).use { it.readLines() }
+        models.readText(PPOCRV6_PACK_ID, ModelCatalogue.V6_DICT).lines()
 
+    /**
+     * Detects and recognizes every line, returning post-processed text per line.
+     * Post-processing is applied here (rather than only in [recognizeText]) so
+     * that callers working on individual lines — notably the furigana cleanup —
+     * see the same normalized text (half-width converted, `…` collapsed) as the
+     * whole-image path.
+     */
     override suspend fun recognizeLines(image: Bitmap): List<OcrLine> = withContext(Dispatchers.Default) {
         ensureInitialized()
         inferenceMutex.withLock {
@@ -145,7 +154,12 @@ class Ppocrv6MangaOcrEngine(
                     null
                 }
                 if (!text.isNullOrBlank()) {
-                    lines.add(OcrLine(OcrBox(box.left, box.top, box.right, box.bottom), text))
+                    lines.add(
+                        OcrLine(
+                            OcrBox(box.left, box.top, box.right, box.bottom),
+                            postprocessor.postprocess(text)
+                        )
+                    )
                 }
             }
             lines
@@ -155,7 +169,7 @@ class Ppocrv6MangaOcrEngine(
     override suspend fun recognizeText(image: Bitmap): String {
         val lines = recognizeLines(image)
         if (lines.isEmpty()) return ""
-        return postprocessor.postprocess(lines.joinToString("\n") { it.text })
+        return lines.joinToString("\n") { it.text }
     }
 
     /**
@@ -258,10 +272,6 @@ class Ppocrv6MangaOcrEngine(
 
     private companion object {
         const val TAG = "Ppocrv6MangaOcrEngine"
-
-        const val ASSET_DIR = "ocr_ppocrv6"
-        const val REC_FILE = "manga_rec_v0.2_fp16.onnx"
-        const val DICT_FILE = "ppocrv6_dict.txt"
 
         const val REC_INPUT_FALLBACK = "x"
         const val OUTPUT_FALLBACK = "fetch_name_0"
