@@ -168,6 +168,7 @@ class AnkiManager(
 
     companion object {
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
+        private const val KEY_LAST_SOURCE = "anki_last_source"
         private const val TAG = "AnkiProbe"
     }
 
@@ -437,6 +438,26 @@ class AnkiManager(
         val settings = _settings.value
         val toggle = if (inApp) settings.screenshotPromptInApp else settings.screenshotPromptInPopup
         return toggle && usesScreenshotMarker(format.fields.values.map { it.value })
+    }
+
+    /**
+     * True when tapping an add button from [inApp] (in-app dictionary page) or
+     * not (floating popup) should first prompt for a free-text source. Unlike
+     * the screenshot prompt this is not gated on a marker, so a format can use
+     * `{source}` freely.
+     */
+    fun shouldPromptSource(inApp: Boolean): Boolean = _settings.value.shouldPromptSource(inApp)
+
+    /**
+     * Last source the user accepted in the add prompt (pre-fills the field
+     * when [AnkiSettings.sourceRememberLast] is on). Stored outside the
+     * settings blob so writing it never re-renders live dictionary results
+     * (which the settings flow does).
+     */
+    fun lastSource(): String = prefs.getString(KEY_LAST_SOURCE, "").orEmpty()
+
+    fun rememberLastSource(value: String) {
+        prefs.edit().putString(KEY_LAST_SOURCE, value).apply()
     }
 
     /**

@@ -103,7 +103,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sub-screens reachable from the Anki settings root, for the slide transition. */
-private enum class AnkiSubScreen { Templates, Screenshot, CardSetup, Browser }
+private enum class AnkiSubScreen { Templates, Screenshot, Source, CardSetup, Browser }
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -205,6 +205,8 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     BackHandler(enabled = showTemplates) { showTemplates = false }
     var showScreenshot by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showScreenshot) { showScreenshot = false }
+    var showSource by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showSource) { showSource = false }
     var showBrowser by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showBrowser) { showBrowser = false }
 
@@ -215,6 +217,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     val subScreen = when {
         showTemplates -> AnkiSubScreen.Templates
         showScreenshot -> AnkiSubScreen.Screenshot
+        showSource -> AnkiSubScreen.Source
         showCardSetup -> AnkiSubScreen.CardSetup
         showBrowser -> AnkiSubScreen.Browser
         else -> null
@@ -335,6 +338,13 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     title = "Screenshot",
                     subtitle = screenshotSummary(settings),
                     onClick = { showScreenshot = true }
+                )
+
+                // Source prompt (sub-screen) --------------------------------------------
+                NavigationPreferenceRow(
+                    title = "Source prompt",
+                    subtitle = sourceSummary(settings),
+                    onClick = { showSource = true }
                 )
 
                 // Anki browser (sub-screen) ---------------------------------------------
@@ -525,6 +535,12 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     onBack = { showScreenshot = false }
                 )
 
+                AnkiSubScreen.Source -> SourceScreen(
+                    settings = settings,
+                    onUpdate = ::update,
+                    onBack = { showSource = false }
+                )
+
                 AnkiSubScreen.CardSetup -> CardSetupScreen(
                     settings = settings,
                     decks = decks,
@@ -623,6 +639,64 @@ private fun ScreenshotScreen(
 }
 
 /**
+ * Source sub-screen (Settings → Anki → Source prompt): prompts for a free-text
+ * source when adding a card, exposed to templates as `{source}`. The prompt
+ * fires after the screenshot step (when that is enabled). A master toggle gates
+ * the two per-host toggles; the optional "remember last" toggle pre-fills the
+ * field with the previous value.
+ */
+@Composable
+private fun SourceScreen(
+    settings: AnkiSettings,
+    onUpdate: (AnkiSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsScaffoldLocal(title = "Source prompt", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            PreferenceGroupHeader("Source prompt")
+            SwitchPreferenceRow(
+                title = "Prompt for a source",
+                subtitle = "Ask for a source when adding a card (available to " +
+                    "templates as {source})",
+                checked = settings.sourcePromptEnabled,
+                onCheckedChange = { onUpdate(settings.copy(sourcePromptEnabled = it)) }
+            )
+            if (settings.sourcePromptEnabled) {
+                SwitchPreferenceRow(
+                    title = "Prompt in the app dictionary",
+                    subtitle = "Ask when adding from the Search tab",
+                    checked = settings.sourcePromptInApp,
+                    onCheckedChange = { onUpdate(settings.copy(sourcePromptInApp = it)) }
+                )
+                SwitchPreferenceRow(
+                    title = "Prompt in the popup dictionary",
+                    subtitle = "Ask when adding from the floating popup",
+                    checked = settings.sourcePromptInPopup,
+                    onCheckedChange = { onUpdate(settings.copy(sourcePromptInPopup = it)) }
+                )
+                SwitchPreferenceRow(
+                    title = "Remember last source",
+                    subtitle = "Pre-fill the prompt with the previous value; " +
+                        "clear it to enter a new one",
+                    checked = settings.sourceRememberLast,
+                    onCheckedChange = { onUpdate(settings.copy(sourceRememberLast = it)) }
+                )
+            }
+            InfoPreferenceRow(
+                "The source prompt appears after the screenshot step (when that " +
+                    "is enabled). Add a card-format field using the {source} " +
+                    "marker to store it."
+            )
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
  * Anki Browser sub-screen (Settings -> Anki -> Anki Browser): behaviour of the
  * Anki tab's card list - what each swipe direction does and whether deletion
  * asks for confirmation.
@@ -667,6 +741,16 @@ private fun BrowserScreen(
 private fun browserSummary(settings: AnkiSettings): String =
     "Swipe left: ${swipeActionLabel(settings.swipeLeftAction)} · " +
         "Swipe right: ${swipeActionLabel(settings.swipeRightAction)}"
+
+private fun sourceSummary(settings: AnkiSettings): String {
+    if (!settings.sourcePromptEnabled) return "off"
+    val hosts = listOfNotNull(
+        "in-app".takeIf { settings.sourcePromptInApp },
+        "popup".takeIf { settings.sourcePromptInPopup }
+    )
+    val promptText = if (hosts.isEmpty()) "no hosts selected" else hosts.joinToString(" + ")
+    return if (settings.sourceRememberLast) "$promptText · remember last" else promptText
+}
 
 private fun screenshotSummary(settings: AnkiSettings): String {
     val prompts = listOfNotNull(

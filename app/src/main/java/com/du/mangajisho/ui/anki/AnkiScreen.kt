@@ -213,45 +213,49 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
         }
 
         if (pickingScreenshot && !captureHiding) {
-            AnkiScreenshotOverlay(
-                onConfirm = { rect ->
-                    val targetId = replaceTargetId
-                    scope.launch {
-                        captureHiding = true
-                        // Let the overlay leave the composition so the copy
-                        // captures the clean window underneath.
-                        withFrameNanos { }
-                        val bitmap = activity?.let { captureWindowRegion(it, rect) }
-                        captureHiding = false
-                        pickingScreenshot = false
-                        replaceTargetId = null
-                        val upload = if (bitmap != null) {
-                            withContext(Dispatchers.Default) {
-                                encodeScreenshot(
-                                    bitmap,
-                                    settings.screenshotFormat,
-                                    settings.screenshotQuality
-                                )
-                            }.also { runCatching { bitmap.recycle() } }
-                        } else {
-                            null
-                        }
-                        if (targetId == null) return@launch
-                        if (upload == null) {
-                            toast("Couldn't capture screenshot")
-                            return@launch
-                        }
-                        val message = manager.replaceCardScreenshot(targetId, upload)
-                        if (message == null) {
-                            toast("Screenshot updated")
-                        } else {
-                            toast("Screenshot failed: $message")
-                        }
+            fun capture(rect: android.graphics.Rect) {
+                val targetId = replaceTargetId
+                scope.launch {
+                    captureHiding = true
+                    // Let the overlay leave the composition so the copy
+                    // captures the clean window underneath.
+                    withFrameNanos { }
+                    val bitmap = activity?.let { captureWindowRegion(it, rect) }
+                    captureHiding = false
+                    pickingScreenshot = false
+                    replaceTargetId = null
+                    val upload = if (bitmap != null) {
+                        withContext(Dispatchers.Default) {
+                            encodeScreenshot(
+                                bitmap,
+                                settings.screenshotFormat,
+                                settings.screenshotQuality
+                            )
+                        }.also { runCatching { bitmap.recycle() } }
+                    } else {
+                        null
                     }
-                },
+                    if (targetId == null) return@launch
+                    if (upload == null) {
+                        toast("Couldn't capture screenshot")
+                        return@launch
+                    }
+                    val message = manager.replaceCardScreenshot(targetId, upload)
+                    if (message == null) {
+                        toast("Screenshot updated")
+                    } else {
+                        toast("Screenshot failed: $message")
+                    }
+                }
+            }
+            AnkiScreenshotOverlay(
+                onConfirm = { rect -> capture(rect) },
                 onCancel = {
                     pickingScreenshot = false
                     replaceTargetId = null
+                },
+                onFullScreenshot = {
+                    capture(android.graphics.Rect(0, 0, Int.MAX_VALUE, Int.MAX_VALUE))
                 }
             )
         }

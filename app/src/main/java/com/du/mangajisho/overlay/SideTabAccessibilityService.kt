@@ -47,6 +47,7 @@ import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,19 @@ class SideTabAccessibilityService : AccessibilityService() {
      * underneath). The view reference is kept so it can be re-attached.
      */
     private var selectionOverlayHidden = false
+    /**
+     * True when the side tab was disabled but is shown temporarily so the
+     * selection overlay has its eye (hide/re-show) toggle. Cleared and the tab
+     * removed again when the overlay session ends.
+     */
+    private var sideTabTemporarilyEnabled = false
+    /**
+     * In-flight source prompt (popup add flow): the focusable EditText overlay
+     * plus the coroutine continuation resolved when the user confirms/cancels.
+     */
+    private var sourcePromptView: SourcePromptView? = null
+    private var sourcePromptParams: WindowManager.LayoutParams? = null
+    private var sourcePromptContinuation: CancellableContinuation<String?>? = null
     /**
      * On-screen origin of the selection overlay window. Accessibility overlay
      * windows are inset by the display cutout even with FLAG_LAYOUT_IN_SCREEN,
@@ -239,6 +253,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         removeSideTab()
+        finishSourcePrompt(null)
         dismissSelectionOverlay()
         dismissDictionaryPopup()
         dismissToast()
@@ -251,6 +266,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         removeSideTab()
+        finishSourcePrompt(null)
         dismissSelectionOverlay()
         dismissDictionaryPopup()
         dismissToast()
@@ -286,7 +302,12 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun disableSideTab() {
         // The tab is going away: never restore it after a capture.
         sideTabVisibleBeforeCapture = false
+        sideTabTemporarilyEnabled = false
         removeSideTab()
+        // A selection session (visible OR detached via the eye toggle) is now
+        // unreachable, so close it — this is what the "disabling the tab while
+        // the overlay is hidden closes the overlay" rule means for both the OCR
+        // and the Anki screenshot flows.
         if (pendingAnkiScreenshot != null) {
             // Cancels the in-flight add and dismisses the selection overlay.
             cancelPopupScreenshotFlow()
@@ -297,9 +318,18 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     fun showSelectionOverlay(
         onConfirm: (Rect) -> Unit = ::runOcrLookup,
-        onCancel: (() -> Unit)? = null
+        onCancel: (() -> Unit)? = null,
+        /** Draw the full-screen capture button (Anki card screenshot flow). */
+        showFullScreenshotButton: Boolean = false,
+        /** Full-screen capture requested instead of a region. */
+        onFullScreenshot: (() -> Unit)? = null
     ) {
         if (selectionOverlayView != null) return
+
+        // The side tab is this session's hide/re-show toggle. If the user has
+        // it disabled, show it temporarily (removed again when the overlay
+        // closes) so the overlay can never be stranded.
+        ensureSideTabForOverlay()
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -319,6 +349,8 @@ class SideTabAccessibilityService : AccessibilityService() {
             prefs().getBoolean(KEY_SELECTION_SHOW_CONFIRM, true)
         view.tapOutsideToClose =
             prefs().getBoolean(KEY_SELECTION_TAP_OUTSIDE_CLOSE, false)
+        view.showFullScreenshotButton = showFullScreenshotButton
+        view.onFullScreenshot = onFullScreenshot
         view.onCancel = {
             (onCancel ?: { dismissSelectionOverlay() }).invoke()
         }
@@ -384,6 +416,30 @@ class SideTabAccessibilityService : AccessibilityService() {
                 sideTabView?.setMode(SideTabView.Mode.EYE_OFF)
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /**
+     * Ensures the side tab exists for a selection session. A tab the user has
+     * disabled is shown temporarily (and removed again by
+     * [restoreSideTabAfterOverlay]); this guarantees the eye toggle is always
+     * reachable while the overlay is open.
+     */
+    private fun ensureSideTabForOverlay() {
+        if (sideTabView != null) return
+        if (!prefs().getBoolean(KEY_SIDE_TAB, false)) {
+            sideTabTemporarilyEnabled = true
+            showSideTab()
+        }
+    }
+
+    /** Removes a temporarily-shown side tab once the overlay session ends. */
+    private fun restoreSideTabAfterOverlay() {
+        if (!sideTabTemporarilyEnabled) return
+        sideTabTemporarilyEnabled = false
+        // Only remove it if the user did not enable the tab for real meanwhile.
+        if (!prefs().getBoolean(KEY_SIDE_TAB, false)) {
+            removeSideTab()
         }
     }
 
@@ -478,8 +534,6 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // produced no readings. `furigana` is null in that case, which is
                 // what keeps the kana toggle out of the popup header.
                 val sentence = result.furigana ?: FuriganaSentence.plain(result.text)
-                popupFurigana = result.furigana
-                popupPlainSentence = sentence.plain
 
                 // Start the lookup at the first character that can begin a word:
                 // hoshidicts only matches prefixes of the string it is given, so
@@ -491,7 +545,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
                 val page = buildResultsHtml(
                     sentence.plain.substring(lookupStart),
-                    furiganaSuffixAt(lookupStart)
+                    furiganaSuffixAt(result.furigana, lookupStart)
                 )
                 showDictionaryPopup(sentence, page, lookupStart, anchor)
             } catch (e: Throwable) {
@@ -609,28 +663,121 @@ class SideTabAccessibilityService : AccessibilityService() {
         dismissDebugSheet()
     }
 
-    /** Re-attaches what [hideOverlaysForScreenshotCapture] detached. */
-    private fun restoreOverlaysAfterScreenshotCapture() {
+    /**
+     * Hides only the dictionary popup for a selection session (the side tab
+     * stays visible so it can act as the eye toggle), without destroying it.
+     */
+    private fun hidePopupForSelectionOverlay() {
+        val popup = dictionaryPopupView
+        val params = dictionaryPopupParams
+        if (popup != null && params != null && !popupHiddenForScreenshot) {
+            try {
+                windowManager.removeView(popup)
+            } catch (_: Exception) {
+            }
+            popupHiddenForScreenshot = true
+        }
+    }
+
+    /** Re-attaches a popup hidden by [hidePopupForSelectionOverlay]. */
+    private fun restorePopupAfterSelectionOverlay() {
+        if (!popupHiddenForScreenshot) return
+        popupHiddenForScreenshot = false
+        val popup = dictionaryPopupView
+        val params = dictionaryPopupParams
+        if (popup != null && params != null) {
+            try {
+                windowManager.addView(popup, params)
+            } catch (_: Exception) {
+                dictionaryPopupView = null
+                dictionaryPopupParams = null
+            }
+        }
+    }
+
+    /** Re-attaches the side tab + debug fab detached for a capture (no popup). */
+    private fun restoreSideTabAndDebugAfterCapture() {
         if (sideTabVisibleBeforeCapture) {
             showSideTab()
         }
         if (debugVisibleBeforeCapture) {
             showDebugFab()
         }
-        if (popupHiddenForScreenshot) {
-            popupHiddenForScreenshot = false
-            val popup = dictionaryPopupView
-            val params = dictionaryPopupParams
-            if (popup != null && params != null) {
+    }
+
+    /** Re-attaches what [hideOverlaysForScreenshotCapture] detached. */
+    private fun restoreOverlaysAfterScreenshotCapture() {
+        restoreSideTabAndDebugAfterCapture()
+        restorePopupAfterSelectionOverlay()
+    }
+
+    /** Whether an Anki screenshot should close the popup instead of hiding it. */
+    private fun closePopupForAnkiScreenshot(): Boolean =
+        prefs().getBoolean(KEY_POPUP_CLOSE_FOR_ANKI_SCREENSHOT, false)
+
+    /**
+     * Shows the source prompt overlay and suspends until the user confirms
+     * (returns the text, possibly blank) or cancels (returns null). Pre-filled
+     * with the last value when [AnkiSettings.sourceRememberLast] is on.
+     */
+    private suspend fun awaitSourceInput(): String? =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { mainHandler.post { dismissSourcePrompt() } }
+            mainHandler.post {
+                if (sourcePromptView != null) {
+                    cont.resume(null)
+                    return@post
+                }
+                val settings = app.ankiManager.settings.value
+                val initial = if (settings.sourceRememberLast) app.ankiManager.lastSource() else ""
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    // Focusable (no FLAG_NOT_FOCUSABLE) so the EditText can take
+                    // IME input; NOT_TOUCH_MODAL keeps touches outside the card
+                    // working. ADJUST_RESIZE/ALWAYS_VISIBLE pops the keyboard.
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                        android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                }
+                val view = SourcePromptView(this)
+                view.onCancel = { finishSourcePrompt(null) }
+                view.onSubmit = { text -> finishSourcePrompt(text) }
                 try {
-                    windowManager.addView(popup, params)
-                } catch (_: Exception) {
-                    // The window is gone; leave the popup dismissed.
-                    dictionaryPopupView = null
-                    dictionaryPopupParams = null
+                    windowManager.addView(view, params)
+                    sourcePromptView = view
+                    sourcePromptParams = params
+                    sourcePromptContinuation = cont
+                    view.prepare(initial)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to add source prompt", e)
+                    cont.resume(null)
                 }
             }
         }
+
+    /** Resolves a pending source prompt with [value] and tears the window down. */
+    private fun finishSourcePrompt(value: String?) {
+        val cont = sourcePromptContinuation
+        sourcePromptContinuation = null
+        dismissSourcePrompt()
+        if (cont != null && cont.isActive) cont.resume(value)
+    }
+
+    private fun dismissSourcePrompt() {
+        sourcePromptView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        sourcePromptView = null
+        sourcePromptParams = null
     }
 
     private fun cropToRect(frame: Bitmap, rect: Rect): Bitmap {
@@ -671,7 +818,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         val formatIndex: Int,
         val prior: AnkiButtonState?,
         val query: String,
-        val audio: Deferred<AudioManager.AnkiAudio?>
+        val audio: Deferred<AudioManager.AnkiAudio?>,
+        /**
+         * The passage with readings at capture time — kept here because the
+         * popup may be closed (and its furigana state cleared) before the card
+         * is created when the "close popup when screenshotting" option is on.
+         */
+        val sentenceWithFurigana: String
     )
 
     /**
@@ -703,13 +856,17 @@ class SideTabAccessibilityService : AccessibilityService() {
     /**
      * The annotated counterpart of the plain suffix starting at [plainAnchor],
      * i.e. what an Anki `{sentenceWithFurigana}` field should receive for the
-     * current lookup. Empty when the popup has no readings.
+     * current lookup. Empty when [sentence] is null or has no readings.
+     *
+     * Takes the sentence as a parameter rather than reading [popupFurigana]:
+     * callers need it *before* [showDictionaryPopup] stores that field, and
+     * after that call the field is the authoritative copy.
      *
      * Covers exactly the same characters as `popupPlainSentence.substring(
      * plainAnchor)`, so the two fields can be swapped freely.
      */
-    private fun furiganaSuffixAt(plainAnchor: Int): String {
-        val sentence = popupFurigana ?: return ""
+    private fun furiganaSuffixAt(sentence: FuriganaSentence?, plainAnchor: Int): String {
+        if (sentence == null || !sentence.hasFurigana) return ""
         return sentence.annotated.substring(
             sentence.annotatedIndexOf(plainAnchor.coerceIn(0, sentence.plain.length))
         )
@@ -722,10 +879,13 @@ class SideTabAccessibilityService : AccessibilityService() {
      * `sentenceWithFurigana` variable so the stock `{sentence}` marker stays
      * usable on the stock Yomitan template without the user having to edit it.
      */
-    private fun popupNoteContext(query: String) = AnkiNoteContext(
+    private fun popupNoteContext(
+        query: String,
+        sentenceWithFurigana: String = popupSentenceFurigana
+    ) = AnkiNoteContext(
         fullQuery = query,
         sentence = query,
-        sentenceWithFurigana = popupSentenceFurigana
+        sentenceWithFurigana = sentenceWithFurigana
     )
 
     /**
@@ -836,6 +996,19 @@ class SideTabAccessibilityService : AccessibilityService() {
         anchor: Rect?
     ) {
         dismissDictionaryPopup()
+
+        // Store the passage *after* the teardown above: `dismissDictionaryPopup`
+        // clears these fields (a popup without a passage owns none), so setting
+        // them before this call — as the OCR flow used to — left
+        // `popupPlainSentence` empty for the life of the popup, and every
+        // `scheduleLookup` guard (`anchor >= popupPlainSentence.length`)
+        // rejected the tap. Highlight and tap kept working; no lookup ran.
+        popupFurigana = sentence.takeIf { it.hasFurigana }
+        popupPlainSentence = sentence.plain
+        // Same teardown wiped the Anki `{sentenceWithFurigana}` payload, which
+        // `buildResultsHtml` had stored just before this call. Recompute it from
+        // the restored passage so the two never disagree.
+        popupSentenceFurigana = furiganaSuffixAt(popupFurigana, plainAnchor)
 
         val style = popupStyle()
         refreshScreenSizeCache()
@@ -1184,7 +1357,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // (-1 means the text was just edited and is awaiting an anchor).
                 val current = view.currentOcrAnchor()
                 if (current >= 0 && current != plainAnchor) return@launch
-                val page = buildResultsHtml(remainder, furiganaSuffixAt(plainAnchor))
+                val page = buildResultsHtml(remainder, furiganaSuffixAt(popupFurigana, plainAnchor))
                 view.replaceHtml(page.html)
                 view.showOcrWord(plainAnchor, page.matchedLength)
             } catch (e: Throwable) {
@@ -1241,11 +1414,26 @@ class SideTabAccessibilityService : AccessibilityService() {
                 format.icon,
                 addAnyway = null
             ))
+            val source = if (app.ankiManager.shouldPromptSource(inApp = false)) {
+                awaitSourceInput() ?: run {
+                    patchPopupAnki(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                        formatIndex,
+                        prior ?: AnkiButtonState(formatIndex, ButtonMode.UNKNOWN, false, null),
+                        format.name,
+                        format.icon,
+                        addAnyway = prior?.addAnyway
+                    ))
+                    return@launch
+                }
+            } else {
+                ""
+            }
+            if (source.isNotBlank()) app.ankiManager.rememberLastSource(source)
             try {
                 val result = app.ankiManager.addEntry(
                     entry,
                     formatIndex,
-                    popupNoteContext(query)
+                    popupNoteContext(query).copy(source = source)
                 )
                 completePopupAnkiAdd(entry, entryIndex, formatIndex, format, prior, result)
             } catch (e: Throwable) {
@@ -1343,11 +1531,16 @@ class SideTabAccessibilityService : AccessibilityService() {
         ))
         val audio = ocrScope.async { app.ankiManager.fetchAnkiAudio(entry) }
         pendingAnkiScreenshot = PendingPopupScreenshot(
-            entry, entryIndex, formatIndex, prior, popupQuery, audio
+            entry, entryIndex, formatIndex, prior, popupQuery, audio, popupSentenceFurigana
         )
+        // Hide the popup dictionary while the region picker is up so it never
+        // obscures the screen being captured (it is restored/closed after).
+        hidePopupForSelectionOverlay()
         showSelectionOverlay(
-            onConfirm = ::finishPopupScreenshotFlow,
-            onCancel = ::cancelPopupScreenshotFlow
+            onConfirm = { rect -> finishPopupScreenshotFlow(rect) },
+            onCancel = ::cancelPopupScreenshotFlow,
+            showFullScreenshotButton = true,
+            onFullScreenshot = { finishPopupScreenshotFlow(null) }
         )
     }
 
@@ -1357,29 +1550,37 @@ class SideTabAccessibilityService : AccessibilityService() {
         pendingAnkiScreenshot = null
         pending?.audio?.cancel()
         dismissSelectionOverlay()
-        if (pending != null) {
-            val format = app.ankiManager.settings.value.cardFormats
-                .getOrNull(pending.formatIndex) ?: return
-            val restored = if (pending.prior != null) {
-                com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                    pending.formatIndex, pending.prior, format.name, format.icon,
-                    addAnyway = pending.prior.addAnyway
-                )
-            } else {
-                com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                    pending.formatIndex,
-                    AnkiButtonState(pending.formatIndex, ButtonMode.UNKNOWN, false, null),
-                    format.name,
-                    format.icon,
-                    addAnyway = null
-                )
-            }
-            patchPopupAnki(pending.entry, pending.entryIndex, restored)
-        }
+        restorePopupAfterSelectionOverlay()
+        if (pending != null) restorePopupButton(pending)
     }
 
-    /** Region confirmed: capture, crop, encode, then create the card with audio+screenshot. */
-    private fun finishPopupScreenshotFlow(rect: Rect) {
+    /** Restores a pending popup add's button to its pre-tap state. */
+    private fun restorePopupButton(pending: PendingPopupScreenshot) {
+        val format = app.ankiManager.settings.value.cardFormats
+            .getOrNull(pending.formatIndex) ?: return
+        val restored = if (pending.prior != null) {
+            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                pending.formatIndex, pending.prior, format.name, format.icon,
+                addAnyway = pending.prior.addAnyway
+            )
+        } else {
+            com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                pending.formatIndex,
+                AnkiButtonState(pending.formatIndex, ButtonMode.UNKNOWN, false, null),
+                format.name,
+                format.icon,
+                addAnyway = null
+            )
+        }
+        patchPopupAnki(pending.entry, pending.entryIndex, restored)
+    }
+
+    /**
+     * Region ([rect], or null for a full-screen capture) confirmed: capture,
+     * crop, encode, restore/close the popup, then prompt for a source (when
+     * enabled) before creating the card with audio + screenshot.
+     */
+    private fun finishPopupScreenshotFlow(rect: Rect?) {
         val pending = pendingAnkiScreenshot
         pendingAnkiScreenshot = null
         if (pending == null) {
@@ -1387,13 +1588,15 @@ class SideTabAccessibilityService : AccessibilityService() {
             return
         }
         dismissSelectionOverlay()
-        hideOverlaysForScreenshotCapture()
         ocrScope.launch {
             var upload: ScreenshotUpload? = null
+            hideOverlaysForScreenshotCapture()
             try {
                 val frame = captureScreenFrame()
                 if (frame != null) {
-                    val crop = cropToScreenshot(frame, selectionToFrameRect(rect))
+                    val cropRect = rect?.let { selectionToFrameRect(it) }
+                        ?: Rect(0, 0, frame.width, frame.height)
+                    val crop = cropToScreenshot(frame, cropRect)
                     frame.recycle()
                     if (crop != null) {
                         val screenshotSettings = app.ankiManager.settings.value
@@ -1408,41 +1611,70 @@ class SideTabAccessibilityService : AccessibilityService() {
             } catch (e: Throwable) {
                 Log.e(TAG, "Screenshot capture failed", e)
             } finally {
-                restoreOverlaysAfterScreenshotCapture()
-            }
-            try {
-                // The audio download ran during the selection UI; awaiting it
-                // here only blocks when it outlasted the capture.
-                val audio = runCatching { pending.audio.await() }.getOrNull()
-                val format = app.ankiManager.settings.value.cardFormats
-                    .getOrNull(pending.formatIndex) ?: return@launch
-                val result = app.ankiManager.addEntry(
-                    pending.entry,
-                    pending.formatIndex,
-                    popupNoteContext(pending.query),
-                    prefetchedAudio = audio,
-                    screenshot = upload
-                )
-                completePopupAnkiAdd(
-                    pending.entry, pending.entryIndex, pending.formatIndex,
-                    format, pending.prior, result
-                )
-            } catch (e: Throwable) {
-                Log.e(TAG, "Anki add failed", e)
-                val format = app.ankiManager.settings.value.cardFormats
-                    .getOrNull(pending.formatIndex)
-                if (format != null) {
-                    patchPopupAnki(pending.entry, pending.entryIndex,
-                        com.du.mangajisho.anki.AnkiButtonRenderer.Button(
-                            pending.formatIndex,
-                            pending.prior ?: AnkiButtonState(pending.formatIndex, ButtonMode.UNKNOWN, false, null),
-                            format.name,
-                            format.icon,
-                            addAnyway = pending.prior?.addAnyway
-                        ))
+                if (closePopupForAnkiScreenshot()) {
+                    // Close the dictionary instead of restoring it.
+                    dismissDictionaryPopup()
+                    restoreSideTabAndDebugAfterCapture()
+                } else {
+                    restoreOverlaysAfterScreenshotCapture()
                 }
-                toast("Anki add failed: ${e.message ?: "unknown error"}")
             }
+            proceedPopupAdd(pending, upload)
+        }
+    }
+
+    /**
+     * After the (optional) screenshot step: prompt for a source when enabled,
+     * then create the card with the audio that downloaded while the selection
+     * UI was open. A cancelled source prompt aborts the add and restores the
+     * pre-tap button.
+     */
+    private suspend fun proceedPopupAdd(
+        pending: PendingPopupScreenshot,
+        upload: ScreenshotUpload?
+    ) {
+        val source = if (app.ankiManager.shouldPromptSource(inApp = false)) {
+            awaitSourceInput() ?: run {
+                restorePopupButton(pending)
+                return
+            }
+        } else {
+            ""
+        }
+        if (source.isNotBlank()) app.ankiManager.rememberLastSource(source)
+        try {
+            // The audio download ran during the selection UI; awaiting it here
+            // only blocks when it outlasted the capture.
+            val audio = runCatching { pending.audio.await() }.getOrNull()
+            val format = app.ankiManager.settings.value.cardFormats
+                .getOrNull(pending.formatIndex) ?: return
+            val result = app.ankiManager.addEntry(
+                pending.entry,
+                pending.formatIndex,
+                popupNoteContext(pending.query, pending.sentenceWithFurigana)
+                    .copy(source = source),
+                prefetchedAudio = audio,
+                screenshot = upload
+            )
+            completePopupAnkiAdd(
+                pending.entry, pending.entryIndex, pending.formatIndex,
+                format, pending.prior, result
+            )
+        } catch (e: Throwable) {
+            Log.e(TAG, "Anki add failed", e)
+            val format = app.ankiManager.settings.value.cardFormats
+                .getOrNull(pending.formatIndex)
+            if (format != null) {
+                patchPopupAnki(pending.entry, pending.entryIndex,
+                    com.du.mangajisho.anki.AnkiButtonRenderer.Button(
+                        pending.formatIndex,
+                        pending.prior ?: AnkiButtonState(pending.formatIndex, ButtonMode.UNKNOWN, false, null),
+                        format.name,
+                        format.icon,
+                        addAnyway = pending.prior?.addAnyway
+                    ))
+            }
+            toast("Anki add failed: ${e.message ?: "unknown error"}")
         }
     }
 
@@ -1660,6 +1892,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         selectionOverlayParams = null
         selectionOverlayHidden = false
         sideTabView?.setMode(SideTabView.Mode.OCR)
+        restoreSideTabAfterOverlay()
     }
 
     // -----------------------------------------------------------------------
@@ -2200,6 +2433,11 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
         const val KEY_POPUP_STYLE = "popup_style"
         const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
+        /**
+         * When true, capturing a screenshot for an Anki add closes the popup
+         * outright instead of hiding it (and restoring it after the add).
+         */
+        const val KEY_POPUP_CLOSE_FOR_ANKI_SCREENSHOT = "popup_close_for_anki_screenshot"
         /** When false, lowering the sheet resizes but never enters the hidden state. */
         const val KEY_POPUP_DRAG_HIDE = "popup_drag_hide"
         /** Remembered bottom-sheet height / floating size (fractions of the screen). */

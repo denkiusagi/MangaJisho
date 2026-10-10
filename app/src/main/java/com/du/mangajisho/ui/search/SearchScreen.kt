@@ -2,6 +2,7 @@ package com.du.mangajisho.ui.search
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
 import android.webkit.WebView
 import androidx.compose.foundation.background
@@ -19,12 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -104,6 +108,10 @@ fun SearchScreen(
     val screenshotRequest by viewModel.screenshotRequest.collectAsState()
     var captureHiding by remember { mutableStateOf(false) }
     LaunchedEffect(screenshotRequest) { captureHiding = false }
+
+    // Source prompt (after the screenshot step): a small dialog asking for a
+    // free-text source stored in the `{source}` field.
+    val sourceRequest by viewModel.sourceRequest.collectAsState()
 
     Box(modifier.fillMaxSize()) {
     Scaffold(
@@ -292,26 +300,59 @@ fun SearchScreen(
         // Region picker for Anki `{screenshot}` adds (in-app prompt toggle):
         // sits above everything while a request is pending.
         if (screenshotRequest != null && !captureHiding) {
+            fun capture(rect: Rect) {
+                scope.launch {
+                    captureHiding = true
+                    // Let the overlay leave the composition so the copy
+                    // captures the clean window underneath.
+                    withFrameNanos { }
+                    val bitmap = if (activity != null) {
+                        captureWindowRegion(activity, rect)
+                    } else {
+                        null
+                    }
+                    if (bitmap != null) {
+                        viewModel.onScreenshotCaptured(bitmap)
+                    } else {
+                        viewModel.onScreenshotFailed()
+                    }
+                }
+            }
             AnkiScreenshotOverlay(
-                onConfirm = { rect ->
-                    scope.launch {
-                        captureHiding = true
-                        // Let the overlay leave the composition so the copy
-                        // captures the clean window underneath.
-                        withFrameNanos { }
-                        val bitmap = if (activity != null) {
-                            captureWindowRegion(activity, rect)
-                        } else {
-                            null
-                        }
-                        if (bitmap != null) {
-                            viewModel.onScreenshotCaptured(bitmap)
-                        } else {
-                            viewModel.onScreenshotFailed()
-                        }
+                onConfirm = { rect -> capture(rect) },
+                onCancel = { viewModel.onScreenshotCancelled() },
+                // Full-screen button: copy the whole window (clamped inside).
+                onFullScreenshot = { capture(Rect(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)) }
+            )
+        }
+
+        // Source prompt: a dialog between the screenshot step and the add.
+        val request = sourceRequest
+        if (request != null) {
+            var sourceText by remember(request) { mutableStateOf(request.initial) }
+            AlertDialog(
+                onDismissRequest = { viewModel.onSourceCancelled() },
+                title = { Text("Source") },
+                text = {
+                    OutlinedTextField(
+                        value = sourceText,
+                        onValueChange = { sourceText = it },
+                        label = { Text("Source") },
+                        placeholder = { Text("Book, chapter, episode…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.onSourceSubmitted(sourceText) }) {
+                        Text("Add")
                     }
                 },
-                onCancel = { viewModel.onScreenshotCancelled() }
+                dismissButton = {
+                    TextButton(onClick = { viewModel.onSourceCancelled() }) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
     }

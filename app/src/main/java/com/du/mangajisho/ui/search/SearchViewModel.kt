@@ -114,6 +114,18 @@ class SearchViewModel(
     private var pendingScreenshotPrior: AnkiButtonState? = null
     private var pendingScreenshotAudio: Deferred<AudioManager.AnkiAudio?>? = null
 
+    /**
+     * Source prompt (source step of an add, after the screenshot step):
+     * non-null while the dialog is up. The Screen renders it and reports the
+     * entered text or a cancellation back through
+     * [onSourceSubmitted]/[onSourceCancelled].
+     */
+    private val _sourceRequest = MutableStateFlow<InAppSourceRequest?>(null)
+    val sourceRequest: StateFlow<InAppSourceRequest?> = _sourceRequest.asStateFlow()
+
+    /** The in-flight add waiting on the (optional) source prompt. */
+    private var pendingInAppAdd: PendingInAppAdd? = null
+
     /** Previous queries from followed dictionary links (for the back button). */
     private val queryHistory = ArrayDeque<String>()
 
@@ -453,12 +465,73 @@ fun loadDictionaries() {
                 format.icon,
                 addAnyway = null
             ), onPatch)
-            val result = ankiManager.addEntry(
-                entry,
-                formatIndex,
-                AnkiNoteContext(fullQuery = query, sentence = query)
+            if (pendingInAppAdd != null || _sourceRequest.value != null) return@launch
+            val audio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry) }
+            beginInAppSourceOrAdd(
+                PendingInAppAdd(
+                    entry, entryIndex, formatIndex, query, prior, onPatch, audio, null
+                )
             )
-            finishAnkiAdd(entry, entryIndex, formatIndex, format, prior, onPatch, result)
+        }
+    }
+
+    /**
+     * Source step of an in-app add (after the screenshot step): prompts for a
+     * source when enabled, otherwise adds straight away. Runs on the main
+     * thread (ViewModel scope).
+     */
+    private fun beginInAppSourceOrAdd(add: PendingInAppAdd) {
+        if (ankiManager.shouldPromptSource(inApp = true)) {
+            pendingInAppAdd = add
+            val initial = if (ankiManager.settings.value.sourceRememberLast) {
+                ankiManager.lastSource()
+            } else {
+                ""
+            }
+            _sourceRequest.value = InAppSourceRequest(initial)
+        } else {
+            performInAppAdd(add, "")
+        }
+    }
+
+    /** The source dialog was confirmed: remember + add. */
+    fun onSourceSubmitted(value: String) {
+        val add = pendingInAppAdd
+        _sourceRequest.value = null
+        pendingInAppAdd = null
+        if (add == null) return
+        if (value.isNotBlank()) ankiManager.rememberLastSource(value)
+        performInAppAdd(add, value)
+    }
+
+    /** The source dialog was cancelled: abort the add and restore the button. */
+    fun onSourceCancelled() {
+        val add = pendingInAppAdd
+        _sourceRequest.value = null
+        pendingInAppAdd = null
+        if (add == null) return
+        add.audio?.cancel()
+        val format = ankiManager.settings.value.cardFormats.getOrNull(add.formatIndex) ?: return
+        restoreAnkiCell(add.entry, add.entryIndex, add.formatIndex, format, add.prior, add.onPatch)
+    }
+
+    /** Creates the card with the (awaited) audio, screenshot and source. */
+    private fun performInAppAdd(add: PendingInAppAdd, source: String) {
+        viewModelScope.launch {
+            val audio = runCatching { add.audio?.await() }.getOrNull()
+            val format = ankiManager.settings.value.cardFormats.getOrNull(add.formatIndex)
+                ?: return@launch
+            val result = ankiManager.addEntry(
+                add.entry,
+                add.formatIndex,
+                AnkiNoteContext(fullQuery = add.query, sentence = add.query).copy(source = source),
+                prefetchedAudio = audio,
+                screenshot = add.screenshot
+            )
+            finishAnkiAdd(
+                add.entry, add.entryIndex, add.formatIndex, format,
+                add.prior, add.onPatch, result
+            )
         }
     }
 
@@ -489,8 +562,6 @@ fun loadDictionaries() {
         pendingScreenshotAudio = null
         val entry = _uiState.value.results.getOrNull(pending.entryIndex) ?: return
         val query = _uiState.value.query
-        val format = ankiManager.settings.value.cardFormats.getOrNull(pending.formatIndex)
-            ?: return
         if (onPatch == null) return
         viewModelScope.launch {
             val screenshot = if (bitmap != null) {
@@ -505,15 +576,12 @@ fun loadDictionaries() {
             } else {
                 null
             }
-            val audio = runCatching { audioDeferred?.await() }.getOrNull()
-            val result = ankiManager.addEntry(
-                entry,
-                pending.formatIndex,
-                AnkiNoteContext(fullQuery = query, sentence = query),
-                prefetchedAudio = audio,
-                screenshot = screenshot
+            beginInAppSourceOrAdd(
+                PendingInAppAdd(
+                    entry, pending.entryIndex, pending.formatIndex, query,
+                    prior, onPatch, audioDeferred, screenshot
+                )
             )
-            finishAnkiAdd(entry, pending.entryIndex, pending.formatIndex, format, prior, onPatch, result)
         }
     }
 
@@ -637,3 +705,18 @@ data class PendingInAppScreenshot(
     val entryIndex: Int,
     val formatIndex: Int
 )
+
+/** In-app add waiting on the (optional) source prompt / card creation. */
+data class PendingInAppAdd(
+    val entry: LookupResult,
+    val entryIndex: Int,
+    val formatIndex: Int,
+    val query: String,
+    val prior: AnkiButtonState?,
+    val onPatch: (com.du.mangajisho.anki.AnkiButtonRenderer.Button) -> Unit,
+    val audio: Deferred<AudioManager.AnkiAudio?>?,
+    val screenshot: com.du.mangajisho.anki.ScreenshotUpload?
+)
+
+/** Source prompt request for the in-app add flow. */
+data class InAppSourceRequest(val initial: String)

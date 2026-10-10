@@ -133,5 +133,11 @@ data class AnkiNoteContext(
      */
     val sentenceWithFurigana: String = "",
     val documentTitle: String = "MangaJisho",
-    val url: String = ""
+    val url: String = "",
+    /**
+     * Free-text source entered by the user in the add prompt (book, chapter,
+     * episode, …), exposed to templates as `{source}`. Empty = no prompt /
+     * accepted blank.
+     */
+    val source: String = ""
 )

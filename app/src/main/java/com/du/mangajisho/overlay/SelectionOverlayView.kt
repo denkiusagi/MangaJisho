@@ -21,10 +21,20 @@ class SelectionOverlayView(context: Context) : View(context) {
     var onConfirm: ((Rect) -> Unit)? = null
 
     /**
+     * Invoked by the full-screen button (left of the close X): take a
+     * full-screen capture instead of a region. Shown only when
+     * [showFullScreenshotButton] is set (the Anki card-screenshot overlay).
+     */
+    var onFullScreenshot: (() -> Unit)? = null
+
+    /**
      * When false, no Confirm button is drawn and releasing a valid drag
      * calls [onConfirm] immediately.
      */
     var showConfirmButton: Boolean = true
+
+    /** When true, draw the full-screen capture button next to the close X. */
+    var showFullScreenshotButton: Boolean = false
 
     /**
      * When true (and [showConfirmButton] is true), a quick tap outside the
@@ -84,6 +94,7 @@ class SelectionOverlayView(context: Context) : View(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private val closeBtnRect = RectF()
+    private val fullBtnRect = RectF()
     private val confirmBtnRect = RectF()
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -93,6 +104,9 @@ class SelectionOverlayView(context: Context) : View(context) {
             width - btnSize - dp(16f), dp(16f),
             width - dp(16f), dp(16f) + btnSize
         )
+        // Full-screen capture button sits immediately left of the close X.
+        val fullRight = closeBtnRect.left - dp(12f)
+        fullBtnRect.set(fullRight - btnSize, dp(16f), fullRight, dp(16f) + btnSize)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -138,6 +152,26 @@ class SelectionOverlayView(context: Context) : View(context) {
         val pad = dp(12f)
         canvas.drawLine(cb.left + pad, cb.top + pad, cb.right - pad, cb.bottom - pad, buttonFgPaint)
         canvas.drawLine(cb.right - pad, cb.top + pad, cb.left + pad, cb.bottom - pad, buttonFgPaint)
+
+        if (showFullScreenshotButton) {
+            val fb = fullBtnRect
+            canvas.drawCircle(fb.centerX(), fb.centerY(), fb.width() / 2f, buttonBgPaint)
+            // Four corner brackets = "capture the whole screen".
+            val inset = dp(11f)
+            val arm = dp(6f)
+            val l = fb.left + inset
+            val t = fb.top + inset
+            val r = fb.right - inset
+            val b = fb.bottom - inset
+            canvas.drawLine(l, t, l + arm, t, buttonFgPaint)
+            canvas.drawLine(l, t, l, t + arm, buttonFgPaint)
+            canvas.drawLine(r, t, r - arm, t, buttonFgPaint)
+            canvas.drawLine(r, t, r, t + arm, buttonFgPaint)
+            canvas.drawLine(l, b, l + arm, b, buttonFgPaint)
+            canvas.drawLine(l, b, l, b - arm, buttonFgPaint)
+            canvas.drawLine(r, b, r - arm, b, buttonFgPaint)
+            canvas.drawLine(r, b, r, b - arm, buttonFgPaint)
+        }
     }
 
     private fun drawHandles(canvas: Canvas, r: RectF) {
@@ -179,6 +213,10 @@ class SelectionOverlayView(context: Context) : View(context) {
         val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (showFullScreenshotButton && fullBtnRect.contains(x, y)) {
+                    onFullScreenshot?.invoke()
+                    return true
+                }
                 if (closeBtnRect.contains(x, y)) {
                     onCancel?.invoke()
                     return true

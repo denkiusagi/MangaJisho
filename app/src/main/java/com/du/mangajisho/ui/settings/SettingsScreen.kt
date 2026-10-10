@@ -1049,6 +1049,13 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
     var resizeLocked by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, false))
     }
+    var closeForAnkiScreenshot by remember {
+        mutableStateOf(
+            prefs.getBoolean(
+                SideTabAccessibilityService.KEY_POPUP_CLOSE_FOR_ANKI_SCREENSHOT, false
+            )
+        )
+    }
     val options = listOf(
         SideTabAccessibilityService.POPUP_STYLE_FLOATING to Pair(
             "Floating window",
@@ -1113,6 +1120,22 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     dragHide = enabled
                     prefs.edit()
                         .putBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, enabled)
+                        .apply()
+                }
+            )
+            PreferenceGroupHeader("Anki screenshots")
+            SwitchPreferenceRow(
+                title = "Close popup when screenshotting",
+                subtitle = "Close the dictionary instead of hiding it while picking a " +
+                    "region for an Anki card, and don't restore it afterwards",
+                checked = closeForAnkiScreenshot,
+                onCheckedChange = { enabled ->
+                    closeForAnkiScreenshot = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_POPUP_CLOSE_FOR_ANKI_SCREENSHOT,
+                            enabled
+                        )
                         .apply()
                 }
             )

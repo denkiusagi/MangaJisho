@@ -341,11 +341,15 @@ suspend fun buildTemplateData(
         // without them leaking into `{sentence}`.
         "sentence" to sentence,
         "sentenceWithFurigana" to sentenceWithFurigana,
+        // App-specific (not a Yomitan variable): the user-entered source from
+        // the add prompt, so a card format can render `{source}`.
+        "source" to context.source,
         "context" to mapOf(
             "query" to context.fullQuery,
             "fullQuery" to context.fullQuery,
             "sentence" to sentence,
             "sentenceWithFurigana" to sentenceWithFurigana,
+            "source" to context.source,
             "document" to mapOf("title" to context.documentTitle)
         ),
         "media" to mapOf(

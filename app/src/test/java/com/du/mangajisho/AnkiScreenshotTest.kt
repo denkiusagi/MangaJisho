@@ -280,6 +280,60 @@ class AnkiScreenshotTest {
     }
 
     @Test
+    fun sourceTogglesRoundTrip() {
+        val settings = AnkiSettings(
+            sourcePromptEnabled = true,
+            sourcePromptInApp = true,
+            sourcePromptInPopup = true,
+            sourceRememberLast = true
+        )
+        val restored = AnkiSettings.fromJson(settings.toJson().toString())
+        assertTrue(restored.sourcePromptEnabled)
+        assertTrue(restored.sourcePromptInApp)
+        assertTrue(restored.sourcePromptInPopup)
+        assertTrue(restored.sourceRememberLast)
+    }
+
+    @Test
+    fun sourceTogglesDefaultOffAndGateHosts() {
+        val defaults = AnkiSettings.fromJson(AnkiSettings().toJson().toString())
+        assertFalse(defaults.sourcePromptEnabled)
+        assertFalse(defaults.shouldPromptSource(inApp = true))
+        assertFalse(defaults.shouldPromptSource(inApp = false))
+        // Legacy payloads without the keys parse as off.
+        val legacy = AnkiSettings.fromJson("""{"enable":true}""")
+        assertFalse(legacy.sourcePromptEnabled)
+        // The master toggle gates both hosts.
+        val masterOnly = AnkiSettings(sourcePromptEnabled = true)
+        assertFalse(masterOnly.shouldPromptSource(inApp = true))
+        assertFalse(masterOnly.shouldPromptSource(inApp = false))
+        val inApp = AnkiSettings(sourcePromptEnabled = true, sourcePromptInApp = true)
+        assertTrue(inApp.shouldPromptSource(inApp = true))
+        assertFalse(inApp.shouldPromptSource(inApp = false))
+    }
+
+    @Test
+    fun sourceMarkerRendersFromContext() = runBlocking {
+        val build = buildTemplateData(
+            entry(),
+            AnkiNoteContext(fullQuery = "猫", source = "My Book Ch. 3")
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue(errors.isEmpty())
+        assertEquals("My Book Ch. 3", out)
+    }
+
+    @Test
+    fun sourceMarkerEmptyWithoutValue() = runBlocking {
+        val build = buildTemplateData(entry(), AnkiNoteContext(fullQuery = "猫"))
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue(errors.isEmpty())
+        assertEquals("", out)
+    }
+
+    @Test
     fun cardListSwipeSettingsRoundTrip() {
         val settings = AnkiSettings(
             swipeLeftAction = com.du.mangajisho.anki.AnkiSwipeAction.NONE,

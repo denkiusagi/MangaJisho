@@ -28,10 +28,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 fun AnkiScreenshotOverlay(
     onConfirm: (Rect) -> Unit,
     onCancel: () -> Unit,
+    onFullScreenshot: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val latestConfirm = rememberUpdatedState(onConfirm)
     val latestCancel = rememberUpdatedState(onCancel)
+    val latestFull = rememberUpdatedState(onFullScreenshot)
     Box(modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
@@ -46,11 +48,13 @@ fun AnkiScreenshotOverlay(
                     tapOutsideToClose = prefs.getBoolean(
                         SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE, false
                     )
+                    showFullScreenshotButton = true
                 }
             },
             update = { view ->
                 view.onCancel = { latestCancel.value() }
                 view.onConfirm = { latestConfirm.value(it) }
+                view.onFullScreenshot = { latestFull.value() }
             },
             modifier = Modifier.fillMaxSize()
         )

@@ -38,6 +38,21 @@ data class AnkiSettings(
     val screenshotPromptInApp: Boolean = false,
     val screenshotPromptInPopup: Boolean = false,
     /**
+     * Prompt the user for a free-text "source" when adding an expression,
+     * exposed to card templates as `{source}`. Master [sourcePromptEnabled]
+     * switch plus per-host toggles (in-app dictionary page / floating popup),
+     * mirroring the screenshot prompt. It runs after the screenshot step.
+     */
+    val sourcePromptEnabled: Boolean = false,
+    val sourcePromptInApp: Boolean = false,
+    val sourcePromptInPopup: Boolean = false,
+    /**
+     * When on, the source prompt opens pre-filled with the last value the user
+     * entered (so a run of cards from the same source is one tap to accept);
+     * the user can still clear and type a new one.
+     */
+    val sourceRememberLast: Boolean = false,
+    /**
      * Anki tab list behaviour: which action (if any) each swipe direction
      * performs, and whether a deletion first asks for confirmation (on the
      * swiped row or in a dialog for the detail screen's delete button).
@@ -65,6 +80,15 @@ data class AnkiSettings(
         } else {
             format.fields[fieldName]?.overwriteMode ?: OverwriteMode.OVERWRITE
         }
+
+    /**
+     * True when an add from [inApp] (in-app dictionary page) or not (floating
+     * popup) should prompt for a source before creating the card. The master
+     * toggle gates both hosts.
+     */
+    fun shouldPromptSource(inApp: Boolean): Boolean =
+        sourcePromptEnabled && (if (inApp) sourcePromptInApp else sourcePromptInPopup)
+
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("schemaVersion", CURRENT_SCHEMA_VERSION)
@@ -87,6 +111,10 @@ data class AnkiSettings(
         o.put("screenshotQuality", screenshotQuality)
         o.put("screenshotPromptInApp", screenshotPromptInApp)
         o.put("screenshotPromptInPopup", screenshotPromptInPopup)
+        o.put("sourcePromptEnabled", sourcePromptEnabled)
+        o.put("sourcePromptInApp", sourcePromptInApp)
+        o.put("sourcePromptInPopup", sourcePromptInPopup)
+        o.put("sourceRememberLast", sourceRememberLast)
         o.put("swipeLeftAction", swipeLeftAction.name)
         o.put("swipeRightAction", swipeRightAction.name)
         o.put("confirmDelete", confirmDelete)
@@ -230,6 +258,10 @@ data class AnkiSettings(
                 screenshotQuality = o.optInt("screenshotQuality", 92),
                 screenshotPromptInApp = o.optBoolean("screenshotPromptInApp", false),
                 screenshotPromptInPopup = o.optBoolean("screenshotPromptInPopup", false),
+                sourcePromptEnabled = o.optBoolean("sourcePromptEnabled", false),
+                sourcePromptInApp = o.optBoolean("sourcePromptInApp", false),
+                sourcePromptInPopup = o.optBoolean("sourcePromptInPopup", false),
+                sourceRememberLast = o.optBoolean("sourceRememberLast", false),
                 swipeLeftAction = if (o.has("swipeLeftAction")) {
                     enumOf(
                         o.optString("swipeLeftAction", "DELETE"),
