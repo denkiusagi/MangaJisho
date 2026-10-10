@@ -218,6 +218,36 @@
     {{~#if source}}{{{source}}}{{/if~}}
 {{/inline}}
 
+{{! App-specific: read from the manga reader's UI via the accessibility tree.
+     The parts are separate variables so a card format can lay them out however
+     it likes, e.g. one source field built from manga-title, chapter-number and
+     page. Do not write handlebars expressions inside this comment: a comment
+     ends at the first closing brace pair, so the rest would be parsed as
+     template text and leak into every field. }}
+{{#*inline "manga-title"}}
+    {{~#if mangaTitle}}{{{mangaTitle}}}{{/if~}}
+{{/inline}}
+
+{{#*inline "chapter-number"}}
+    {{~#if chapterNumber}}{{{chapterNumber}}}{{/if~}}
+{{/inline}}
+
+{{#*inline "chapter-name"}}
+    {{~#if chapterName}}{{{chapterName}}}{{/if~}}
+{{/inline}}
+
+{{#*inline "page"}}
+    {{~#if page}}{{{page}}}{{/if~}}
+{{/inline}}
+
+{{#*inline "page-count"}}
+    {{~#if pageCount}}{{{pageCount}}}{{/if~}}
+{{/inline}}
+
+{{#*inline "reader-app"}}
+    {{~#if readerApp}}{{{readerApp}}}{{/if~}}
+{{/inline}}
+
 {{#*inline "cloze-prefix"}}
     {{~#if definition.cloze}}{{{definition.cloze.prefix}}}{{/if~}}
 {{/inline}}

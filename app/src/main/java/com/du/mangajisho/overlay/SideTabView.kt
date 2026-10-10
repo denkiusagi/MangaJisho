@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -41,6 +42,15 @@ class SideTabView @JvmOverloads constructor(
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
 
+    /**
+     * Fired when the handle is held down without moving (source detection).
+     *
+     * Delivered through a posted runnable rather than a GestureDetector so it
+     * composes with the manual tap/drag discrimination below instead of
+     * competing with it — a long press that turns into a drag must not also fire.
+     */
+    var onLongPress: (() -> Unit)? = null
+
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var onRightEdge = true
@@ -60,7 +70,14 @@ class SideTabView @JvmOverloads constructor(
     private var downRawX = 0f
     private var downRawY = 0f
     private var dragging = false
+    private var longPressed = false
     private var mode = Mode.OCR
+
+    private val longPressRunnable = Runnable {
+        longPressed = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onLongPress?.invoke()
+    }
 
     /** Switches the glyph (OCR viewfinder vs eye / eye-crossed toggle). */
     fun setMode(mode: Mode) {
@@ -179,6 +196,8 @@ class SideTabView @JvmOverloads constructor(
                 downRawX = event.rawX
                 downRawY = event.rawY
                 dragging = false
+                longPressed = false
+                postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 return true
             }
 
@@ -189,6 +208,7 @@ class SideTabView @JvmOverloads constructor(
                     (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)
                 ) {
                     dragging = true
+                    removeCallbacks(longPressRunnable)
                 }
                 if (dragging) {
                     onDrag?.invoke(deltaX, deltaY)
@@ -197,15 +217,21 @@ class SideTabView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
                 if (dragging) {
                     onDragEnd?.invoke()
-                } else {
+                } else if (!longPressed) {
                     onTap?.invoke()
                 }
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPressRunnable)
+        super.onDetachedFromWindow()
     }
 
     companion object {

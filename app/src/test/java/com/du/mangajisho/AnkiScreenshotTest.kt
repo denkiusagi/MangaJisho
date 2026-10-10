@@ -333,6 +333,98 @@ class AnkiScreenshotTest {
         assertEquals("", out)
     }
 
+    /**
+     * The one-line source a card format is meant to build out of the detected
+     * values. This is the whole point of exposing them separately, so it is
+     * pinned end to end: context -> template data -> handlebars.
+     */
+    @Test
+    fun mangaSourceVariablesRenderIntoOneLine() = runBlocking {
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField(
+            "{mangaTitle} Ch.{chapterNumber} p.{page}/{pageCount} ({readerApp})",
+            defaultSource(),
+            build,
+            errors
+        )
+        assertTrue(errors.isEmpty())
+        assertEquals("Kagura Bachi Ch.134 p.8/16 (Komikku)", out)
+    }
+
+    @Test
+    fun mangaSourceKebabMarkersRenderTheSameParts() = runBlocking {
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField(
+            "{manga-title}|{chapter-number}|{chapter-name}|{page}|{page-count}|{reader-app}",
+            defaultSource(),
+            build,
+            errors
+        )
+        assertTrue(errors.isEmpty())
+        assertEquals("Kagura Bachi|134|Back to the port|8|16|Komikku", out)
+    }
+
+    /** Nothing detected (a non-reader app, or the integration turned off). */
+    @Test
+    fun mangaSourceMarkersAreEmptyWithoutADetection() = runBlocking {
+        val build = buildTemplateData(entry(), AnkiNoteContext(fullQuery = "x"))
+        val errors = mutableListOf<String>()
+        val out = engine.renderField(
+            "{manga-title}|{chapter-number}|{page}",
+            defaultSource(),
+            build,
+            errors
+        )
+        assertTrue(errors.isEmpty())
+        assertEquals("||", out)
+    }
+
+    /**
+     * Regression: a user who pasted the default template *before* the source
+     * markers existed has no `manga-title` partial in it, and every card came
+     * out as `{manga-title-render-error} Ch.{chapter-number-render-error}`.
+     * App-owned markers are now defined by the engine, not by the template
+     * asset, so they resolve against any template.
+     */
+    @Test
+    fun appMarkersResolveAgainstATemplateThatPredatesThem() = runBlocking {
+        // A hand-written template with no partials at all.
+        val bare = "{{#*inline \"expression\"}}{{definition.expression}}{{/inline}}"
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField(
+            "{manga-title} Ch.{chapter-number} p.{page}",
+            bare,
+            build,
+            errors
+        )
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi Ch.134 p.8", out)
+    }
+
+    /** A user's own definition of an app marker still wins over the built-in. */
+    @Test
+    fun aUserPartialCanOverrideAnAppMarker() = runBlocking {
+        val custom = "{{#*inline \"source\"}}OVERRIDDEN{{/inline}}"
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", custom, build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("OVERRIDDEN", out)
+    }
+
+    private fun detectedContext() = AnkiNoteContext(
+        fullQuery = "x",
+        mangaTitle = "Kagura Bachi",
+        chapterNumber = "134",
+        chapterName = "Back to the port",
+        page = 8,
+        pageCount = 16,
+        readerApp = "Komikku"
+    )
+
     @Test
     fun cardListSwipeSettingsRoundTrip() {
         val settings = AnkiSettings(

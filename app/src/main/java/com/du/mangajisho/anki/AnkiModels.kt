@@ -156,5 +156,34 @@ data class AnkiNoteContext(
      * episode, …), exposed to templates as `{source}`. Empty = no prompt /
      * accepted blank.
      */
-    val source: String = ""
+    val source: String = "",
+    /**
+     * Series title read out of the app the lookup came from ("Kagura Bachi"),
+     * by [com.du.mangajisho.source.SourceManager] through the
+     * accessibility node tree — no OCR. Exposed to templates as
+     * `{{mangaTitle}}` / `{manga-title}`.
+     */
+    val mangaTitle: String = "",
+    /**
+     * Chapter number exactly as the reader shows it, without a "Ch." prefix
+     * ("134"). Exposed as `{{chapterNumber}}` / `{chapter-number}`.
+     */
+    val chapterNumber: String = "",
+    /**
+     * Chapter title, for readers that show one ("Back to the port town").
+     * Exposed as `{{chapterName}}` / `{chapter-name}`.
+     */
+    val chapterName: String = "",
+    /**
+     * Page currently shown, 0 when the reader did not say. Exposed as
+     * `{{page}}` / `{page}`. A template can build its own one-line source with
+     * `{{mangaTitle}} Ch.{{chapterNumber}} p.{{page}}`.
+     */
+    val page: Int = 0,
+    /**
+     * Total pages in the chapter, 0 when unknown. Exposed as `{{pageCount}}`.
+     */
+    val pageCount: Int = 0,
+    /** Reader app the source came from ("Komikku"), for templates that want it. */
+    val readerApp: String = ""
 )

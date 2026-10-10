@@ -344,12 +344,29 @@ suspend fun buildTemplateData(
         // App-specific (not a Yomitan variable): the user-entered source from
         // the add prompt, so a card format can render `{source}`.
         "source" to context.source,
+        // App-specific: the series/chapter/page read out of the app the lookup
+        // came from (accessibility node tree, no OCR). Kept as separate
+        // variables rather than one pre-joined string so a card format can lay
+        // them out however it likes — e.g. one `{source}` field holding
+        // `{{mangaTitle}} Ch.{{chapterNumber}} p.{{page}}`.
+        "mangaTitle" to context.mangaTitle,
+        "chapterNumber" to context.chapterNumber,
+        "chapterName" to context.chapterName,
+        "page" to context.page,
+        "pageCount" to context.pageCount,
+        "readerApp" to context.readerApp,
         "context" to mapOf(
             "query" to context.fullQuery,
             "fullQuery" to context.fullQuery,
             "sentence" to sentence,
             "sentenceWithFurigana" to sentenceWithFurigana,
             "source" to context.source,
+            "mangaTitle" to context.mangaTitle,
+            "chapterNumber" to context.chapterNumber,
+            "chapterName" to context.chapterName,
+            "page" to context.page,
+            "pageCount" to context.pageCount,
+            "readerApp" to context.readerApp,
             "document" to mapOf("title" to context.documentTitle)
         ),
         "media" to mapOf(

@@ -44,6 +44,9 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
@@ -114,6 +117,7 @@ import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
 import com.du.mangajisho.overlay.SideTabAccessibilityService
+import com.du.mangajisho.source.MangaSourceInfo
 import com.du.mangajisho.overlay.SideTabView
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
@@ -174,6 +178,11 @@ private enum class SettingsCategory(
         "Audio",
         "Pronunciation audio sources and their priority",
         Icons.Filled.VolumeUp
+    ),
+    INTEGRATIONS(
+        "Integrations",
+        "Read the manga and chapter from reader apps",
+        Icons.Filled.Extension
     ),
     // Debug-only: hidden from the list in non-debuggable builds.
     DEBUG(
@@ -237,6 +246,7 @@ fun SettingsScreen(
             SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
             SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
             SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
+            SettingsCategory.INTEGRATIONS -> IntegrationsScreen(onBack = goBack)
             // Unreachable in release builds (no entry shown); fall back to root.
             SettingsCategory.DEBUG -> if (debuggable) {
                 DebugSettingsScreen(onBack = goBack)
@@ -1849,6 +1859,139 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
  * use the first enabled source that has a recording.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+/** What the "Detect now" button last found (or why it found nothing). */
+private sealed interface SourceProbeState {
+    data object Idle : SourceProbeState
+    data object Running : SourceProbeState
+    data class Done(val info: MangaSourceInfo?) : SourceProbeState
+}
+
+/**
+ * Settings → Integrations: the reader apps we can read a manga title, chapter
+ * and page from, plus a live "detect now" so a reader can be verified without
+ * running a whole OCR lookup.
+ *
+ * The enable state lives on [SourceManager] rather than in this screen: the
+ * accessibility service is what actually runs a detection, and it must see the
+ * same answer the settings show.
+ */
+@Composable
+private fun IntegrationsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val sourceManager = remember {
+        (context.applicationContext as MangaJishoApp).sourceManager
+    }
+    val enabledIds by sourceManager.enabled.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var probe by remember { mutableStateOf<SourceProbeState>(SourceProbeState.Idle) }
+    val serviceAvailable = remember {
+        mutableStateOf(SideTabAccessibilityService.instance != null)
+    }
+
+    SettingsScaffold(title = "Integrations", onBack = onBack) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                PreferenceGroupHeader("Detection")
+            }
+            item {
+                val running = probe is SourceProbeState.Running
+                BasePreferenceRow(
+                    title = "Detect source now",
+                    subtitle = when (val state = probe) {
+                        SourceProbeState.Idle ->
+                            "Reads the manga, chapter and page from the reader you were " +
+                                "last in. Open one on a chapter first."
+                        SourceProbeState.Running -> "Reading…"
+                        is SourceProbeState.Done -> describeProbe(state.info)
+                    },
+                    icon = Icons.Filled.Search,
+                    enabled = !running,
+                    onClick = {
+                        val service = SideTabAccessibilityService.instance
+                        if (service == null) {
+                            probe = SourceProbeState.Done(null)
+                            serviceAvailable.value = false
+                            return@BasePreferenceRow
+                        }
+                        serviceAvailable.value = true
+                        probe = SourceProbeState.Running
+                        scope.launch {
+                            // MangaJisho is the app in front while this screen
+                            // is open, so probe the reader the user was last in
+                            // instead of looking past our own window blindly.
+                            val target = sourceManager.lastForeignWindow?.first
+                            val info = sourceManager.detect(service, preferPackage = target)
+                            probe = SourceProbeState.Done(info)
+                        }
+                    },
+                )
+            }
+            item {
+                PreferenceGroupSpacer()
+            }
+            if (!serviceAvailable.value) {
+                item {
+                    Text(
+                        text = "The MangaJisho accessibility service is not running, so " +
+                            "detection cannot run. Turn it on under Settings → OCR overlay.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(
+                            horizontal = PreferenceTokens.HorizontalPadding,
+                            vertical = 4.dp,
+                        ),
+                    )
+                }
+                item { PreferenceGroupSpacer() }
+            }
+            item {
+                PreferenceGroupHeader("Reader apps")
+            }
+            items(sourceManager.detectors, key = { it.id }) { detector ->
+                SwitchPreferenceRow(
+                    title = detector.displayName,
+                    subtitle = detector.description,
+                    icon = Icons.Filled.AutoStories,
+                    checked = detector.id in enabledIds,
+                    onCheckedChange = { sourceManager.setEnabled(detector.id, it) },
+                )
+            }
+            item {
+                PreferenceGroupSpacer()
+            }
+            item {
+Text(
+                        text = "Detected values are available to Anki card formats as " +
+                            "{manga-title}, {chapter-number}, {chapter-name}, {page}, " +
+                            "{page-count} and {reader-app} (or {mangaTitle}, " +
+                            "{chapterNumber}, …) — combine them however the card's " +
+                            "source field should read, e.g. " +
+                            "{manga-title} Ch.{chapter-number} p.{page}.",
+                        style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        horizontal = PreferenceTokens.HorizontalPadding,
+                        vertical = 4.dp,
+                    ),
+                )
+                PreferenceGroupSpacer()
+            }
+        }
+    }
+}
+
+/** One-line summary of a probe result, for the "Detect now" subtitle. */
+private fun describeProbe(info: MangaSourceInfo?): String = when {
+    info == null -> "Nothing detected. Open a supported reader on a chapter and try again."
+    else -> buildString {
+        append(info.mangaTitle.ifBlank { "(no title)" })
+        info.chapterLabel.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+        info.pageLabel.takeIf { it.isNotBlank() }?.let { append(" · page $it") }
+        info.appLabel.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+    }
+}
+
 @Composable
 private fun AudioSourcesScreen(onBack: () -> Unit) {
     val context = LocalContext.current

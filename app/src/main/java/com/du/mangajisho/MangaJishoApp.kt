@@ -8,6 +8,7 @@ import com.du.mangajisho.dictionary.DictionaryFuriganaDictionary
 import com.du.mangajisho.dictionary.DictionaryManager
 import com.du.mangajisho.ocr.OcrEngineManager
 import com.du.mangajisho.ocr.models.ModelRepository
+import com.du.mangajisho.source.SourceManager
 import com.du.mangajisho.ui.theme.AppearanceManager
 import java.io.File
 
@@ -47,6 +48,20 @@ class MangaJishoApp : Application() {
 
     val appearanceManager: AppearanceManager by lazy {
         AppearanceManager(getSharedPreferences(AppearanceManager.PREFS_NAME, MODE_PRIVATE))
+    }
+
+    /**
+     * Reads "which manga / which chapter" out of the foreground app via the
+     * accessibility node tree (Settings → Integrations). Needs the
+     * [com.du.mangajisho.overlay.SideTabAccessibilityService] to actually
+     * run a detection, but lives here so settings and the service share one
+     * registry and one enabled-state.
+     */
+    val sourceManager: SourceManager by lazy {
+        SourceManager(
+            context = this,
+            prefs = getSharedPreferences(SourceManager.PREFS_NAME, MODE_PRIVATE)
+        )
     }
 
     override fun onCreate() {

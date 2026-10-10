@@ -41,6 +41,8 @@ import com.du.mangajisho.ocr.FuriganaSentence
 import com.du.mangajisho.ocr.OcrResult
 import com.du.mangajisho.ocr.models.ModelRepository
 import com.du.mangajisho.ocr.models.ModelsMissingException
+import com.du.mangajisho.source.MangaSourceInfo
+import com.du.mangajisho.source.foreignRoot
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.popupPalette
 import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
@@ -199,6 +201,18 @@ class SideTabAccessibilityService : AccessibilityService() {
      */
     private var popupSentenceFurigana: String = ""
 
+    /**
+     * Manga/chapter read out of the foreground app for the current popup, so an
+     * Anki add from this popup carries the series and chapter the word came
+     * from. Null when detection is off, or the app in front is not one an
+     * integration can read.
+     */
+    private var popupSource: MangaSourceInfo? = null
+
+    /** Source preview card, opened by long-pressing the side tab. */
+    private var sourceInfoView: SourceInfoView? = null
+    private var sourceInfoParams: WindowManager.LayoutParams? = null
+
     private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val app get() = application as MangaJishoApp
@@ -218,9 +232,17 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        // Source detection: remember which activity is in front so a detector
+        // can recognise a reader by its activity class. No tree is touched
+        // here, so this stays free — it just records what the event already
+        // carries. `typeWindowStateChanged` is declared in the service config.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            app.sourceManager.onWindowStateChanged(event.packageName?.toString(), event.className?.toString())
+        }
         // Debug-only event log for the window inspector. Production path is
         // untouched: with the inspector off this stays an empty stub.
-        if (event == null || !isDebugInspectorOn()) return
+        if (!isDebugInspectorOn()) return
         synchronized(debugEvents) {
             debugEvents.addLast(DebugWindowInfo.summarize(event))
             while (debugEvents.size > 10) debugEvents.removeFirst()
@@ -256,6 +278,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         finishSourcePrompt(null)
         dismissSelectionOverlay()
         dismissDictionaryPopup()
+        dismissSourceInfo()
         dismissToast()
         removeDebugFab()
         dismissDebugSheet()
@@ -269,6 +292,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         finishSourcePrompt(null)
         dismissSelectionOverlay()
         dismissDictionaryPopup()
+        dismissSourceInfo()
         dismissToast()
         removeDebugFab()
         dismissDebugSheet()
@@ -393,6 +417,76 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Side-tab long press: run a source detection and show what it found.
+     *
+     * Kept off the ordinary tap so the OCR flow is untouched — this is the
+     * feedback/test surface for [com.du.mangajisho.source.SourceManager],
+     * and it is the only way to see a detection without doing an OCR lookup
+     * first.
+     */
+    private fun showSourcePreview() {
+        ocrScope.launch {
+            val info = detectSource()
+            showSourceInfo(info)
+        }
+    }
+
+    /**
+     * Reads the foreground app's manga/chapter. Null when no enabled
+     * integration recognises it, or when it recognises it but nothing is
+     * readable even after a reveal.
+     */
+    suspend fun detectSource(): MangaSourceInfo? =
+        runCatching { app.sourceManager.detect(this) }
+            .onFailure { Log.w(TAG, "Source detection failed", it) }
+            .getOrNull()
+
+    /** Detects and shows the result card. Never throws into the overlay. */
+    private fun showSourceInfo(info: MangaSourceInfo?) {
+        dismissSourceInfo()
+        val view = SourceInfoView(this, popupPalette(popupPageTheme().scheme))
+        view.bind(
+            info,
+            status = when {
+                info != null && !info.isEmpty -> ""
+                else -> "No manga reader detected"
+            }
+        )
+        view.onClose = { dismissSourceInfo() }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            // Not focusable: the card has no text input, and a focusable
+            // full-screen overlay would pull up the IME over the reader it is
+            // describing. Outside taps still land, which is what dismisses it.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 0; y = 0 }
+
+        try {
+            windowManager.addView(view, params)
+            sourceInfoView = view
+            sourceInfoParams = params
+            if (sideTabView != null) bringSideTabToFront()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add source info overlay", e)
+        }
+    }
+
+    private fun dismissSourceInfo() {
+        val view = sourceInfoView ?: return
+        sourceInfoView = null
+        sourceInfoParams = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
      * Detaches the selection overlay so the user can interact with the screen
      * underneath (scroll, switch content), keeping the session alive; tapping
      * the tab again re-attaches it to resume selecting. The tab glyph mirrors
@@ -495,6 +589,12 @@ class SideTabAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
+                // Source detection runs alongside OCR rather than before it:
+                // the frame is already captured, so the click an integration may
+                // make to reveal its chrome cannot affect the crop, and the two
+                // costs overlap instead of adding up.
+                val source = async { detectSource() }
+
                 val rawResult = runCatching { app.ocrEngineManager.recognizeText(crop) }
                     .getOrElse {
                         Log.e(TAG, "OCR failed", it)
@@ -543,6 +643,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // lives in plain-text coordinates and the popup maps it onto
                 // whichever form is displayed.
                 val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                popupSource = source.await()
                 val page = buildResultsHtml(
                     sentence.plain.substring(lookupStart),
                     furiganaSuffixAt(result.furigana, lookupStart)
@@ -890,7 +991,11 @@ class SideTabAccessibilityService : AccessibilityService() {
     ) = AnkiNoteContext(
         fullQuery = query,
         sentence = query,
-        sentenceWithFurigana = sentenceWithFurigana
+        sentenceWithFurigana = sentenceWithFurigana,
+        mangaTitle = popupSource?.mangaTitle.orEmpty(),
+        chapterNumber = popupSource?.chapterNumber.orEmpty(),
+        chapterName = popupSource?.chapterName.orEmpty(),
+        readerApp = popupSource?.appLabel.orEmpty()
     )
 
     /**
@@ -2121,31 +2226,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         runCatching { node.packageName }.getOrNull()?.toString() == packageName
 
     /**
-     * Active window's node tree, skipping our own overlay windows (the
-     * focusable sheet would otherwise be the "active window" and the
-     * inspector would dump itself). Prefers [rootInActiveWindow], falling
-     * back to each window's own root (active first) — the service-level root
-     * is transiently null on some builds even when window roots work. A null
-     * from both means the foreground window genuinely exposes nothing (e.g. a
-     * secure/DRM window, or a reader with its "secure screen" option on).
+     * Active window's node tree and where it came from, skipping our own
+     * overlay windows (the focusable sheet would otherwise be the "active
+     * window" and the inspector would dump itself).
+     *
+     * Shared with source detection via [foreignRoot], which documents the
+     * fallback and why our own windows have to be skipped.
      */
-    private fun activeRoot(): Pair<android.view.accessibility.AccessibilityNodeInfo?, String> {
-        runCatching { rootInActiveWindow }.getOrNull()?.let {
-            if (!isOwnNode(it)) return it to "active-root"
-            runCatching { it.recycle() }
-        }
-        val wins = runCatching { windows }.getOrNull().orEmpty()
-            .sortedWith(compareBy({ !it.isActive }, { !it.isFocused }))
-        for (w in wins) {
-            val r = runCatching { w.root }.getOrNull() ?: continue
-            if (isOwnNode(r)) {
-                runCatching { r.recycle() }
-                continue
-            }
-            return r to "window-${w.id}"
-        }
-        return null to ""
-    }
+    private fun activeRoot(): Pair<android.view.accessibility.AccessibilityNodeInfo?, String> =
+        foreignRoot()
 
     private fun prefs() =
         getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
@@ -2182,6 +2271,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.setEdge(onRightEdge)
         view.onTap = {
             handleSideTabTap()
+        }
+        view.onLongPress = {
+            showSourcePreview()
         }
         view.onDrag = { deltaX, deltaY ->
             if (!sideTabDragging) {

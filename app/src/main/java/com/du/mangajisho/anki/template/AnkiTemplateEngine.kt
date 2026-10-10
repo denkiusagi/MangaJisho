@@ -113,7 +113,7 @@ class AnkiTemplateEngine {
         build: TemplateBuild,
         errors: MutableList<String>
     ): String {
-        val effectiveSource = ensureDispatch(source)
+        val effectiveSource = effectiveSource(source)
         val defined = definedPartials(effectiveSource)
         return MARKER_REGEX.replace(fieldValue) { match ->
             val marker = match.groupValues[1]
@@ -125,6 +125,21 @@ class AnkiTemplateEngine {
             }
         }
     }
+
+    /**
+     * The user's template with the app's own partials in front of it and the
+     * marker dispatch appended.
+     *
+     * App-owned markers ({source}, {manga-title}, …) have to resolve against
+     * *any* template, including one the user pasted before they existed —
+     * otherwise a card format that documents a marker renders
+     * `{manga-title-render-error}` on every card, and the only way out is for
+     * them to go and re-copy the default template. They are prepended, not
+     * appended, because a later `{{#*inline}}` of the same name wins in
+     * handlebars: a user who genuinely wants to override `{source}` still can.
+     */
+    private fun effectiveSource(source: String): String =
+        APP_PARTIALS + ensureDispatch(source)
 
     // ------------------------------------------------------------------
     // Marker dispatch
@@ -160,7 +175,32 @@ class AnkiTemplateEngine {
             val restricted = restrictToDict(build.root, section.value, extra)
             return renderTemplate(source, restricted, base, build.mediaBytes)
         }
+        // Not a marker, but a plain top-level variable. The marker regex also
+        // matches the inner braces of `{{mangaTitle}}`, so without this a
+        // `{marker}` field could not reference any variable that has no partial
+        // of its own. Only variables that actually exist resolve this way, so a
+        // genuine typo still raises instead of silently rendering nothing.
+        if (build.root.containsKey(marker)) {
+            return renderVariable(build.root, marker)
+        }
         throw AnkiTemplateException("Unknown marker: $marker")
+    }
+
+    /**
+     * Renders a bare top-level variable, e.g. `{mangaTitle}`.
+     *
+     * Read straight from [TemplateBuild.root] rather than the render state's
+     * scope stack — dispatch happens outside any partial render, so there is no
+     * scope on the stack to consult.
+     *
+     * Note this is the *single*-brace form. The marker regex also matches the
+     * inner pair of a `{{double}}`, so `{{mangaTitle}}` renders as
+     * `{Kagura Bachi}`. That is the engine's existing convention throughout
+     * (`{expression}`, `{glossary}`, `{source}`), not something new here.
+     */
+    private fun renderVariable(root: Map<String, Any?>, name: String): String {
+        val value = root[name] ?: return ""
+        return value.toString()
     }
 
     private fun renderTemplate(
@@ -192,6 +232,49 @@ class AnkiTemplateEngine {
         val MARKER_REGEX = Regex("\\{([\\p{L}\\p{N}_-]+)\\}")
         private val DISPATCH_REGEX =
             Regex("\\{\\{~?>\\s*\\(\\s*lookup\\s*\\.\\s*\"marker\"\\s*\\)\\s*~?\\}\\}")
+
+        /**
+         * Markers the *app* owns, defined here rather than only in the bundled
+         * default template, so they resolve against a template the user pasted
+         * before they existed.
+         *
+         * Deliberately no handlebars expressions inside the comment below: a
+         * `{{! }}` comment ends at the first `}}`, so anything with braces in it
+         * is parsed as template text and leaks into every rendered field.
+         *
+         * These mirror the app-added partials in
+         * `assets/anki/default-field-templates.handlebars`; a user definition
+         * of the same name still wins, because this block is prepended.
+         */
+        private val APP_PARTIALS = """
+            {{#*inline "source"}}
+                {{~#if source}}{{{source}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "manga-title"}}
+                {{~#if mangaTitle}}{{{mangaTitle}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "chapter-number"}}
+                {{~#if chapterNumber}}{{{chapterNumber}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "chapter-name"}}
+                {{~#if chapterName}}{{{chapterName}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "page"}}
+                {{~#if page}}{{{page}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "page-count"}}
+                {{~#if pageCount}}{{{pageCount}}}{{/if~}}
+            {{/inline}}
+            {{#*inline "reader-app"}}
+                {{~#if readerApp}}{{{readerApp}}}{{/if~}}
+            {{/inline}}
+        """.trimIndent() + "\n"
+
+        /** The app's own markers, for documentation and tests. */
+        val APP_MARKERS = setOf(
+            "source", "manga-title", "chapter-number", "chapter-name",
+            "page", "page-count", "reader-app"
+        )
 
         /** Appends the marker-dispatch line when a custom template omits it. */
         fun ensureDispatch(source: String): String {
