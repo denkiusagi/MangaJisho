@@ -420,13 +420,35 @@ class AnkiManager(
      * then hand the result to [addEntry]'s `prefetchedAudio` — the network
      * download (the slow part) overlaps the selection UI instead of
      * serializing after it. Null when no audio was found.
+     *
+     * Returns null immediately — without touching the network — when [format]
+     * has no `{audio}` field. [addEntry] drops the prefetch in that case
+     * anyway, so downloading it anyway was pure waste: up to five HTTP
+     * round-trips (one per source in priority order) plus a `cacheDir/audio`
+     * write, on every single card add, for audio that was then discarded.
+     * The check lives here rather than at each call site because the three
+     * hosts all forgot it.
      */
-    suspend fun fetchAnkiAudio(entry: LookupResult): AudioManager.AnkiAudio? =
-        withContext(Dispatchers.IO) {
+    suspend fun fetchAnkiAudio(
+        entry: LookupResult,
+        format: AnkiCardFormat
+    ): AudioManager.AnkiAudio? {
+        if (!wantsAnkiAudio(format)) return null
+        return withContext(Dispatchers.IO) {
             val expression = entry.term.expression.ifEmpty { entry.matched }
             val reading = entry.term.reading.ifEmpty { expression }
             audioManager.fetchForAnki(expression, reading)
         }
+    }
+
+    /**
+     * True when [format] actually renders an `{audio}` marker, i.e. the only
+     * case where a download is worth starting. Mirrors the marker half of
+     * [addEntry]'s `audioRequested`; the backend-capability half cannot be
+     * checked without suspending for a connection, and downloading for a
+     * backend that cannot store media is a miss the add already tolerates.
+     */
+    fun wantsAnkiAudio(format: AnkiCardFormat): Boolean = format.usesAudioField()
 
     /**
      * True when tapping an add button for [format] should first prompt for a
@@ -588,8 +610,7 @@ class AnkiManager(
             // `storeMediaFile`, then render fields with the filename so the
             // marker becomes `[sound:<file>]`. Missing audio is non-fatal —
             // the note still goes through without it (flagged in feedback).
-            val audioRequested = backend.capabilities.canStoreMedia &&
-                AudioManager.usesAudioMarker(format.fields.values.map { it.value })
+            val audioRequested = backend.capabilities.canStoreMedia && format.usesAudioField()
             val audioFileName = if (audioRequested) {
                 if (prefetchedAudio != null) {
                     storeAudio(prefetchedAudio, backend)

@@ -72,6 +72,23 @@ data class AnkiCardFormat(
     fun isConfigured(): Boolean = deck.isNotBlank() && model.isNotBlank()
 }
 
+/**
+ * True when [format] renders an `{audio}` marker, i.e. the only case where
+ * downloading pronunciation audio is worth starting.
+ *
+ * Both halves of the audio path must agree on this: the *prefetch* that
+ * overlaps the screenshot region picker (`AnkiManager.fetchAnkiAudio`) and the
+ * *add* that decides whether to upload the bytes (`AnkiManager.addEntry`). They
+ * disagreed for a while — the add correctly skipped a format with no `{audio}`,
+ * but the prefetch had already hit the network and written `cacheDir/audio`,
+ * so every card add cost up to five HTTP round-trips (one per enabled source
+ * in priority order) for audio that was then discarded.
+ */
+fun AnkiCardFormat.usesAudioField(): Boolean =
+    com.du.mangajisho.audio.AudioManager.usesAudioMarker(
+        fields.values.map { it.value }
+    )
+
 data class NoteOptions(
     val duplicateScope: DuplicateScope = DuplicateScope.COLLECTION,
     val checkChildren: Boolean = false,

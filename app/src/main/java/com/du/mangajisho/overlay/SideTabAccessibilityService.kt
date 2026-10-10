@@ -745,7 +745,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                     softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                         android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                 }
-                val view = SourcePromptView(this)
+                val view = SourcePromptView(this, popupPalette(popupPageTheme().scheme))
                 view.onCancel = { finishSourcePrompt(null) }
                 view.onSubmit = { text -> finishSourcePrompt(text) }
                 try {
@@ -780,6 +780,11 @@ class SideTabAccessibilityService : AccessibilityService() {
         sourcePromptParams = null
     }
 
+    /**
+     * Crops [frame] to [rect] (clamped). May return [frame] itself — see
+     * [cropToScreenshot] for why — so callers must be done reading the result
+     * before recycling the frame (this flow OCRs first, then recycles).
+     */
     private fun cropToRect(frame: Bitmap, rect: Rect): Bitmap {
         val w = frame.width
         val h = frame.height
@@ -1529,7 +1534,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             format.icon,
             addAnyway = null
         ))
-        val audio = ocrScope.async { app.ankiManager.fetchAnkiAudio(entry) }
+        val audio = ocrScope.async { app.ankiManager.fetchAnkiAudio(entry, format) }
         pendingAnkiScreenshot = PendingPopupScreenshot(
             entry, entryIndex, formatIndex, prior, popupQuery, audio, popupSentenceFurigana
         )
@@ -1597,16 +1602,34 @@ class SideTabAccessibilityService : AccessibilityService() {
                     val cropRect = rect?.let { selectionToFrameRect(it) }
                         ?: Rect(0, 0, frame.width, frame.height)
                     val crop = cropToScreenshot(frame, cropRect)
-                    frame.recycle()
                     if (crop != null) {
                         val screenshotSettings = app.ankiManager.settings.value
+                        // Encode BEFORE recycling the frame: a full-size crop of
+                        // an immutable frame is the *same object*
+                        // (`Bitmap.createBitmap` returns its source when the
+                        // subset is the whole bitmap — see the `!isMutable() &&
+                        // x==0 && y==0` shortcut in Bitmap.java), so recycling
+                        // the frame first recycled the crop too, and
+                        // `compress()` then threw "Can't compress a recycled
+                        // bitmap", which `encodeScreenshot` swallowed into a
+                        // null upload — the card was created with no
+                        // `{screenshot}` and nothing said why.
                         upload = encodeScreenshot(
                             crop,
                             screenshotSettings.screenshotFormat,
                             screenshotSettings.screenshotQuality
                         )
-                        crop.recycle()
+                        // Only the copy is ours to free; an aliased frame is
+                        // freed below.
+                        if (crop !== frame) crop.recycle()
                     }
+                    frame.recycle()
+                }
+                // The add still proceeds without a screenshot (as it always has),
+                // so say so rather than letting the missing image look like the
+                // user never pressed the button.
+                if (upload == null) {
+                    Log.w(TAG, "Screenshot produced no upload; adding without {screenshot}")
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Screenshot capture failed", e)
@@ -2032,6 +2055,33 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private fun refreshDebugSheet() {
         debugSheet?.setText(snapshotDebugInfo())
+    }
+
+    /**
+     * Debug-only: opens the Anki `{source}` prompt standalone so its layout,
+     * IME behaviour and theme can be checked without making a card first.
+     * Triggered from Settings → Debug.
+     *
+     * Deliberately routes through [awaitSourceInput] — the same suspend call
+     * the popup add flow uses — so this exercises the production window (focus
+     * flags, soft input, theming, cancel/submit wiring) rather than a
+     * stand-in. The result is reported, never persisted, so testing cannot
+     * overwrite the user's remembered source.
+     *
+     * No-ops when the service is not bound: the prompt is an overlay window,
+     * and the service is the only thing that can own one.
+     */
+    fun debugShowSourcePrompt() {
+        ocrScope.launch {
+            val value = awaitSourceInput()
+            toast(
+                if (value == null) {
+                    "Source prompt: cancelled"
+                } else {
+                    "Source prompt: \"$value\""
+                }
+            )
+        }
     }
 
     private fun dismissDebugSheet() {

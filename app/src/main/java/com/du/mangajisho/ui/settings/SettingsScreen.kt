@@ -124,6 +124,7 @@ import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.ModelTag
 import com.du.mangajisho.ui.settings.widgets.ModelTags
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
+import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceContentRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupHeader
 import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
@@ -2244,6 +2245,26 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
                     scope.launch { audioManager.setDebugEnabled(enabled) }
                 }
             )
+            PreferenceGroupHeader("Overlays")
+            PreferenceActionRow {
+                FilledTonalButton(
+                    onClick = {
+                        // The prompt is an overlay window, so the accessibility
+                        // service has to be bound to show it.
+                        SideTabAccessibilityService.instance?.debugShowSourcePrompt()
+                            ?: Unit
+                    }
+                ) {
+                    Text("Source prompt")
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Opens the Anki {source} card on its own, to check its layout, keyboard and theme. The value is not saved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             PreferenceGroupHeader("About the contents section")
             InfoPreferenceRow(
                 "Node contents come from the accessibility node tree (canRetrieveWindowContent is on). Window metadata and recent events are shown alongside."

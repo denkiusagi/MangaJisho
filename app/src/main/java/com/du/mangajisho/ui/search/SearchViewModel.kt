@@ -444,7 +444,7 @@ fun loadDictionaries() {
             if (_screenshotRequest.value != null) return
             pendingScreenshotPrior = prior
             pendingScreenshotPatch = onPatch
-            pendingScreenshotAudio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry) }
+            pendingScreenshotAudio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry, format) }
             _screenshotRequest.value = PendingInAppScreenshot(entryIndex, formatIndex)
             viewModelScope.launch {
                 setAnkiCell(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
@@ -466,7 +466,7 @@ fun loadDictionaries() {
                 addAnyway = null
             ), onPatch)
             if (pendingInAppAdd != null || _sourceRequest.value != null) return@launch
-            val audio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry) }
+            val audio = viewModelScope.async { ankiManager.fetchAnkiAudio(entry, format) }
             beginInAppSourceOrAdd(
                 PendingInAppAdd(
                     entry, entryIndex, formatIndex, query, prior, onPatch, audio, null

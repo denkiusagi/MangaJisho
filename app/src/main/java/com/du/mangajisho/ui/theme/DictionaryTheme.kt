@@ -74,7 +74,44 @@ data class PopupPalette(
     val highlight: Int,
     val actionBackground: Int,
     val confirm: Int,
-)
+    /**
+     * Dim drawn behind a modal overlay card (the source prompt). Derived from
+     * the theme's scrim so it stays neutral in light mode — a hard-coded black
+     * 0x66 over a light card reads as a dirty grey rather than a dim.
+     */
+    val scrim: Int,
+    /**
+     * Text/icon colour that sits **on** [accent]/[confirm]. Without this a
+     * filled button has to hard-code its foreground, which is unreadable on
+     * half the accent colours (a light accent needs dark text, a dark one
+     * needs light text).
+     */
+    val onAccent: Int,
+) {
+    companion object {
+        /**
+         * Neutral dark fallback for overlay views constructed without a theme
+         * (tests, debug entry points). Hosts must pass [popupPalette] so the
+         * card follows Settings → Appearance.
+         */
+        val DEFAULT = PopupPalette(
+            background = 0xFF1E1E1E.toInt(),
+            outline = 0xFF7FB77E.toInt(),
+            grabber = 0xFF6E6E6E.toInt(),
+            icon = 0xFFE8E6E3.toInt(),
+            text = 0xFFE8E6E3.toInt(),
+            hint = 0xFFB0B0B0.toInt(),
+            boxFill = 0xFF1E1E1E.toInt(),
+            boxStroke = 0xFF555555.toInt(),
+            accent = 0xFFB6E3B0.toInt(),
+            highlight = 0x66B6E3B0,
+            actionBackground = 0xFF2B2B2B.toInt(),
+            confirm = 0xFFB6E3B0.toInt(),
+            scrim = 0x99000000.toInt(),
+            onAccent = 0xFF0B0B0B.toInt(),
+        )
+    }
+}
 
 fun popupPalette(scheme: ColorScheme): PopupPalette = PopupPalette(
     background = scheme.background.toArgb(),
@@ -89,4 +126,6 @@ fun popupPalette(scheme: ColorScheme): PopupPalette = PopupPalette(
     highlight = scheme.primary.copy(alpha = 0.35f).toArgb(),
     actionBackground = scheme.surfaceContainerHighest.toArgb(),
     confirm = scheme.primary.toArgb(),
+    scrim = scheme.scrim.copy(alpha = 0.6f).toArgb(),
+    onAccent = scheme.onPrimary.toArgb(),
 )

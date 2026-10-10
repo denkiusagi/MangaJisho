@@ -1,6 +1,9 @@
 package com.du.mangajisho
 
+import com.du.mangajisho.anki.AnkiCardFormat
+import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.usesAudioField
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.audio.AudioButtonRenderer
@@ -216,6 +219,44 @@ class AudioTest {
         assertTrue(AudioManager.usesAudioMarker(listOf("{expression}", "{audio}")))
         assertFalse(AudioManager.usesAudioMarker(listOf("{expression}", "{reading}")))
         assertFalse(AudioManager.usesAudioMarker(emptyList()))
+    }
+
+    /**
+     * The prefetch that overlaps the screenshot picker and the add that decides
+     * whether to upload must agree: when a format has no `{audio}`, nothing may
+     * go to the network. Previously the add skipped it but the prefetch did not,
+     * so every card add paid up to five source lookups for audio it discarded.
+     */
+    @Test
+    fun formatAudioFieldGateMatchesMarkerDetection() {
+        fun format(vararg fields: Pair<String, String>) = AnkiCardFormat(
+            deck = "Japanese",
+            model = "Jitendex",
+            fields = fields.associate { it.first to AnkiField(it.second) }
+        )
+
+        // No `{audio}`: the prefetch must be skipped.
+        assertFalse(
+            format(
+                "Expression" to "{expression}",
+                "Meaning" to "{glossary}",
+                "Picture" to "{screenshot}"
+            ).usesAudioField()
+        )
+        // With `{audio}` anywhere in the format: prefetch runs.
+        assertTrue(
+            format(
+                "Expression" to "{expression}",
+                "Audio" to "{audio}",
+                "Meaning" to "{glossary}"
+            ).usesAudioField()
+        )
+        // Empty/unconfigured formats must not trigger a download either.
+        assertFalse(AnkiCardFormat().usesAudioField())
+        assertFalse(format().usesAudioField())
+        // Near-misses must not count as the real marker.
+        assertFalse(format("X" to "{audio-pronunciation}").usesAudioField())
+        assertFalse(format("X" to "audio").usesAudioField())
     }
 
     @Test

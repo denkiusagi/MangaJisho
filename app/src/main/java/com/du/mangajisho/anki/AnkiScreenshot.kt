@@ -58,6 +58,13 @@ fun screenshotMimeType(format: String): String =
  * Crops [frame] to [rect] (clamped to the bitmap bounds). Null when the
  * clamped region is empty. Shared by the popup flow (accessibility-screenshot
  * frame) and the in-app flow (PixelCopy frame) so both crop identically.
+ *
+ * **The result may be [frame] itself.** `Bitmap.createBitmap(source, …)`
+ * returns its source unchanged when the source is immutable and the subset is
+ * the whole bitmap, which is exactly what a full-screen capture asks for. A
+ * caller that recycles [frame] before it is done with the returned bitmap will
+ * therefore recycle the crop, and `compress()` will throw on it. Encode first,
+ * then free, and only recycle the result when `it !== frame`.
  */
 fun cropToScreenshot(frame: Bitmap, rect: Rect): Bitmap? {
     val w = frame.width

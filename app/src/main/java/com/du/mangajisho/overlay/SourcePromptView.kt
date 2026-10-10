@@ -1,7 +1,6 @@
 package com.du.mangajisho.overlay
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.util.TypedValue
@@ -13,6 +12,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.du.mangajisho.ui.theme.PopupPalette
 
 /**
  * Focusable `TYPE_ACCESSIBILITY_OVERLAY` card that asks the user for a free-text
@@ -24,7 +24,16 @@ import android.widget.TextView
  * window is `FLAG_NOT_TOUCH_MODAL`, so touches outside the card fall through to
  * the app underneath — tapping outside dismisses the prompt (cancel).
  */
-class SourcePromptView(context: Context) : FrameLayout(context) {
+class SourcePromptView(
+    context: Context,
+    /**
+     * Colours come from the active Material theme ([popupPalette]), so the card
+     * follows Settings → Appearance instead of being a fixed dark sheet. It was
+     * added after the theming pass and shipped with hard-coded `#2B2B2B`
+     * surfaces, so it stayed dark on a light theme.
+     */
+    private val palette: PopupPalette = PopupPalette.DEFAULT
+) : FrameLayout(context) {
 
     var onCancel: (() -> Unit)? = null
 
@@ -35,7 +44,7 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
     private val card: LinearLayout
 
     init {
-        setBackgroundColor(0x66000000.toInt())
+        setBackgroundColor(palette.scrim)
         isClickable = true
         setOnClickListener { onCancel?.invoke() }
 
@@ -44,7 +53,7 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16f)
-                setColor(Color.parseColor("#2B2B2B"))
+                setColor(palette.actionBackground)
             }
             setPadding(dp(20f).toInt(), dp(16f).toInt(), dp(20f).toInt(), dp(12f).toInt())
             isClickable = true
@@ -52,22 +61,22 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
 
         val title = TextView(context).apply {
             text = "Source"
-            setTextColor(Color.WHITE)
+            setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         }
         card.addView(title)
 
         val subtitle = TextView(context).apply {
             text = "Stored in the {source} field"
-            setTextColor(Color.parseColor("#B0B0B0"))
+            setTextColor(palette.hint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(2f).toInt(), 0, dp(10f).toInt())
         }
         card.addView(subtitle)
 
         input = EditText(context).apply {
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#808080"))
+            setTextColor(palette.text)
+            setHintTextColor(palette.hint)
             hint = "Book, chapter, episode…"
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -76,8 +85,8 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10f)
-                setColor(Color.parseColor("#1E1E1E"))
-                setStroke(dp(1f).toInt(), Color.parseColor("#555555"))
+                setColor(palette.boxFill)
+                setStroke(dp(1f).toInt(), palette.boxStroke)
             }
             setPadding(dp(12f).toInt(), dp(10f).toInt(), dp(12f).toInt(), dp(10f).toInt())
             setOnEditorActionListener { _, actionId, _ ->
@@ -103,19 +112,18 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
             setPadding(0, dp(12f).toInt(), 0, 0)
         }
         actions.addView(
-            actionButton("Cancel") { onCancel?.invoke() },
+            actionButton("Cancel", palette.text) { onCancel?.invoke() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(8f).toInt() }
         )
         actions.addView(
-            actionButton("Add") { submit() }.apply {
-                setTextColor(Color.parseColor("#0B0B0B"))
+            actionButton("Add", palette.onAccent) { submit() }.apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(20f)
-                    setColor(Color.parseColor("#B6E3B0"))
+                    setColor(palette.confirm)
                 }
             },
             LinearLayout.LayoutParams(
@@ -125,13 +133,25 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
         )
         card.addView(actions)
 
-        val cardParams = LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
+        val cardParams = LayoutParams(cardWidthPx(), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
         }
         addView(card, cardParams)
+    }
+
+    /**
+     * The card was `WRAP_CONTENT`, so it shrank to the EditText's intrinsic
+     * width and read as a narrow strip. A prompt you type a book/chapter title
+     * into wants room, so it takes most of the screen width, clamped so it
+     * still looks deliberate on a tablet or an unfolded foldable.
+     */
+    private fun cardWidthPx(): Int {
+        val screen = resources.displayMetrics.widthPixels
+        val target = (screen * WIDTH_FRACTION).toInt()
+        return target.coerceIn(
+            dp(MIN_WIDTH_DP).toInt(),
+            dp(MAX_WIDTH_DP).toInt()
+        )
     }
 
     /** Pre-fills the field and moves focus/IME to it. */
@@ -148,10 +168,10 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
         onSubmit?.invoke(input.text.toString())
     }
 
-    private fun actionButton(label: String, onClick: () -> Unit): TextView =
+    private fun actionButton(label: String, textColor: Int, onClick: () -> Unit): TextView =
         TextView(context).apply {
             text = label
-            setTextColor(Color.WHITE)
+            setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             gravity = Gravity.CENTER
             setPadding(dp(20f).toInt(), dp(10f).toInt(), dp(20f).toInt(), dp(10f).toInt())
@@ -160,4 +180,10 @@ class SourcePromptView(context: Context) : FrameLayout(context) {
         }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
+
+    private companion object {
+        const val WIDTH_FRACTION = 0.88f
+        const val MIN_WIDTH_DP = 280f
+        const val MAX_WIDTH_DP = 520f
+    }
 }
