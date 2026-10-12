@@ -37,11 +37,33 @@ class SourceManager(
     private val prefs: SharedPreferences
 ) {
 
-    /** Every integration, in the order they are tried. */
+/** Every integration, in the order they are tried. */
     val detectors: List<SourceDetector> = listOf(TachiyomiReaderDetector())
+
+    /**
+     * The supported-app list per integration id, resolved once. This is the
+     * gate a foreground package has to clear before anything is read or tapped.
+     */
+    private val appLists: Map<String, SupportedApps> = detectors.associate { detector ->
+        detector.id to SupportedApps(
+            store = SharedPrefsStringSetStore(prefs),
+            integrationId = detector.id,
+            prebaked = AppCatalogue.prebakedFor(detector.id)
+        )
+    }
 
     private val _enabled = kotlinx.coroutines.flow.MutableStateFlow(loadEnabled())
     val enabled: kotlinx.coroutines.flow.StateFlow<Set<String>> = _enabled
+
+    /** The supported-app list for [integrationId], for the settings UI. */
+    fun appList(integrationId: String): SupportedApps? = appLists[integrationId]
+
+    /**
+     * Last activity seen per package, so a reader's activity class survives the
+     * user switching to another app and back (resuming does not re-fire a
+     * window-state event). See [LastActivity].
+     */
+    private val lastActivity = LastActivity()
 
     /** True when [id] is a known integration that the user has left on. */
     fun isEnabled(id: String): Boolean = id in _enabled.value
@@ -60,26 +82,25 @@ class SourceManager(
      * Settings → Integrations probe wants even though MangaJisho is the one in
      * front when the probe runs.
      */
-    @Volatile
-    var lastWindowState: Pair<String, String>? = null
-        private set
-
-    @Volatile
+@Volatile
     var lastForeignWindow: Pair<String, String>? = null
         private set
 
     /**
-     * Records the foreground activity for [SourceContext.activityClass].
+     * Records the foreground activity for [SourceContext.activityClass] and for
+     * the tap gate.
      *
-     * Called from the accessibility service for every window-state change, so
-     * it is free — no tree is touched here. The package is kept alongside the
-     * class so a stale value from a previously-foregrounded app can be ignored.
+     * Called from the accessibility service for every window-state change, so it
+     * is free — no tree is touched here. The package is kept alongside the
+     * class so a stale value from a previously-foregrounded app can be ignored,
+     * and the class is stored per package by [LastActivity] so switching apps
+     * and coming back does not lose the reader's identity.
      */
     fun onWindowStateChanged(packageName: String?, className: String?) {
         val pkg = packageName?.toString().orEmpty()
         val cls = className?.toString().orEmpty()
         if (pkg.isEmpty() || cls.isEmpty()) return
-        lastWindowState = pkg to cls
+        lastActivity.record(pkg, cls)
         if (pkg != context.packageName) lastForeignWindow = pkg to cls
     }
 
@@ -99,6 +120,18 @@ class SourceManager(
      * swaps them around. Hence a complete read may need both states, which is
      * what the merge is for.
      *
+     * Before any of that, two cheap gates run in order, so a window that is not
+     * a supported reader never costs a tree walk or a tap:
+     *
+     *  * **which app** — the foreground package must be on one integration's
+     *    supported-app list. This is a package read off the root, before the
+     *    tree is walked, so an unrelated app costs nothing. It is what stops a
+     *    generic `ViewPager` (tabbed UIs are everywhere) from ever being read
+     *    as a reader;
+     *  * **is it a tap** — [SourceDetector.canReveal], checked only once we
+     *    actually need to tap, so the common no-tap path pays for neither the
+     *    gate nor the gesture.
+     *
      * Each pass is one bounded tree walk and at most one injected gesture —
      * never a capture — and the reader is always left showing what it showed
      * before, including when the coroutine is cancelled mid-way.
@@ -114,21 +147,38 @@ class SourceManager(
         service: AccessibilityService,
         preferPackage: String? = null
     ): MangaSourceInfo? {
-        // Pass 0 also decides which integration, if any, owns this window.
-        val (context, firstSnapshot) = readWindow(service, preferPackage) ?: run {
+        // Which app is in front, read off the root's package before anything
+        // else. A window outside every supported-app list is rejected here,
+        // before the tree is walked.
+        val packageName = foregroundPackage(service, preferPackage) ?: run {
             log("no foreign window${preferPackage?.let { " for $it" } ?: ""}")
             return null
         }
-        val detector = detectors.firstOrNull { isEnabled(it.id) && it.matches(context, firstSnapshot) }
-log(
+        val detector = detectors.firstOrNull { isEnabled(it.id) && appLists[it.id]?.supports(packageName) == true }
+        if (detector == null) {
+            log("package=$packageName is not on any enabled integration's app list")
+            return null
+        }
+
+        // Pass 0 also confirms we really are a reader window, on top of the
+        // package check.
+        val (context, firstSnapshot) = readWindow(service, preferPackage) ?: return null
+        if (!detector.matches(context, firstSnapshot)) {
+            log(
+                "window=${context.appLabel} (${context.packageName}) " +
+                    "activity=${context.activityClass} nodes=${firstSnapshot.nodeCount} " +
+                    "matched=${detector.id} (structure did not match)"
+            )
+            return null
+        }
+        log(
             "window=${context.appLabel} (${context.packageName}) " +
                 "activity=${context.activityClass} nodes=${firstSnapshot.nodeCount} " +
                 "texts=${firstSnapshot.texts.map { "${it.text}@${it.top}" }} " +
-                "matched=${detector?.id}"
+                "matched=${detector.id}"
         )
-        if (detector == null) return null
 
-var merged = detector.read(context, firstSnapshot).infoOrEmpty
+        var merged = detector.read(context, firstSnapshot).infoOrEmpty
         // The state before we touched anything. Every restore aims at *this*,
         // not at the round's own baseline: an earlier round's restore may have
         // left the reader somewhere else, and aiming at the wrong target is how
@@ -137,6 +187,15 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
         log("pass 0 -> ${merged.describe()} (chrome ${chromeVisibility(original)})")
         if (merged.isComplete) {
             log("read ${merged.summary}")
+            return merged.takeIf { !it.isEmpty }
+        }
+
+        // Something is missing. Before reaching into another app's UI, check the
+        // integration agrees it is safe to — otherwise return what we already
+        // have (usually just the page) rather than tapping.
+        if (!detector.canReveal(context, merged)) {
+            log("not revealing: canReveal=false for ${context.packageName}")
+            log("read ${merged.summary.ifBlank { "<nothing>" }}")
             return merged.takeIf { !it.isEmpty }
         }
 
@@ -152,7 +211,10 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
                 // Restore unconditionally: a cancellation between the reveal and
                 // the read must not strand the reader with its chrome open.
                 withContext(NonCancellable) {
-                    restoreState(service, preferPackage, detector, original)
+                    restoreState(
+                        service, preferPackage, detector, original,
+                        chromeWasFlipped = extra != null
+                    )
                 }
             }
             merged = merged.mergedWith(extra ?: MangaSourceInfo())
@@ -230,21 +292,53 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
      * looking "unchanged" — and once fooled by that, the next tap toggles the
      * reader the wrong way and it is left open.
      *
+     * The "is it already correct?" test requires the state to *repeat* before it
+     * believes it. A single read taken while the chrome is still animating can
+     * report "hidden" for a bar that is halfway through appearing, and acting on
+     * that ends the restore with the bar left open — observed on the emulator
+     * when the reveal tap had only just landed, so the very next read still saw
+     * the pre-tap state. Stability is what turns "it looks right" into "it is
+     * right", and the wait costs one poll interval in the common case.
+     *
      * Bounded: at most [RESTORE_ATTEMPTS] taps, and every path terminates.
      */
     private suspend fun restoreState(
         service: AccessibilityService,
         preferPackage: String?,
         detector: SourceDetector,
-        original: MangaSourceInfo
+        original: MangaSourceInfo,
+        /**
+         * True when [reveal] just flipped the chrome, which means the reader is
+         * certainly not in [original]'s state and the "is it already correct?"
+         * wait below can be skipped.
+         *
+         * Without this the common path pays a full [RESTORE_CHECK_MS] proving a
+         * thing it already knows, before the tap that undoes the reveal. Only
+         * the unknown case (a reveal that returned nothing) needs the stable
+         * read, which is exactly the case the race was found in.
+         */
+        chromeWasFlipped: Boolean
     ) {
         val want = chromeVisibility(original)
         repeat(RESTORE_ATTEMPTS) { attempt ->
-            val now = readNow(service, preferPackage, detector) ?: return
-            if (chromeVisibility(now) == want) {
-                log("restored (attempt ${attempt + 1})")
-                return
+            // Only the *first* pass may skip the check: `chromeWasFlipped`
+            // described the state on entry, and after a tap of our own it is no
+            // longer true. Reusing it on the next pass made the restore tap
+            // twice — once to hide the chrome, once to show it again.
+            if (!chromeWasFlipped || attempt > 0) {
+                val settled = awaitState(
+                    service,
+                    preferPackage,
+                    detector,
+                    requireStable = true,
+                    timeoutMs = RESTORE_CHECK_MS
+                ) { chromeVisibility(it) == want }
+                if (settled != null) {
+                    log("restored (attempt ${attempt + 1})")
+                    return
+                }
             }
+            val now = readNow(service, preferPackage, detector) ?: return
             val from = chromeVisibility(now)
             if (!tapOnce(service, preferPackage, detector)) return
             // No stability needed here: any sign the chrome started moving is
@@ -320,7 +414,7 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
             }
             previous = read
         }
-        log("no ${if (requireStable) "stable " else ""}state within ${POST_TOGGLE_TIMEOUT_MS}ms; last was ${previous?.describe() ?: "<unreadable>"}")
+        log("no ${if (requireStable) "stable " else ""}state within ${timeoutMs}ms; last was ${previous?.describe() ?: "<unreadable>"}")
         return null
     }
 
@@ -478,13 +572,33 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
         return answered ?: false
     }
 
-    /** The window to read, honouring [preferPackage]. Caller must recycle it. */
+/** The window to read, honouring [preferPackage]. Caller must recycle it. */
     private fun rootOf(
         service: AccessibilityService,
         preferPackage: String?
     ): AccessibilityNodeInfo? =
         preferPackage?.let { service.foreignRootOfPackage(it) }
             ?: service.foreignRootOrNull()
+
+    /**
+     * The package of the window we would read, or null when there is no usable
+     * foreign window.
+     *
+     * Read straight off the root and the root is recycled immediately, so this
+     * is the cheapest possible gate — a window belonging to an app we do not
+     * support never costs a tree walk.
+     */
+    private fun foregroundPackage(
+        service: AccessibilityService,
+        preferPackage: String?
+    ): String? {
+        val root = rootOf(service, preferPackage) ?: return null
+        return try {
+            runCatching { root.packageName?.toString() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } finally {
+            runCatching { root.recycle() }
+        }
+    }
 
     /**
      * Snapshot of the window to read, honouring [preferPackage].
@@ -505,17 +619,17 @@ var merged = detector.read(context, firstSnapshot).infoOrEmpty
         }
     }
 
-    private fun contextFor(service: AccessibilityService, packageName: String): SourceContext {
-        val state = lastWindowState
-        return SourceContext(
+    private fun contextFor(service: AccessibilityService, packageName: String): SourceContext =
+        SourceContext(
             packageName = packageName,
-            // Only trust the cached class when it belongs to this window's
-            // package; an event is not re-sent when an open activity is simply
-            // resumed, so the value can outlive the activity it describes.
-            activityClass = state?.takeIf { it.first == packageName }?.second,
-            appLabel = appLabel(packageName)
+            // Keyed by this window's own package, so switching to another app
+            // and back cannot make us read the wrong reader's activity. Absent
+            // when no event has ever fired for this package; the tap gate does
+            // not require it.
+            activityClass = lastActivity.classFor(packageName),
+            appLabel = AppCatalogue.labelFor(packageName).takeIf { it != packageName }
+                ?: appLabel(packageName)
         )
-    }
 
     private fun appLabel(packageName: String): String {
         if (packageName.isEmpty()) return ""
@@ -603,6 +717,16 @@ private fun log(message: String) {
 
         /** Settle time after the restore tap, before moving on. */
         private const val RESTORE_SETTLE_MS = 250L
+
+        /**
+         * How long to watch for the reader to *already* be in the state we want
+         * before tapping again.
+         *
+         * Short, because the common case is that it already is and this is just
+         * the two identical polls that prove it. Generous enough to outlast the
+         * chrome animation, which is what made a single read unsafe.
+         */
+        private const val RESTORE_CHECK_MS = 1_200L
 
         /**
          * How many taps the restore is allowed. Two covers the normal case

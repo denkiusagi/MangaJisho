@@ -16,6 +16,11 @@ import android.view.accessibility.AccessibilityWindowInfo
  * Mihon, Tachiyomi, …) but keep the reader's layout ids and activity class, so
  * a detector that keys off those covers the whole family without a list that
  * goes stale on the next fork. See [TachiyomiReaderDetector].
+ *
+ * That applies to *recognition* ([matches]) only. Injecting a tap into another
+ * app is a stronger claim, so it is gated separately — on an explicit list of
+ * apps the user has named ([SupportedApps]) plus [canReveal]. Reading a tree is
+ * free and side-effect-free; tapping is not.
  */
 interface SourceDetector {
 
@@ -47,6 +52,29 @@ interface SourceDetector {
      * result is not [MangaSourceInfo.isComplete].
      */
     fun read(context: SourceContext, snapshot: TreeSnapshot): SourceRead
+
+    /**
+     * Whether injecting a tap into this window is safe *for this integration*.
+     *
+     * Reaching into another app's UI is a much stronger claim than reading its
+     * tree, and the two deserve different standards. Recognition ([matches]) is
+     * deliberately permissive and structural so a new fork is covered without a
+     * release; a tap is gated separately, on evidence that this really is the
+     * reader screen and not, say, a library or browse tab.
+     *
+     * [SourceManager] calls this once per reveal, with the reading it already
+     * took from the tree ([current]). Implementations may additionally use the
+     * cached activity class in [SourceContext], but must not require it: it is
+     * absent whenever the service bound mid-session and no window-state event
+     * has fired yet, and requiring it would leave those users permanently
+     * unable to read the series and chapter.
+     *
+     * The default refuses unless the tree itself already showed a page or a
+     * chapter, so an integration that forgets to override errs towards *not*
+     * touching another app rather than towards tapping it.
+     */
+    fun canReveal(context: SourceContext, current: MangaSourceInfo): Boolean =
+        current.pageCount > 0 || current.hasChapter
 
     /**
      * Where a tap would toggle whatever UI carries the data, in screen pixels,

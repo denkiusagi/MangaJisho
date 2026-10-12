@@ -2142,6 +2142,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         val sheet = DebugInspectorViews.createSheet(
             this,
             onRefresh = { refreshDebugSheet() },
+            onDetectSource = { runDebugSourceDetection() },
             onClose = { dismissDebugSheet() }
         )
         try {
@@ -2160,6 +2161,49 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private fun refreshDebugSheet() {
         debugSheet?.setText(snapshotDebugInfo())
+    }
+
+/**
+ * Debug-only: runs a source detection from the inspector and reports what it
+     * found in the accessibility toast.
+     *
+     * Lives here rather than in Settings → Integrations because that probe could
+     * only ever read a *background* window, and Android returns a null root for
+     * anything that is not focused — so it reported "nothing detected" for a
+     * perfectly working reader and taught the user that the feature was broken.
+     * The inspector is already an overlay on top of the reader, so the window
+     * being read is the real foreground one.
+     *
+     * [detectSource] is the production entry point, unchanged: this is a way to
+     * *trigger* it, not a parallel implementation that could drift from it.
+     *
+     * The inspector is torn down for the duration and put back afterwards,
+     * because it is 65% of the screen anchored to the bottom and therefore sits
+     * directly over the reader's tap point — with it in place, every injected
+     * tap landed on the sheet, the reader never toggled its chrome, and the
+     * detection burned its whole retry budget before reporting nothing. Same
+     * reason the screenshot flow hides the overlays before capturing.
+     */
+    private fun runDebugSourceDetection() {
+        ocrScope.launch {
+            val sheetWasOpen = debugSheetRoot != null
+            val fabWasVisible = debugFabView != null
+            dismissDebugSheet()
+            removeDebugFab()
+            // Let the window manager actually drop the surfaces before a tap is
+            // dispatched, or the first gesture still lands on the departing view.
+            delay(DEBUG_OVERLAY_SETTLE_MS)
+            val info = detectSource()
+            if (fabWasVisible) showDebugFab()
+            if (sheetWasOpen) showDebugSheet()
+            toast(
+                if (info == null || info.isEmpty) {
+                    "Source detection: nothing found"
+                } else {
+                    "Source detection: ${info.summary}"
+                }
+            )
+        }
     }
 
     /**
@@ -2614,6 +2658,17 @@ class SideTabAccessibilityService : AccessibilityService() {
         private const val REMOVE_TARGET_HOT_FACTOR = 0.9f
 
         private const val DEBUG_FAB_DP = 56
+
+        /**
+         * Settle time after the debug inspector is torn down before a detection
+         * gesture is dispatched.
+         *
+         * `removeView` returns before the window server has dropped the surface,
+         * so a tap sent immediately still hits the departing sheet. Comfortably
+         * above the few milliseconds the removal actually takes, and short
+         * enough that a debug action still feels immediate.
+         */
+        private const val DEBUG_OVERLAY_SETTLE_MS = 150L
         private const val PERMISSION_TIMEOUT_MS = 20_000L
         private const val HIDE_SETTLE_MS = 150L
         private const val SELECTION_DEBOUNCE_MS = 220L

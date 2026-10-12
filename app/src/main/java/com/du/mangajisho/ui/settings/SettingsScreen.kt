@@ -11,6 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
@@ -63,6 +66,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -71,6 +75,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -95,6 +102,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -1859,22 +1867,19 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
  * use the first enabled source that has a recording.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-/** What the "Detect now" button last found (or why it found nothing). */
-private sealed interface SourceProbeState {
-    data object Idle : SourceProbeState
-    data object Running : SourceProbeState
-    data class Done(val info: MangaSourceInfo?) : SourceProbeState
-}
-
 /**
  * Settings → Integrations: the reader apps we can read a manga title, chapter
- * and page from, plus a live "detect now" so a reader can be verified without
- * running a whole OCR lookup.
+ * and page from.
  *
- * The enable state lives on [SourceManager] rather than in this screen: the
- * accessibility service is what actually runs a detection, and it must see the
- * same answer the settings show.
+ * There is deliberately no "detect now" button here any more. It could only
+ * read a *background* window — Android returns a null root for anything that is
+ * not focused — so while this screen was in front it reported "nothing
+ * detected" for a perfectly working reader, which is worse than no button: it
+ * taught the user the feature was broken. The same detection is a button on
+ * the debug inspector overlay instead, where it reads the real foreground
+ * reader. See `SideTabAccessibilityService.runDebugSourceDetection`.
  */
+
 @Composable
 private fun IntegrationsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -1882,55 +1887,17 @@ private fun IntegrationsScreen(onBack: () -> Unit) {
         (context.applicationContext as MangaJishoApp).sourceManager
     }
     val enabledIds by sourceManager.enabled.collectAsState()
-    val scope = rememberCoroutineScope()
-
-    var probe by remember { mutableStateOf<SourceProbeState>(SourceProbeState.Idle) }
-    val serviceAvailable = remember {
+    // The integration whose supported-app list is open, as (display name, list).
+    var editingAppsFor by remember {
+        mutableStateOf<Pair<String, com.du.mangajisho.source.SupportedApps>?>(null)
+    }
+    val serviceAvailable by remember {
         mutableStateOf(SideTabAccessibilityService.instance != null)
     }
 
     SettingsScaffold(title = "Integrations", onBack = onBack) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            item {
-                PreferenceGroupHeader("Detection")
-            }
-            item {
-                val running = probe is SourceProbeState.Running
-                BasePreferenceRow(
-                    title = "Detect source now",
-                    subtitle = when (val state = probe) {
-                        SourceProbeState.Idle ->
-                            "Reads the manga, chapter and page from the reader you were " +
-                                "last in. Open one on a chapter first."
-                        SourceProbeState.Running -> "Reading…"
-                        is SourceProbeState.Done -> describeProbe(state.info)
-                    },
-                    icon = Icons.Filled.Search,
-                    enabled = !running,
-                    onClick = {
-                        val service = SideTabAccessibilityService.instance
-                        if (service == null) {
-                            probe = SourceProbeState.Done(null)
-                            serviceAvailable.value = false
-                            return@BasePreferenceRow
-                        }
-                        serviceAvailable.value = true
-                        probe = SourceProbeState.Running
-                        scope.launch {
-                            // MangaJisho is the app in front while this screen
-                            // is open, so probe the reader the user was last in
-                            // instead of looking past our own window blindly.
-                            val target = sourceManager.lastForeignWindow?.first
-                            val info = sourceManager.detect(service, preferPackage = target)
-                            probe = SourceProbeState.Done(info)
-                        }
-                    },
-                )
-            }
-            item {
-                PreferenceGroupSpacer()
-            }
-            if (!serviceAvailable.value) {
+            if (!serviceAvailable) {
                 item {
                     Text(
                         text = "The MangaJisho accessibility service is not running, so " +
@@ -1942,56 +1909,276 @@ private fun IntegrationsScreen(onBack: () -> Unit) {
                             vertical = 4.dp,
                         ),
                     )
+                    PreferenceGroupSpacer()
                 }
-                item { PreferenceGroupSpacer() }
             }
-            item {
-                PreferenceGroupHeader("Reader apps")
-            }
+            item { PreferenceGroupHeader("Reader apps") }
             items(sourceManager.detectors, key = { it.id }) { detector ->
-                SwitchPreferenceRow(
+                val apps = sourceManager.appList(detector.id)
+                IntegrationRow(
                     title = detector.displayName,
                     subtitle = detector.description,
-                    icon = Icons.Filled.AutoStories,
+                    details = INTEGRATION_DETAILS,
                     checked = detector.id in enabledIds,
                     onCheckedChange = { sourceManager.setEnabled(detector.id, it) },
+                    // The gear opens the app list; with nothing to configure the
+                    // row is just the switch.
+                    onConfigure = apps?.let { list ->
+                        { editingAppsFor = detector.displayName to list }
+                    },
                 )
             }
-            item {
-                PreferenceGroupSpacer()
-            }
-            item {
-Text(
-                        text = "Detected values are available to Anki card formats as " +
-                            "{manga-title}, {chapter-number}, {chapter-name}, {page}, " +
-                            "{page-count} and {reader-app} (or {mangaTitle}, " +
-                            "{chapterNumber}, …) — combine them however the card's " +
-                            "source field should read, e.g. " +
-                            "{manga-title} Ch.{chapter-number} p.{page}.",
-                        style = MaterialTheme.typography.bodySmall,
+            item { PreferenceGroupSpacer() }
+        }
+    }
+
+    // The supported-app list is presented as a popup over the settings screen
+    // rather than a sub-screen, because it is a handful of switches and the
+    // decision is per-app, not a mode.
+    val editing = editingAppsFor
+    if (editing != null) {
+        SupportedAppsDialog(
+            integrationName = editing.first,
+            apps = editing.second,
+            onDismiss = { editingAppsFor = null },
+        )
+    }
+}
+
+/**
+ * The long-press explanation for an integration.
+ *
+ * Kept off the row itself: the subtitle has to stay short enough to read at a
+ * glance, and a paragraph of Handlebars markers under a one-line description
+ * made the setting look like documentation rather than a preference. Long-press
+ * is the "explain this" gesture, and nothing else on the row competes for it.
+ */
+private const val INTEGRATION_DETAILS =
+    "Detected values are available to Anki card formats as {manga-title}, " +
+        "{chapter-number}, {chapter-name}, {page}, {page-count} and {reader-app} " +
+        "(or {mangaTitle}, {chapterNumber}, …) — combine them however the card's " +
+        "source field should read, e.g. {manga-title} Ch.{chapter-number} p.{page}."
+
+/**
+ * One integration: a switch, a gear that opens its app list, and a long-press
+ * that explains it.
+ *
+ * The gear sits immediately left of the switch so the two things you can *do*
+ * to the integration read as one control, rather than as a decorative icon
+ * stranded at the far end of the row away from the switch it belongs to.
+ *
+ * The tooltip is a [TooltipBox] rather than a second row or a snackbar: it only
+ * exists while the finger is down, so it cannot push the rest of the list
+ * around, and Material3 already raises it on a long press.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IntegrationRow(
+    title: String,
+    subtitle: String,
+    details: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onConfigure: (() -> Unit)?,
+) {
+    val tooltipState = rememberTooltipState()
+    TooltipBox(
+        state = tooltipState,
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(details) } },
+    ) {
+        BasePreferenceRow(
+            title = title,
+            subtitle = subtitle,
+            enabled = checked || true,
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onConfigure != null) {
+                        IconButton(onClick = onConfigure) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = "Configure apps for $title",
+                                tint = if (checked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(
+                                        alpha = PreferenceTokens.DisabledAlpha
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    Switch(checked = checked, onCheckedChange = onCheckedChange)
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Lets the user choose which apps an integration may read from and tap, and add
+ * a fork this build does not know about.
+ *
+ * The shipped apps are listed first and cannot be deleted — a fork we ship is
+ * one we know works, and the user's lever there is the switch. Anything the
+ * user typed in is deletable by long press, because for those the entry itself
+ * is the mistake (a typo, a stale package) rather than a preference.
+ *
+ * Adding is deliberately a typed package name rather than an installed-app
+ * picker: listing installed apps needs `QUERY_ALL_PACKAGES`, which Play only
+ * grants to apps whose core function requires it, and this is not one.
+ */
+@Composable
+private fun SupportedAppsDialog(
+    integrationName: String,
+    apps: com.du.mangajisho.source.SupportedApps,
+    onDismiss: () -> Unit,
+) {
+    val entries by apps.entries.collectAsState()
+    var adding by remember { mutableStateOf(false) }
+
+    CompactAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "$integrationName apps",
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (entries.isEmpty()) {
+                Text(
+                    text = "No apps yet. Add one below.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(
                         horizontal = PreferenceTokens.HorizontalPadding,
-                        vertical = 4.dp,
+                        vertical = 8.dp,
                     ),
                 )
-                PreferenceGroupSpacer()
+            }
+entries.forEach { app ->
+                BasePreferenceRow(
+                    title = app.displayName,
+                    subtitle = app.packageName,
+                    onClick = { apps.setEnabled(app.packageName, !app.enabled) },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Only what the user typed in can be deleted: a
+                            // shipped entry is one we know works, and the
+                            // switch is their lever on it so it can come back.
+                            if (!app.prebaked) {
+                                IconButton(onClick = { apps.remove(app.packageName) }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Remove ${app.displayName}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            Switch(checked = app.enabled, onCheckedChange = null)
+                        }
+                    },
+                )
+            }
+if (adding) {
+                AddPackageField(
+                    // Returns whether it took; the field closes itself on
+                    // success and shows the error otherwise. A rejected name
+                    // used to leave the field open with no row, which reads as
+                    // a dead button rather than a rejected value.
+                    onAdd = { name -> apps.add(name) },
+                    onCancel = { adding = false },
+                )
+            } else {
+                BasePreferenceRow(
+                    title = "Add a fork",
+                    subtitle = "Type the app's package name",
+                    icon = Icons.Filled.Add,
+                    onClick = { adding = true },
+                )
             }
         }
     }
 }
 
-/** One-line summary of a probe result, for the "Detect now" subtitle. */
-private fun describeProbe(info: MangaSourceInfo?): String = when {
-    info == null -> "Nothing detected. Open a supported reader on a chapter and try again."
-    else -> buildString {
-        append(info.mangaTitle.ifBlank { "(no title)" })
-        info.chapterLabel.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-        info.pageLabel.takeIf { it.isNotBlank() }?.let { append(" · page $it") }
-        info.appLabel.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+/**
+ * Inline prompt for a package name.
+ *
+ * A dialog inside a dialog measures unconstrained and stacks badly on short
+ * screens, so the field appears in place at the bottom of the list instead.
+ *
+ * [onAdd] returns whether the name was accepted, and that drives the error: the
+ * most likely mistake is typing the app's *name* ("Komikku") instead of its
+ * package ("app.komikku"), which has no dot and cannot be recognised — and an
+ * Add button that silently does nothing on the one input a user is likely to
+ * try is indistinguishable from a broken feature.
+ */
+@Composable
+private fun AddPackageField(
+    onAdd: (String) -> Boolean,
+    onCancel: () -> Unit,
+) {
+    var value by remember { mutableStateOf("") }
+    var rejected by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.padding(horizontal = PreferenceTokens.HorizontalPadding)) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {
+                value = it
+                rejected = false
+            },
+            singleLine = true,
+            // A fixed greyoed hint rather than a floating label: the label
+            // animates up and back down as the field gains and loses focus,
+            // which reads like autofill for what is really a fixed-format
+            // value, and the hint is what the user needs to see when the field
+            // is empty anyway.
+            placeholder = {
+                // Muted, and deliberately *neutral*. M3's default placeholder
+                // sits at full `onSurfaceVariant`, which in the dark theme is
+                // bright enough to read as text the user already typed. Using
+                // `outline` instead fixes the brightness but tints the hint with
+                // the theme's primary hue (purple here), so it still reads like
+                // content. Half-alpha on the neutral variant greys it out
+                // without colouring it, and the gap from real input — full
+                // `onSurface` — is unmistakable.
+                Text(
+                    text = "package.name",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+            },
+            isError = rejected,
+            // Autocorrect has no business near a package name, and the IME's
+            // suggestion strip offers nothing useful for one.
+            keyboardOptions = KeyboardOptions(
+                imeAction = ImeAction.Done,
+                autoCorrectEnabled = false,
+            ),
+            supportingText = if (rejected) {
+                {
+                    Text("Not a package name - it needs a dot, like package.name")
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = {
+                // An empty field is the one rejection worth distinguishing: it
+                // gets the error too, so the button is never inert.
+                if (onAdd(value)) onCancel() else rejected = true
+            }) { Text("Add") }
+        }
     }
 }
-
 @Composable
 private fun AudioSourcesScreen(onBack: () -> Unit) {
     val context = LocalContext.current

@@ -37,14 +37,9 @@ class TachiyomiReaderDetector : SourceDetector {
 
     override val id: String = ID
 
-    override val displayName: String = "Tachiyomi readers"
+    override val displayName: String = "Tachiyomi Forks"
 
-    override val description: String =
-        "Reads the series title and chapter from the reader's top bar. Works with " +
-            "Tachiyomi and its forks (Mihon, Komikku, …) — it matches the reader's " +
-            "structure, so new forks are covered without an update. When the reader " +
-            "has hidden its top bar it briefly reveals it to read it, then hides it " +
-            "again."
+    override val description: String = "Extract manga metadata from app"
 
     /**
      * Structural match, with the activity class as a second opinion.
@@ -66,6 +61,32 @@ class TachiyomiReaderDetector : SourceDetector {
             snapshot.hasViewId(READER_PAGER_ID) ||
             snapshot.hasViewId(VIEWER_CONTAINER_ID) ||
             isTachiyomiReaderActivity(context.activityClass)
+
+    /**
+     * Whether a tap is safe here.
+     *
+     * Two independent ways to be sure we are on the reader screen:
+     *
+     *  * the cached activity class is a Tachiyomi-family `ReaderActivity` — the
+     *    strongest signal, and fork-proof, but absent whenever the accessibility
+     *    service bound before any window-state event fired (e.g. the user
+     *    launched MangaJisho with the reader already open). It is also why a
+     *    user sitting on the reader's *library* or *browse* screen is refused:
+     *    those are a different activity, and tapping there would open something
+     *    instead of revealing the chapter title.
+     *  * the tree already showed a page counter or a chapter — which the
+     *    persistent `10 / 20` bottom bar always does, even with the chrome
+     *    hidden. This survives the cold-start case and needs no cached state.
+     *
+     * Either alone is enough. Both are checked here, after recognition has
+     * already established that this really is a Tachiyomi-family window, so the
+     * tap can only ever land inside a reader — never in a generic tabbed UI
+     * that happened to contain a `ViewPager`.
+     */
+    override fun canReveal(context: SourceContext, current: MangaSourceInfo): Boolean =
+        isTachiyomiReaderActivity(context.activityClass) ||
+            current.pageCount > 0 ||
+            current.hasChapter
 
     /**
      * Reads whichever of the three fields the reader is showing right now.

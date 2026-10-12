@@ -251,6 +251,58 @@ class TachiyomiReaderDetectorTest {
         assertEquals(MangaSourceInfo(), read.infoOrEmpty)
     }
 
+    // ---- Tap gating (canReveal) --------------------------------------------
+
+    @Test
+    fun refusesToTapAReaderScreenWithNoEvidenceAtAll() {
+        // The library screen: same app, a ViewPager, but the activity is the
+        // library and the tree has no page counter and no chapter. Tapping here
+        // would open a manga instead of revealing the chapter title.
+        val libraryContext = context.copy(
+            activityClass = "eu.kanade.tachiyomi.ui.library.LibraryActivity"
+        )
+        assertFalse(detector.canReveal(libraryContext, MangaSourceInfo()))
+    }
+
+    @Test
+    fun allowsTapWhenThePageCounterIsPresentButTheActivityClassIsMissing() {
+        // Cold start: the service bound before any window-state event fired, so
+        // there is no cached activity class. The persistent `10 / 20` bar is
+        // enough on its own.
+        val hidden = context.copy(activityClass = null)
+        assertTrue(
+            detector.canReveal(hidden, MangaSourceInfo(page = 10, pageCount = 20))
+        )
+    }
+
+    @Test
+    fun allowsTapOnTheReaderActivityEvenWhenTheTreeIsEmpty() {
+        // The other half of the cold-start pair: the page counter was hidden in
+        // the reader's settings, but the activity still proves where we are.
+        val hidden = context.copy(
+            activityClass = "eu.kanade.tachiyomi.ui.reader.ReaderActivity"
+        )
+        assertTrue(detector.canReveal(hidden, MangaSourceInfo()))
+    }
+
+    @Test
+    fun allowsTapWhenAChapterWasAlreadyFound() {
+        assertTrue(
+            detector.canReveal(
+                context.copy(activityClass = null),
+                MangaSourceInfo(mangaTitle = "Kagura Bachi", chapterNumber = "134", pageCount = 16)
+            )
+        )
+    }
+
+    @Test
+    fun refusesTapInAnUnrelatedAppThatOnlyLooksLikeAReader() {
+        // Structural match alone is not enough to authorise a tap: a generic
+        // tabbed UI also has a ViewPager.
+        val tabbed = SourceContext("com.example.browser", null, "Browser")
+        assertFalse(detector.canReveal(tabbed, MangaSourceInfo()))
+    }
+
     // ---- Helpers ---------------------------------------------------------
 
     /** The reader's chrome as it appears on device: title, chapter, two totals. */

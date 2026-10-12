@@ -40,6 +40,7 @@ object DebugInspectorViews {
     class Sheet(
         context: Context,
         onRefresh: () -> Unit,
+        onDetectSource: () -> Unit,
         onClose: () -> Unit
     ) {
         val root: LinearLayout
@@ -72,6 +73,10 @@ object DebugInspectorViews {
                 setTypeface(Typeface.DEFAULT, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
+            val detectSource = Button(context).apply {
+                text = "Detect source"
+                setOnClickListener { onDetectSource() }
+            }
             val refresh = Button(context).apply {
                 text = "Refresh"
                 setOnClickListener { onRefresh() }
@@ -81,6 +86,7 @@ object DebugInspectorViews {
                 setOnClickListener { onClose() }
             }
             header.addView(title)
+            header.addView(detectSource)
             header.addView(refresh)
             header.addView(close)
 
@@ -265,6 +271,7 @@ object DebugInspectorViews {
     fun createSheet(
         context: Context,
         onRefresh: () -> Unit,
+        onDetectSource: () -> Unit,
         onClose: () -> Unit
-    ): Sheet = Sheet(context, onRefresh, onClose)
+    ): Sheet = Sheet(context, onRefresh, onDetectSource, onClose)
 }
