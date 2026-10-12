@@ -3,12 +3,15 @@ package com.du.mangajisho.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.util.TypedValue
 import android.view.Gravity
@@ -298,6 +301,7 @@ class DictionaryPopupView(
             setImageResource(R.drawable.ic_arrow_back_rounded_24)
             setColorFilter(palette.icon)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = circularRipple()
             contentDescription = "Back"
             isClickable = true
             isFocusable = true
@@ -338,6 +342,7 @@ class DictionaryPopupView(
             setImageResource(R.drawable.ic_close_rounded_24)
             setColorFilter(palette.icon)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = circularRipple()
             contentDescription = "Close"
             isClickable = true
             isFocusable = true
@@ -407,9 +412,9 @@ class DictionaryPopupView(
      *
      * A text button rather than a vector: 「あ」 *is* the kana glyph every
      * Japanese reader recognises, and drawing it as a path would only produce a
-     * worse copy of the font that is already on the device. A filled tonal
-     * circle carries the on/off state, which a bare tint would not do legibly
-     * at this size.
+     * worse copy of the font that is already on the device. The on/off state is
+     * carried by the glyph's own colour, and the circle is left to the ripple
+     * so it means "you tapped this" rather than doing duty as a state light.
      */
     private fun buildFuriganaButton(): TextView = TextView(context).apply {
         text = KANA_GLYPH
@@ -419,10 +424,7 @@ class DictionaryPopupView(
         contentDescription = "Show furigana"
         isClickable = true
         isFocusable = true
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.TRANSPARENT)
-        }
+        background = circularRipple()
         setOnClickListener {
             // Swap first: the view owns the text, so the state has to be read
             // back from it rather than tracked here.
@@ -439,12 +441,24 @@ class DictionaryPopupView(
         if (!available) return
         val shown = ocrSelectionView.isFuriganaShown()
         furiganaButton.setTextColor(if (shown) palette.confirm else palette.hint)
-        (furiganaButton.background as? GradientDrawable)?.setColor(
-            if (shown) palette.actionBackground else Color.TRANSPARENT
-        )
         furiganaButton.contentDescription =
             if (shown) "Hide furigana" else "Show furigana"
     }
+
+    /**
+     * Tap feedback shared by the header buttons: a circular ripple in the
+     * theme's highlight colour over a transparent content layer, so nothing is
+     * painted at rest and a state (e.g. the kana toggle being on) can never be
+     * mistaken for a press.
+     */
+    private fun circularRipple(): Drawable = RippleDrawable(
+        ColorStateList.valueOf(palette.highlight),
+        null,
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        }
+    )
 
     /** Highlight the grabber (primary colour) while the popup is collapsed. */
     private fun applyGrabberColor() {

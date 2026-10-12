@@ -269,6 +269,30 @@ class FuriganaCleanupTest {
     }
 
     /**
+     * The Settings → Popup dictionary preview passage
+     * (`SideTabAccessibilityService.showSamplePopup`): a vertical column with
+     * its ruby beside it. Pinned because the preview fabricates those two boxes
+     * and nothing else exercises them — if the geometry stops reading as a ruby
+     * pair the popup silently loses the furigana the kana toggle exists to show,
+     * with no failure anywhere else.
+     */
+    @Test
+    fun thePopupPreviewPassageComesOutAnnotated() {
+        val dict = FakeDict(
+            segments = mapOf("漫画" to listOf("漫画")),
+            readings = mapOf("漫画" to listOf("まんが"))
+        )
+        val lines = listOf(vMain("漫画"), vRuby("まんが", a = 0, b = 2))
+        assertEquals("漫画(まんが)", clean(lines, vertical = true, dict = dict))
+        // The same two boxes with a dictionary that knows nothing about the run:
+        // placement still comes from the box, so the reading lands identically.
+        assertEquals(
+            "漫画(まんが)",
+            clean(lines, vertical = true, dict = PerCharDict())
+        )
+    }
+
+    /**
      * Per-character ruby over a run the segmenter cannot resolve still ends up
      * merged, because the boxes abut and are re-joined before placement — the
      * DP then hands the whole reading to the last word, which is the only

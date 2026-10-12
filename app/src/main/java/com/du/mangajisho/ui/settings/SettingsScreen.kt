@@ -124,6 +124,7 @@ import com.du.mangajisho.audio.AudioSourceState
 import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
+import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.source.MangaSourceInfo
 import com.du.mangajisho.overlay.SideTabView
@@ -1065,6 +1066,11 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
     var dragHide by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, true))
     }
+    var hiddenAtStart by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_HIDDEN_AT_START, false)
+        )
+    }
     var resizeLocked by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, false))
     }
@@ -1092,6 +1098,28 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val service = SideTabAccessibilityService.instance
+                        if (service != null) {
+                            service.showSamplePopup()
+                        } else {
+                            AppToast.show(
+                                context,
+                                "Turn on the accessibility permission to use the popup"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Show dictionary")
+                }
+            }
+            InfoPreferenceRow(
+                "Opens the popup on the sample word 漫画(まんが), with its furigana, " +
+                    "so you can try these settings on it."
+            )
             PreferenceGroupHeader("Popup style")
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 SingleChoiceSegmentedButtonRow(
@@ -1139,6 +1167,21 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     dragHide = enabled
                     prefs.edit()
                         .putBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, enabled)
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Hidden at start",
+                subtitle = "Open the popup on the sentence row only, with the dictionary " +
+                    "hidden until you tap the grabber",
+                checked = hiddenAtStart,
+                onCheckedChange = { enabled ->
+                    hiddenAtStart = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_POPUP_HIDDEN_AT_START,
+                            enabled
+                        )
                         .apply()
                 }
             )
@@ -1696,6 +1739,13 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
             ).toFloat()
         )
     }
+    var tabShape by remember {
+        mutableStateOf(
+            SideTabView.shapeFor(
+                prefs.getString(SideTabAccessibilityService.KEY_SIDE_TAB_SHAPE, null)
+            )
+        )
+    }
     var showConfirm by remember {
         mutableStateOf(
             prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_SHOW_CONFIRM, true)
@@ -1765,9 +1815,58 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 }
             }
 
+            PreferenceGroupHeader("Handle shape")
+            val handleShapes = listOf(SideTabView.Shape.SQUARE, SideTabView.Shape.SLIM)
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    handleShapes.forEachIndexed { index, shape ->
+                        SegmentedButton(
+                            selected = tabShape == shape,
+                            onClick = {
+                                if (tabShape != shape) {
+                                    tabShape = shape
+                                    prefs.edit()
+                                        .putString(
+                                            SideTabAccessibilityService.KEY_SIDE_TAB_SHAPE,
+                                            SideTabView.idOf(shape)
+                                        )
+                                        .apply()
+                                    // Re-create the tab so the new outline applies now.
+                                    SideTabAccessibilityService.instance?.let { service ->
+                                        service.setSideTabVisible(false)
+                                        if (sideTabEnabled) service.setSideTabVisible(true)
+                                    }
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = handleShapes.size
+                            ),
+                            icon = { SegmentedButtonDefaults.Icon(active = tabShape == shape) {} }
+                        ) {
+                            Text(
+                                when (shape) {
+                                    SideTabView.Shape.SQUARE -> "Square"
+                                    SideTabView.Shape.SLIM -> "Slim"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            InfoPreferenceRow(
+                when (tabShape) {
+                    SideTabView.Shape.SQUARE ->
+                        "Square handle with the scan-frame glyph, flat against the edge"
+                    SideTabView.Shape.SLIM ->
+                        "A third as wide as it is tall, with just a vertical grabber"
+                }
+            )
             PreferenceContentRow(
                 title = "Handle size",
-                subtitle = "${tabSizeDp.roundToInt()} dp"
+                subtitle = "${tabSizeDp.roundToInt()} dp${if (tabShape == SideTabView.Shape.SLIM) " tall" else ""}"
             ) {
                 Slider(
                     value = tabSizeDp,
@@ -2524,6 +2623,11 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
     var detectionCrops by remember {
         mutableStateOf(prefs.getBoolean(OcrEngineManager.KEY_DEBUG_DETECTION_CROPS, false))
     }
+    var sideTabLongPress by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_DEBUG_SIDE_TAB_LONG_PRESS, false)
+        )
+    }
 
     SettingsScaffold(title = "Debug", onBack = onBack) {
         Column(
@@ -2576,6 +2680,24 @@ private fun DebugSettingsScreen(onBack: () -> Unit) {
                 }
             )
             PreferenceGroupHeader("Overlays")
+            SwitchPreferenceRow(
+                title = "Side tab long press",
+                subtitle = "Long-press the side tab to see what manga reader source " +
+                    "detection found. Off by default: it opens a full-screen card, " +
+                    "which gets in the way of dragging the handle.",
+                checked = sideTabLongPress,
+                onCheckedChange = { enabled ->
+                    sideTabLongPress = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_DEBUG_SIDE_TAB_LONG_PRESS,
+                            enabled
+                        )
+                        .apply()
+                    SideTabAccessibilityService.instance
+                        ?.setSideTabLongPressEnabled(enabled)
+                }
+            )
             PreferenceActionRow {
                 FilledTonalButton(
                     onClick = {

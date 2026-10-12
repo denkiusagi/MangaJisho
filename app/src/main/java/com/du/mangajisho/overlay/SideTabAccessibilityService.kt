@@ -34,10 +34,13 @@ import com.du.mangajisho.anki.encodeScreenshot
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.capture.CapturePermissionActivity
 import com.du.mangajisho.capture.ScreenCaptureService
+import com.du.mangajisho.dictionary.DictionaryFuriganaDictionary
 import com.du.mangajisho.dictionary.JapaneseText
 import com.du.mangajisho.dictionary.ResultPageBuilder
 import com.du.mangajisho.ocr.FuriganaCleanup
 import com.du.mangajisho.ocr.FuriganaSentence
+import com.du.mangajisho.ocr.OcrBox
+import com.du.mangajisho.ocr.OcrLine
 import com.du.mangajisho.ocr.OcrResult
 import com.du.mangajisho.ocr.models.ModelRepository
 import com.du.mangajisho.ocr.models.ModelsMissingException
@@ -258,15 +261,18 @@ class SideTabAccessibilityService : AccessibilityService() {
         // so it does not end up stranded mid-screen.
         val view = sideTabView ?: return
         val params = sideTabParams ?: return
-        val density = resources.displayMetrics.density
-        val tabSize = (prefs().getInt(KEY_SIDE_TAB_SIZE, SideTabView.SIZE_DP) * density).toInt()
+        val prefs = prefs()
+        val tabHeight = sideTabHeightPx(prefs)
+        val tabWidth = sideTabShape(prefs).widthFor(tabHeight)
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
-        val onRightEdge = prefs().getBoolean(KEY_SIDE_TAB_EDGE, true)
-        val yFraction = prefs().getFloat(KEY_SIDE_TAB_Y, 0.5f)
-        params.x = edgeX(onRightEdge, screenWidth, tabSize)
-        params.y = ((screenHeight - tabSize) * yFraction).toInt()
-            .coerceIn(0, (screenHeight - tabSize).coerceAtLeast(0))
+        val onRightEdge = prefs.getBoolean(KEY_SIDE_TAB_EDGE, true)
+        val yFraction = prefs.getFloat(KEY_SIDE_TAB_Y, 0.5f)
+        params.width = tabWidth
+        params.height = tabHeight
+        params.x = edgeX(onRightEdge, screenWidth, tabWidth)
+        params.y = ((screenHeight - tabHeight) * yFraction).toInt()
+            .coerceIn(0, (screenHeight - tabHeight).coerceAtLeast(0))
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
@@ -401,7 +407,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             // cover it: re-add the tab so it layers on top and becomes the
             // hide/re-show toggle for this session.
             bringSideTabToFront()
-            sideTabView?.setMode(SideTabView.Mode.EYE_OFF)
+            applySideTabMode(SideTabView.Mode.EYE_OFF)
         } catch (e: Exception) {
             // no-op: overlay window could not be created
         }
@@ -501,13 +507,13 @@ class SideTabAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
             }
             selectionOverlayHidden = true
-            sideTabView?.setMode(SideTabView.Mode.EYE)
+            applySideTabMode(SideTabView.Mode.EYE)
         } else if (view != null && params != null && selectionOverlayHidden) {
             try {
                 windowManager.addView(view, params)
                 selectionOverlayHidden = false
                 bringSideTabToFront()
-                sideTabView?.setMode(SideTabView.Mode.EYE_OFF)
+                applySideTabMode(SideTabView.Mode.EYE_OFF)
             } catch (_: Exception) {
             }
         }
@@ -1233,6 +1239,23 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onDragEnd = { handlePopupDragEnd() }
         view.onResize = { deltaX, deltaY -> handleFloatingResize(deltaX, deltaY) }
         view.onResizeEnd = { handleFloatingResizeEnd() }
+
+        // "Hidden at start": open collapsed on the sentence row. Done after the
+        // view is built because the hidden height depends on the selection bar
+        // being configured already, and the expanded height/position stay in
+        // `popupExpandedHeight` so the grabber tap can expand back to them.
+        if (preferences.getBoolean(KEY_POPUP_HIDDEN_AT_START, false)) {
+            popupCollapsed = true
+            view.setCollapsed(true)
+            val collapsedH = view.collapsedHeightPx()
+            params.height = collapsedH
+            params.y = if (style == POPUP_STYLE_BOTTOM_SHEET) {
+                screenH - collapsedH
+            } else {
+                params.y.coerceIn(0, (screenH - collapsedH).coerceAtLeast(0))
+            }
+        }
+
         view.loadHtml(page.html)
 
         try {
@@ -1998,6 +2021,75 @@ class SideTabAccessibilityService : AccessibilityService() {
         dictionaryPopupView?.setOutlineEnabled(enabled)
     }
 
+    /**
+     * Opens the popup on a fixed sample passage with no OCR, no selection
+     * overlay and no capture — the Settings → Popup dictionary preview. It goes
+     * through the same lookup and the same [showDictionaryPopup] an OCR lookup
+     * uses, so what appears on screen is exactly what a real lookup produces
+     * (the "hidden at start" setting included, since that is read here too).
+     *
+     * Without an anchor the popup lands centred, and the sentence field holds
+     * the sample itself, so the grabber tap and the word-picking work the same
+     * way they do over a manga page.
+     */
+    fun showSamplePopup() {
+        ocrScope.launch {
+            val sentence = samplePassage()
+            // No reader is in the foreground here, so there is no source to
+            // detect — and a stale one from an earlier lookup would stamp the
+            // wrong manga on a card added from this preview.
+            popupSource = null
+            val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+            val page = try {
+                buildResultsHtml(
+                    sentence.plain.substring(lookupStart),
+                    furiganaSuffixAt(sentence, lookupStart)
+                )
+            } catch (e: Throwable) {
+                Log.e(TAG, "Sample popup failed", e)
+                toast("Dictionary lookup failed: ${e.message ?: "unknown error"}")
+                return@launch
+            }
+            showDictionaryPopup(sentence, page, lookupStart, null)
+        }
+    }
+
+    /**
+     * The sample passage as the OCR path would have produced it: a vertical
+     * manga column plus the ruby beside it, run through [FuriganaCleanup]
+     * against the real dictionaries.
+     *
+     * Fabricated lines rather than a hand-written annotated string on purpose —
+     * the kana toggle in the popup only proves something if the sentence came
+     * out of the same geometry + dictionary attach a real lookup uses, and a
+     * hard-coded `漫画(まんが)` would skip all of it.
+     *
+     * The boxes use the same vertical convention the cleanup's own tests use
+     * (a 60px column of 100px cells, its ruby 30px wide parked 5px to the
+     * right), so the ruby spans both cells — exactly 漫画 — and clears the
+     * ruby-pair test the way real detector output does.
+     *
+     * One word, not a sentence: the engine anchors at the start of what it is
+     * given and returns shorter matches too, so previewing 漫画を読む would put
+     * a common particle like を on top and make it look like the wrong word was
+     * looked up.
+     */
+    private suspend fun samplePassage(): FuriganaSentence {
+        val dictionary = app.dictionaryManager
+        if (dictionary.dictionaries.value.isEmpty()) {
+            dictionary.importFromZipDir(File(getExternalFilesDir(null), "dictionaries"))
+        }
+        return FuriganaCleanup.clean(
+            lines = listOf(
+                OcrLine(OcrBox(0, 0, 60, 200), SAMPLE_PASSAGE),
+                OcrLine(OcrBox(65, 0, 95, 200), SAMPLE_READING),
+            ),
+            vertical = true,
+            dictionary = DictionaryFuriganaDictionary(dictionary),
+            brackets = app.ocrEngineManager.furiganaBrackets(),
+        )
+    }
+
     private fun dismissDictionaryPopup() {
         selectionLookupJob?.cancel()
         selectionLookupJob = null
@@ -2038,7 +2130,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         selectionOverlayView = null
         selectionOverlayParams = null
         selectionOverlayHidden = false
-        sideTabView?.setMode(SideTabView.Mode.OCR)
+        applySideTabMode(SideTabView.Mode.OCR)
         restoreSideTabAfterOverlay()
     }
 
@@ -2063,6 +2155,19 @@ class SideTabAccessibilityService : AccessibilityService() {
             dismissDebugSheet()
         }
     }
+
+    /**
+     * Settings → Debug → side-tab long press. Applies to the handle that is
+     * already on screen, so flipping it takes effect without waiting for the
+     * service (or the tab) to be re-created.
+     */
+    fun setSideTabLongPressEnabled(enabled: Boolean) {
+        sideTabView?.longPressEnabled = enabled
+    }
+
+    /** Whether the side tab's long press opens the source preview. */
+    private fun isSideTabLongPressOn(): Boolean =
+        prefs().getBoolean(KEY_DEBUG_SIDE_TAB_LONG_PRESS, false)
 
     private fun showDebugFab() {
         if (debugFabView != null || !isDebuggable()) return
@@ -2305,9 +2410,12 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun showSideTab() {
         if (sideTabView != null) return
 
-        val density = resources.displayMetrics.density
         val prefs = prefs()
-        val tabSize = (prefs.getInt(KEY_SIDE_TAB_SIZE, SideTabView.SIZE_DP) * density).toInt()
+        // The size preference is the handle's height; the shape picks the width
+        // (a slim handle is a third as wide as it is tall).
+        val tabHeight = sideTabHeightPx(prefs)
+        val shape = sideTabShape(prefs)
+        val tabWidth = shape.widthFor(tabHeight)
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
 
@@ -2315,16 +2423,16 @@ class SideTabAccessibilityService : AccessibilityService() {
         val yFraction = prefs.getFloat(KEY_SIDE_TAB_Y, 0.5f)
 
         val params = WindowManager.LayoutParams(
-            tabSize,
-            tabSize,
+            tabWidth,
+            tabHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = edgeX(onRightEdge, screenWidth, tabSize)
-            y = ((screenHeight - tabSize) * yFraction).toInt()
+            x = edgeX(onRightEdge, screenWidth, tabWidth)
+            y = ((screenHeight - tabHeight) * yFraction).toInt()
         }
 
         // Create the remove target first so it layers below the tab.
@@ -2332,11 +2440,33 @@ class SideTabAccessibilityService : AccessibilityService() {
 
         val view = SideTabView(this)
         view.setEdge(onRightEdge)
+        view.setShape(shape)
+        view.longPressEnabled = isSideTabLongPressOn()
         view.onTap = {
+            // The press widened the window for the drag; a tap never runs
+            // snapToEdge, so put it back before the tap opens an overlay (or,
+            // on a square handle, this is a no-op).
+            restSideTabGeometry()
             handleSideTabTap()
         }
         view.onLongPress = {
+            restSideTabGeometry()
             showSourcePreview()
+        }
+        view.onPress = {
+            // A dragged handle draws as a circle (see SideTabView), which needs a
+            // square window: widen the slim one around the handle's centre while
+            // the finger is still resting, and shrink it back on release. Doing
+            // it on the first MOVE instead put the window resize between the
+            // finger moving and the handle following it. A transparent overlay
+            // window still swallows touches within its bounds, so the resting
+            // window stays the size of the drawn pill.
+            val centerX = params.x + params.width / 2
+            if (params.width < tabHeight) {
+                params.width = tabHeight
+                params.x = centerX - tabHeight / 2
+                windowManager.updateViewLayout(view, params)
+            }
         }
         view.onDrag = { deltaX, deltaY ->
             if (!sideTabDragging) {
@@ -2349,7 +2479,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             params.x = baseX + deltaX
             params.y = baseY + deltaY
             windowManager.updateViewLayout(view, params)
-            updateRemoveTargetForDrag(params, screenWidth(), screenHeight(), tabSize)
+            updateRemoveTargetForDrag(params, screenWidth(), screenHeight())
         }
         view.onDragEnd = {
             sideTabDragging = false
@@ -2361,7 +2491,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 setSideTabEnabled(false)
                 toast("Side tab turned off")
             } else {
-                snapToEdge(params, tabSize)
+                snapToEdge(params, tabHeight, shape)
             }
         }
 
@@ -2374,19 +2504,88 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Handle height in px from the size preference (the width follows the shape). */
+    private fun sideTabHeightPx(prefs: android.content.SharedPreferences): Int =
+        (prefs.getInt(KEY_SIDE_TAB_SIZE, SideTabView.SIZE_DP) *
+            resources.displayMetrics.density).toInt()
+
+    private fun sideTabShape(prefs: android.content.SharedPreferences): SideTabView.Shape =
+        SideTabView.shapeFor(prefs.getString(KEY_SIDE_TAB_SHAPE, null))
+
+    /**
+     * Switches the handle's glyph and sizes the window to suit it.
+     *
+     * A slim handle is a 1:3 pill carrying only a grabber, and a 3.5dp eye
+     * glyph in a 13dp window is not a hide/re-show toggle anyone can hit — so
+     * for as long as a selection session is live the handle is the full square
+     * again, and goes back to the pill when the session ends. Without this the
+     * eye was drawn inside the pill's sliver and the window stayed the drag
+     * width after a tap that never became a drag.
+     */
+    private fun applySideTabMode(mode: SideTabView.Mode) {
+        sideTabView?.setMode(mode)
+        val view = sideTabView ?: return
+        val params = sideTabParams ?: return
+        val prefs = prefs()
+        val height = sideTabHeightPx(prefs)
+        val width = if (mode == SideTabView.Mode.OCR) {
+            sideTabShape(prefs).widthFor(height)
+        } else {
+            height
+        }
+        if (params.width == width) return
+        // Grown around the handle's centre, shrunk back flush to its edge.
+        val centre = params.x + params.width / 2
+        params.width = width
+        params.x = if (mode == SideTabView.Mode.OCR) {
+            edgeX(view.isOnRightEdge(), screenWidth(), width)
+        } else {
+            centre - width / 2
+        }
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Puts the window back to the resting size of a handle parked on its edge,
+     * without touching the glyph.
+     *
+     * The press widens the window for the drag; a gesture that ends as a tap or
+     * a long press never runs [snapToEdge], so without this the handle would
+     * stay in its drag-sized window (a wider, more touch-hungry strip) until
+     * something else happened to re-park it.
+     */
+    private fun restSideTabGeometry() {
+        val view = sideTabView ?: return
+        val params = sideTabParams ?: return
+        val prefs = prefs()
+        val width = sideTabShape(prefs).widthFor(sideTabHeightPx(prefs))
+        if (params.width == width) return
+        params.width = width
+        params.x = edgeX(view.isOnRightEdge(), screenWidth(), width)
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
     /**
      * Shows the drop target once the dragged tab reaches the upper part of the
      * screen and highlights it while the tab hovers over the circle. Keeping it
      * out of the way until then leaves ordinary edge repositioning uncluttered.
+     *
+     * Reads the live window bounds: a slim handle is dragged as a widened
+     * square, so the hit test has to follow the window, not the resting size.
      */
     private fun updateRemoveTargetForDrag(
         params: WindowManager.LayoutParams,
         screenWidth: Int,
-        screenHeight: Int,
-        tabSize: Int
+        screenHeight: Int
     ) {
-        val centerX = params.x + tabSize / 2f
-        val centerY = params.y + tabSize / 2f
+        val centerX = params.x + params.width / 2f
+        val centerY = params.y + params.height / 2f
         if (centerY > screenHeight * REMOVE_TARGET_REVEAL_FRAC) {
             hideRemoveTarget()
             return
@@ -2487,21 +2686,26 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private fun snapToEdge(
         params: WindowManager.LayoutParams,
-        tabSize: Int
+        tabHeight: Int,
+        shape: SideTabView.Shape
     ) {
         // Read live metrics: the tab can outlive a rotation, so values captured
         // when it was created (e.g. portrait) would park it mid-screen in
         // landscape.
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
-        val centerX = params.x + tabSize / 2
+        // The width is whatever the drag was using (a slim handle is dragged as
+        // a widened square); the resting width follows the shape again.
+        val centerX = params.x + params.width / 2
         val onRightEdge = centerX >= screenWidth / 2
-        val y = params.y.coerceIn(0, (screenHeight - tabSize).coerceAtLeast(0))
+        val y = params.y.coerceIn(0, (screenHeight - tabHeight).coerceAtLeast(0))
+        val tabWidth = shape.widthFor(tabHeight)
 
-        params.x = edgeX(onRightEdge, screenWidth, tabSize)
+        params.width = tabWidth
+        params.x = edgeX(onRightEdge, screenWidth, tabWidth)
         params.y = y
 
-        val maxY = (screenHeight - tabSize).coerceAtLeast(1)
+        val maxY = (screenHeight - tabHeight).coerceAtLeast(1)
         prefs().edit()
             .putBoolean(KEY_SIDE_TAB_EDGE, onRightEdge)
             .putFloat(KEY_SIDE_TAB_Y, y.toFloat() / maxY)
@@ -2516,9 +2720,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun edgeX(onRightEdge: Boolean, screenWidth: Int, tabSize: Int): Int {
+    private fun edgeX(onRightEdge: Boolean, screenWidth: Int, tabWidth: Int): Int {
         // Parked flush against the edge; the edge-facing side stays flat.
-        return if (onRightEdge) screenWidth - tabSize else 0
+        return if (onRightEdge) screenWidth - tabWidth else 0
     }
 
     private fun removeSideTab() {
@@ -2636,6 +2840,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_EDGE = "side_tab_edge"
         const val KEY_SIDE_TAB_Y = "side_tab_y"
         const val KEY_SIDE_TAB_SIZE = "side_tab_size_dp"
+        /**
+         * Handle outline: [SideTabView.SHAPE_SQUARE] (viewfinder glyph) or
+         * [SideTabView.SHAPE_SLIM] (a 1:3 pill carrying only a grabber). The
+         * stored size is always the handle's height.
+         */
+        const val KEY_SIDE_TAB_SHAPE = "side_tab_shape"
         const val KEY_POPUP_STYLE = "popup_style"
         const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
         /**
@@ -2645,6 +2855,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_POPUP_CLOSE_FOR_ANKI_SCREENSHOT = "popup_close_for_anki_screenshot"
         /** When false, lowering the sheet resizes but never enters the hidden state. */
         const val KEY_POPUP_DRAG_HIDE = "popup_drag_hide"
+        /**
+         * When true, a freshly opened popup starts in the hidden state (the
+         * sentence row only, the dictionary WebView collapsed) instead of
+         * expanding; tapping the grabber reveals it as usual.
+         */
+        const val KEY_POPUP_HIDDEN_AT_START = "popup_hidden_at_start"
         /** Remembered bottom-sheet height / floating size (fractions of the screen). */
         const val KEY_POPUP_SHEET_HEIGHT = "popup_sheet_height"
         const val KEY_POPUP_FLOAT_WIDTH = "popup_float_width"
@@ -2654,8 +2870,21 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SELECTION_SHOW_CONFIRM = "selection_show_confirm"
         const val KEY_SELECTION_TAP_OUTSIDE_CLOSE = "selection_tap_outside_close"
         const val KEY_DEBUG_INSPECTOR = "debug_window_inspector"
+        /**
+         * Debug-only: re-enables the side tab's long press (source preview).
+         * Off by default — it opens a full-screen card, which is a diagnostic
+         * rather than something a handle should do while you are trying to drag
+         * it. Settings → Debug → Overlays.
+         */
+        const val KEY_DEBUG_SIDE_TAB_LONG_PRESS = "debug_side_tab_long_press"
         const val POPUP_STYLE_FLOATING = "floating"
         const val POPUP_STYLE_BOTTOM_SHEET = "bottom_sheet"
+
+        /** Main line of the Settings → Popup dictionary preview passage. */
+        private const val SAMPLE_PASSAGE = "漫画"
+
+        /** The ruby beside it, covering the whole word. */
+        private const val SAMPLE_READING = "まんが"
 
         // Popup sizing bounds.
         private const val SHEET_MAX_FRAC = 0.92f

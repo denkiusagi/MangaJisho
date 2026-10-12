@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.AttributeSet
@@ -14,13 +15,24 @@ import android.view.ViewConfiguration
 import kotlin.math.abs
 
 /**
- * Floating OCR handle: a small dark square parked flush against the screen
- * edge. Normally shows a viewfinder/lines glyph (tap opens the screen-area
- * selector); while the selector is active it shows an eye / eye-crossed
- * glyph (tap hides and re-shows the selector). Only the outer side (away
- * from the edge) is rounded; the edge-facing side stays flat like a tab.
- * Drag repositions (snapped to the nearer edge on release by the host
- * service).
+ * Floating OCR handle: a small dark shape parked flush against the screen
+ * edge. The [Shape] picks the outline — [Shape.SQUARE] shows a viewfinder/lines
+ * glyph (tap opens the screen-area selector), [Shape.SLIM] is a narrow 1:3
+ * pill carrying only a grabber line. While the selector is active the square
+ * handle shows an eye / eye-crossed glyph (tap hides and re-shows the
+ * selector); the slim handle has no room for that and keeps its grabber.
+ *
+* Parked, only the outer side (away from the edge) is rounded; the edge-facing
+     * side stays flat like a tab. Being dragged, the whole handle rounds into a
+     * circle instead — it is no longer a tab on an edge but something held in the
+     * hand, and half-rounded would look like a rendering bug mid-screen. The host
+     * service widens the window to a square for the drag so the circle has room to
+     * be a circle (see `showSideTab`). Drag repositions (snapped to the nearer edge
+     * on release by the host service).
+     *
+     * A slim handle is a narrow target, so the gestures are tuned for grabbing
+     * rather than for a comfortable long press: see [dragSlop] and
+     * [longPressTimeoutMs].
  */
 class SideTabView @JvmOverloads constructor(
     context: Context,
@@ -38,9 +50,42 @@ class SideTabView @JvmOverloads constructor(
         EYE_OFF
     }
 
+    /**
+     * Handle outline. The size preference is always the **height**; the width
+     * follows from the shape ([widthFor]), so switching shape keeps the tab the
+     * same height as the rest of its options.
+     */
+    enum class Shape {
+        /** Square handle with the viewfinder / eye glyph. */
+        SQUARE,
+
+        /** Narrow 1:3 pill with just a grabber line. */
+        SLIM;
+
+        /** Window width for this shape at a given height ([sizePx]). */
+        fun widthFor(sizePx: Int): Int = when (this) {
+            SQUARE -> sizePx
+            SLIM -> (sizePx / SLIM_WIDTH_DIVISOR).coerceAtLeast(1)
+        }
+    }
+
     var onTap: (() -> Unit)? = null
     var onDrag: ((deltaX: Int, deltaY: Int) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
+
+    /**
+     * Fired the moment a finger lands, before any movement.
+     *
+     * The host uses it to switch the window to its dragged geometry (a square
+     * that fits the circle glyph) while nothing is moving yet. Doing that on the
+     * first MOVE instead put a window resize — relayout, new surface buffer and
+     * a gesture-exclusion update — between the finger moving and the handle
+     * moving with it, which is exactly the delay a drag cannot hide: everything
+     * after it tracks the finger perfectly. At press time the finger is resting
+     * and the drawn shape does not change (only the drag draws the circle), so
+     * the cost is invisible.
+     */
+    var onPress: (() -> Unit)? = null
 
     /**
      * Fired when the handle is held down without moving (source detection).
@@ -48,15 +93,53 @@ class SideTabView @JvmOverloads constructor(
      * Delivered through a posted runnable rather than a GestureDetector so it
      * composes with the manual tap/drag discrimination below instead of
      * competing with it — a long press that turns into a drag must not also fire.
+     *
+     * Off unless [longPressEnabled] says otherwise: it opens a full-screen
+     * card, which is a diagnostic, not something a handle should do by
+     * accident while you are trying to drag a narrow target.
      */
     var onLongPress: (() -> Unit)? = null
 
+    /**
+     * Whether a held finger may fire [onLongPress]. Ignored when off — the
+     * runnable is not even posted, so a hold costs nothing.
+     */
+    var longPressEnabled: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) removeCallbacks(longPressRunnable)
+        }
+
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    /**
+     * Movement needed to start a drag, in px.
+     *
+     * Smaller than [touchSlop] on purpose. [touchSlop] is ~8dp (28px on a 3.5
+     * density screen), which on a slim handle is over half its width: the tab
+     * would visibly refuse to move for the first finger movement and read as
+     * lag. A handle is not a scrolling list, so nothing is gained by waiting
+     * out the full slop — only a tap/drag misjudgement, and a couple of dp of
+     * finger travel is enough to tell those apart.
+     */
+    private val dragSlop = minOf(touchSlop, (DRAG_SLOP_DP * density).toInt())
+
+    /**
+     * How long a hold must last before it counts as a long press, if long
+     * presses are enabled at all ([longPressEnabled]). Longer than the platform
+     * default because the handle is a small target and dragging is its primary
+     * gesture, while the long press opens a full-screen card that also tears the
+     * handle's window down and back up under the finger, killing any drag in
+     * progress. Dragging gets to win.
+     */
+    private val longPressTimeoutMs =
+        maxOf(ViewConfiguration.getLongPressTimeout().toLong(), LONG_PRESS_MS)
     private var onRightEdge = true
+    private var shape = Shape.SQUARE
     private val background = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        cornerRadii = edgeCornerRadii(true, CORNER_RADIUS_DP * density)
         setColor(BACKGROUND_COLOR)
     }
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -65,6 +148,12 @@ class SideTabView @JvmOverloads constructor(
         strokeWidth = STROKE_DP * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+    }
+    private val grabberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = GLYPH_COLOR
+        style = Paint.Style.STROKE
+        strokeWidth = GRABBER_STROKE_DP * density
+        strokeCap = Paint.Cap.ROUND
     }
 
     private var downRawX = 0f
@@ -79,10 +168,29 @@ class SideTabView @JvmOverloads constructor(
         onLongPress?.invoke()
     }
 
+    init {
+        applyBackgroundShape()
+    }
+
     /** Switches the glyph (OCR viewfinder vs eye / eye-crossed toggle). */
     fun setMode(mode: Mode) {
         if (this.mode == mode) return
         this.mode = mode
+        applyBackgroundShape()
+        invalidate()
+    }
+
+    /** Which edge this handle is parked against. */
+    fun isOnRightEdge(): Boolean = onRightEdge
+
+    /**
+     * Switches the handle outline. The window size belongs to the host, so this
+     * only re-shapes what is drawn inside it.
+     */
+    fun setShape(shape: Shape) {
+        if (this.shape == shape) return
+        this.shape = shape
+        applyBackgroundShape()
         invalidate()
     }
 
@@ -93,13 +201,57 @@ class SideTabView @JvmOverloads constructor(
     fun setEdge(onRightEdge: Boolean) {
         if (this.onRightEdge == onRightEdge) return
         this.onRightEdge = onRightEdge
-        background.cornerRadii = edgeCornerRadii(onRightEdge, CORNER_RADIUS_DP * density)
+        applyBackgroundShape()
         invalidate()
     }
 
+/**
+     * Positions and shapes the handle's background, returning the rect it
+     * occupies.
+ *
+ * The window is deliberately wider than the handle at times — the host widens
+ * it on press so the drag circle fits, and again for the eye glyphs — so the
+ * outline is **not** drawn to the window bounds. It is drawn centred, which
+ * keeps it exactly where it already was when a window grew around it (the host
+ * widens around the handle's centre) and is identical to filling the window
+ * once the window is back to the resting size. Drawing to the bounds instead is
+ * what made a slim handle flash into a big rounded blob the instant it was
+ * pressed.
+ *
+ * While a selection session is up the handle fills the window again: the eye
+ * glyphs need the room, and the eye is the hide/re-show toggle, so it gets the
+ * full square for as long as it is live.
+ *
+ * Only the outer side is rounded; the edge-facing side stays flat so the handle
+ * sits flush against the screen.
+ */
+private fun applyBackgroundShape(): RectF {
+    val drawnWidth = when {
+        shape == Shape.SLIM && mode == Mode.OCR ->
+            Shape.SLIM.widthFor(height).coerceAtMost(width)
+        else -> width
+    }
+    val left = (width - drawnWidth) / 2
+    background.setBounds(left, 0, left + drawnWidth, height)
+    val rect = RectF(left.toFloat(), 0f, (left + drawnWidth).toFloat(), height.toFloat())
+    val r = if (dragging) {
+        minOf(rect.width(), rect.height()) / 2f
+    } else {
+        // Proportional to the handle's short side rather than a fixed dp value:
+        // the same roundness the square handle has (14dp on 48dp) on a slim
+        // one, where a fixed radius is wider than half the pill and turns the
+        // outer end into a full semicircular cap — which shifts the drawn mass
+        // and makes a centred grabber look off-centre however exact its x is.
+        (minOf(rect.width(), rect.height()) * CORNER_RADIUS_RATIO)
+            .coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
+    }
+    background.cornerRadii = edgeCornerRadii(onRightEdge, r)
+    return rect
+}
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        background.setBounds(0, 0, w, h)
+        applyBackgroundShape()
         updateGestureExclusion(w, h)
     }
 
@@ -117,12 +269,46 @@ class SideTabView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val rect = applyBackgroundShape()
+        val w = rect.width()
+        val h = rect.height()
         background.draw(canvas)
-        when (mode) {
-            Mode.OCR -> drawOcrGlyph(canvas, width.toFloat(), height.toFloat())
-            Mode.EYE -> drawEyeGlyph(canvas, width.toFloat(), height.toFloat(), crossed = false)
-            Mode.EYE_OFF -> drawEyeGlyph(canvas, width.toFloat(), height.toFloat(), crossed = true)
+        if (shape == Shape.SLIM && mode == Mode.OCR) {
+            // The slim pill has no room for the scan-frame / eye glyphs, so it
+            // carries only the grabber — which is also the honest icon for a
+            // handle whose whole job is being dragged along the edge.
+            drawGrabber(canvas, rect, w, h)
+            return
         }
+        when (mode) {
+            Mode.OCR -> drawOcrGlyph(canvas, w, h)
+            Mode.EYE -> drawEyeGlyph(canvas, w, h, crossed = false)
+            Mode.EYE_OFF -> drawEyeGlyph(canvas, w, h, crossed = true)
+        }
+    }
+
+    /**
+     * Grabber glyph: one short, thick vertical line — the handle's axis runs
+     * along the screen edge, so the line does too. It gets its own paint
+     * because it is the only glyph without a frame to sit in, and at the
+     * outline weight of the other glyphs it all but disappears in a 12dp-wide
+     * pill.
+     *
+     * Parked, it sits closer to the screen edge than the geometric centre of the
+     * handle, mirrored per edge so it is always the same distance from the
+     * screen: on a handle this narrow the rounded outer end reads as the body of
+     * the tab, so the centre of the bounding box looks like the line is drifting
+     * away from the edge. Picked up, the handle is a circle centred in its
+     * window and so is the line.
+     */
+    private fun drawGrabber(canvas: Canvas, rect: RectF, w: Float, h: Float) {
+        val half = (h * GRABBER_LENGTH_FRACTION) / 2f
+        val cx = when {
+            dragging -> rect.centerX()
+            onRightEdge -> rect.right - w * GRABBER_EDGE_BIAS
+            else -> rect.left + w * GRABBER_EDGE_BIAS
+        }
+        canvas.drawLine(cx, h / 2f - half, cx, h / 2f + half, grabberPaint)
     }
 
     /**
@@ -197,7 +383,8 @@ class SideTabView @JvmOverloads constructor(
                 downRawY = event.rawY
                 dragging = false
                 longPressed = false
-                postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+                onPress?.invoke()
+                if (longPressEnabled) postDelayed(longPressRunnable, longPressTimeoutMs)
                 return true
             }
 
@@ -205,10 +392,12 @@ class SideTabView @JvmOverloads constructor(
                 val deltaX = (event.rawX - downRawX).toInt()
                 val deltaY = (event.rawY - downRawY).toInt()
                 if (!dragging &&
-                    (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)
+                    (abs(event.rawX - downRawX) > dragSlop || abs(event.rawY - downRawY) > dragSlop)
                 ) {
                     dragging = true
                     removeCallbacks(longPressRunnable)
+                    applyBackgroundShape()
+                    invalidate()
                 }
                 if (dragging) {
                     onDrag?.invoke(deltaX, deltaY)
@@ -219,6 +408,9 @@ class SideTabView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPressRunnable)
                 if (dragging) {
+                    dragging = false
+                    applyBackgroundShape()
+                    invalidate()
                     onDragEnd?.invoke()
                 } else if (!longPressed) {
                     onTap?.invoke()
@@ -237,13 +429,51 @@ class SideTabView @JvmOverloads constructor(
     companion object {
         private const val BACKGROUND_COLOR = 0xFF1E1E1E.toInt()
         private const val GLYPH_COLOR = 0xFFE8E6E3.toInt()
-        private const val CORNER_RADIUS_DP = 14f
+
+        /**
+         * Corner radius as a fraction of the handle's short side — 14dp on the
+         * 48dp square handle, and proportionally smaller on a slim one.
+         */
+        private const val CORNER_RADIUS_RATIO = 14f / 48f
         private const val STROKE_DP = 2f
+        /** The grabber is drawn heavier than the outlined glyphs. */
+        private const val GRABBER_STROKE_DP = 3.5f
         private const val GLYPH_INSET_DP = 12f
         private const val BRACKET_ARM_DP = 6f
 
+        /** Grabber line length as a fraction of the handle's height. */
+        private const val GRABBER_LENGTH_FRACTION = 0.4f
+
+        /**
+         * How far across the handle the grabber sits, as a fraction of its
+         * width, measured from the screen edge (see [drawGrabber]).
+         */
+        private const val GRABBER_EDGE_BIAS = 0.35f
+
+        /** Movement that starts a drag, in dp (see [SideTabView.dragSlop]). */
+        private const val DRAG_SLOP_DP = 4f
+
+        /** Hold time that counts as a long press, in ms. */
+        private const val LONG_PRESS_MS = 700L
+
         /** Default side length of the square handle, in dp. */
         const val SIZE_DP = 48
+
+        /** [Shape.SLIM] is one third as wide as it is tall. */
+        private const val SLIM_WIDTH_DIVISOR = 3
+
+        /** Persisted ids for [Shape]; unknown/absent values fall back to SQUARE. */
+        const val SHAPE_SQUARE = "square"
+        const val SHAPE_SLIM = "slim"
+
+        /** Resolves a persisted [Shape] id, defaulting to [Shape.SQUARE]. */
+        fun shapeFor(id: String?): Shape = if (id == SHAPE_SLIM) Shape.SLIM else Shape.SQUARE
+
+        /** The persisted id of this shape. */
+        fun idOf(shape: Shape): String = when (shape) {
+            Shape.SQUARE -> SHAPE_SQUARE
+            Shape.SLIM -> SHAPE_SLIM
+        }
 
         /**
          * Corner radii with only the outer side rounded: [top-left, top-right,
