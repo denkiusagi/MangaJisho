@@ -263,7 +263,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         val params = sideTabParams ?: return
         val prefs = prefs()
         val tabHeight = sideTabHeightPx(prefs)
-        val tabWidth = sideTabShape(prefs).widthFor(tabHeight)
+        // The handle decides its resting width (pill vs eye square), not the shape.
+        val tabWidth = view.restingWidth()
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
         val onRightEdge = prefs.getBoolean(KEY_SIDE_TAB_EDGE, true)
@@ -2523,16 +2524,11 @@ class SideTabAccessibilityService : AccessibilityService() {
      * width after a tap that never became a drag.
      */
     private fun applySideTabMode(mode: SideTabView.Mode) {
-        sideTabView?.setMode(mode)
         val view = sideTabView ?: return
         val params = sideTabParams ?: return
-        val prefs = prefs()
-        val height = sideTabHeightPx(prefs)
-        val width = if (mode == SideTabView.Mode.OCR) {
-            sideTabShape(prefs).widthFor(height)
-        } else {
-            height
-        }
+        view.setMode(mode)
+        // The handle decides its own resting width for the glyph it now shows.
+        val width = view.restingWidth()
         if (params.width == width) return
         // Grown around the handle's centre, shrunk back flush to its edge.
         val centre = params.x + params.width / 2
@@ -2549,8 +2545,8 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Puts the window back to the resting size of a handle parked on its edge,
-     * without touching the glyph.
+     * Puts the window back to the resting size of the handle currently on
+     * screen, without touching its glyph.
      *
      * The press widens the window for the drag; a gesture that ends as a tap or
      * a long press never runs [snapToEdge], so without this the handle would
@@ -2560,8 +2556,7 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun restSideTabGeometry() {
         val view = sideTabView ?: return
         val params = sideTabParams ?: return
-        val prefs = prefs()
-        val width = sideTabShape(prefs).widthFor(sideTabHeightPx(prefs))
+        val width = view.restingWidth()
         if (params.width == width) return
         params.width = width
         params.x = edgeX(view.isOnRightEdge(), screenWidth(), width)
@@ -2695,11 +2690,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         val screenWidth = screenWidth()
         val screenHeight = screenHeight()
         // The width is whatever the drag was using (a slim handle is dragged as
-        // a widened square); the resting width follows the shape again.
+        // a widened square); the resting width is the handle's own — a pill for
+        // the grabber, the full square while an eye glyph is up, which a drag
+        // that started in the eye state must not shrink back to a pill.
         val centerX = params.x + params.width / 2
         val onRightEdge = centerX >= screenWidth / 2
         val y = params.y.coerceIn(0, (screenHeight - tabHeight).coerceAtLeast(0))
-        val tabWidth = shape.widthFor(tabHeight)
+        val tabWidth = sideTabView?.restingWidth() ?: shape.widthFor(tabHeight)
 
         params.width = tabWidth
         params.x = edgeX(onRightEdge, screenWidth, tabWidth)

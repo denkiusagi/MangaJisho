@@ -184,6 +184,21 @@ class SideTabView @JvmOverloads constructor(
     fun isOnRightEdge(): Boolean = onRightEdge
 
     /**
+     * Width the window should rest at: the 1:3 pill while the grabber is up, the
+     * full square while an eye glyph is (they have no room in a pill).
+     *
+     * The host asks for this rather than recomputing it from the shape, so
+     * "what this handle looks like when parked" is decided in exactly one place
+     * — the same rule [applyBackgroundShape] draws from. Deriving it from the
+     * shape alone is what made a drag that started in the eye state snap back to
+     * a pill-sized window with the eye still in it.
+     */
+    fun restingWidth(): Int = when {
+        shape == Shape.SLIM && mode == Mode.OCR -> shape.widthFor(height)
+        else -> height
+    }
+
+    /**
      * Switches the handle outline. The window size belongs to the host, so this
      * only re-shapes what is drawn inside it.
      */
@@ -222,30 +237,38 @@ class SideTabView @JvmOverloads constructor(
  * glyphs need the room, and the eye is the hide/re-show toggle, so it gets the
  * full square for as long as it is live.
  *
- * Only the outer side is rounded; the edge-facing side stays flat so the handle
- * sits flush against the screen.
+ * Parked, only the outer side is rounded; the edge-facing side stays flat so
+ * the handle sits flush against the screen. Dragged, the handle is a circle on
+ * every side, whichever glyph it is carrying.
  */
 private fun applyBackgroundShape(): RectF {
     val drawnWidth = when {
-        shape == Shape.SLIM && mode == Mode.OCR ->
-            Shape.SLIM.widthFor(height).coerceAtMost(width)
+        // Picked up: the window is the square the drag circle needs, and the
+        // handle fills it.
+        dragging -> width
+        // Parked, a slim handle is the pill — unless an eye glyph is up, which
+        // has no room in one, so the eye gets the full square.
+        shape == Shape.SLIM && mode == Mode.OCR -> shape.widthFor(height).coerceAtMost(width)
         else -> width
     }
     val left = (width - drawnWidth) / 2
     background.setBounds(left, 0, left + drawnWidth, height)
     val rect = RectF(left.toFloat(), 0f, (left + drawnWidth).toFloat(), height.toFloat())
-    val r = if (dragging) {
-        minOf(rect.width(), rect.height()) / 2f
+    val shortSide = minOf(rect.width(), rect.height())
+    if (dragging) {
+        // A picked-up handle is a circle on every side: it is no longer a tab
+        // hanging off an edge, and keeping one flat side would read as a bug
+        // mid-screen.
+        background.cornerRadius = shortSide / 2f
     } else {
         // Proportional to the handle's short side rather than a fixed dp value:
         // the same roundness the square handle has (14dp on 48dp) on a slim
         // one, where a fixed radius is wider than half the pill and turns the
         // outer end into a full semicircular cap — which shifts the drawn mass
         // and makes a centred grabber look off-centre however exact its x is.
-        (minOf(rect.width(), rect.height()) * CORNER_RADIUS_RATIO)
-            .coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
+        background.cornerRadii =
+            edgeCornerRadii(onRightEdge, (shortSide * CORNER_RADIUS_RATIO).coerceAtMost(shortSide / 2f))
     }
-    background.cornerRadii = edgeCornerRadii(onRightEdge, r)
     return rect
 }
 
