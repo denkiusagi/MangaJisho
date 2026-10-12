@@ -18,6 +18,7 @@ import com.du.mangajisho.anki.screenshotMimeType
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.buildTemplateData
 import com.du.mangajisho.anki.usesScreenshotMarker
+import com.du.mangajisho.source.MangaSourceInfo
 import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.TermResult
@@ -331,6 +332,222 @@ class AnkiScreenshotTest {
         val out = engine.renderField("{source}", defaultSource(), build, errors)
         assertTrue(errors.isEmpty())
         assertEquals("", out)
+    }
+
+    // ---- {source} fills itself in from the reader metadata ----
+
+    /**
+     * The whole feature: a format containing only `{source}` produces the
+     * detected series and chapter, with no prompt and no other markers.
+     */
+    @Test
+    fun sourceMarkerBuildsItselfFromTheDetectedMetadata() = runBlocking {
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi Ch. 134", out)
+    }
+
+    @Test
+    fun sourceMarkerUsesTheTitleAloneWhenTheChapterIsUnnumbered() = runBlocking {
+        val build = buildTemplateData(
+            entry(),
+            detectedContext().copy(chapterNumber = "", chapterName = "Prologue")
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi", out)
+    }
+
+    /**
+     * Page and reader are deliberately not part of it: the source identifies
+     * *where* a word came from, and both change on every page turn.
+     */
+    @Test
+    fun sourceMarkerLeavesOutThePageAndTheReader() = runBlocking {
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertFalse(out.contains("8"))
+        assertFalse(out.contains("Komikku"))
+    }
+
+    /** A user who did type something keeps what they typed. */
+    @Test
+    fun aTypedSourceWinsOverTheDetection() = runBlocking {
+        val build = buildTemplateData(
+            entry(),
+            detectedContext().copy(source = "My Book Ch. 3")
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("My Book Ch. 3", out)
+    }
+
+    /** A chapter with no series identifies nothing, so it renders as empty. */
+    @Test
+    fun sourceMarkerIsEmptyWhenOnlyAPageWasRead() = runBlocking {
+        val build = buildTemplateData(
+            entry(),
+            detectedContext().copy(mangaTitle = "", chapterNumber = "", chapterName = "")
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", defaultSource(), build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("", out)
+    }
+
+    /**
+     * The host decides whether to prompt on this same value, so the two must
+     * not drift: whenever `{source}` would render something, the prompt is
+     * skipped, and whenever it would render nothing, the prompt still appears.
+     * A drift here means either asking the user what we already know, or
+     * creating a card with a silently empty field.
+     */
+    @Test
+    fun theKotlinAndHandlebarsSourcesAgreeOnWhenThereIsASource() = runBlocking {
+        val cases = listOf(
+            MangaSourceInfo(mangaTitle = "Kagura Bachi", chapterNumber = "134"),
+            MangaSourceInfo(mangaTitle = "Kagura Bachi"),
+            MangaSourceInfo(chapterNumber = "134"),
+            MangaSourceInfo(chapterName = "Back to the port", page = 8, pageCount = 16),
+            MangaSourceInfo()
+        )
+        for (info in cases) {
+            val build = buildTemplateData(
+                entry(),
+                AnkiNoteContext(
+                    fullQuery = "x",
+                    mangaTitle = info.mangaTitle,
+                    chapterNumber = info.chapterNumber,
+                    chapterName = info.chapterName,
+                    page = info.page,
+                    pageCount = info.pageCount
+                )
+            )
+            val errors = mutableListOf<String>()
+            val rendered = engine.renderField("{source}", defaultSource(), build, errors)
+            assertTrue("errors: $errors", errors.isEmpty())
+            assertEquals("${info.describe()} -> rendered", info.sourceLabel, rendered)
+
+            val settings = AnkiSettings(
+                sourcePromptEnabled = true,
+                sourcePromptInPopup = true
+            )
+            assertEquals(
+                "${info.describe()} -> prompt",
+                info.sourceLabel.isBlank(),
+                settings.shouldPromptSource(inApp = false, detectedSource = info.sourceLabel)
+            )
+        }
+    }
+
+    /**
+     * `{source}` resolves against a template that never defines it — a
+     * hand-written one, or one pasted before the app had its own markers. That
+     * is the case the engine-owned `APP_PARTIALS` block exists for.
+     */
+    @Test
+    fun sourceMarkerBuildsItselfAgainstATemplateThatHasNoSourcePartial() = runBlocking {
+        val bare = "{{#*inline \"expression\"}}{{definition.expression}}{{/inline}}"
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", bare, build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi Ch. 134", out)
+    }
+
+    /**
+     * The nested `context.source` stays the raw typed text, so a template can
+     * tell "what the user answered" from "what the card will say". It is a
+     * handlebars path, not a marker — the marker regex has no `.` in it.
+     */
+    @Test
+    fun contextSourceStaysTheRawTypedValue() = runBlocking {
+        val custom = "{{#*inline \"source\"}}[{{context.source}}]{{/inline}}"
+        val build = buildTemplateData(
+            entry(),
+            detectedContext().copy(source = "My Book Ch. 3")
+        )
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", custom, build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("[My Book Ch. 3]", out)
+    }
+
+    /**
+     * Regression, verified on device: Yomitan's default template *already*
+     * defines a `source` partial, so a user who pasted it kept that definition
+     * and beat the app's. The rule lived in the partial, so the detection filled
+     * in, the prompt was correctly skipped, and the card's Source field still
+     * came out empty. The value is resolved in the template data instead, which
+     * no template can override.
+     *
+     * The pasted template below also carries a custom `jp_mining_glossary`
+     * partial, exactly as the device's did — which is why migrating the stored
+     * template by matching its text would not have been a fix.
+     */
+    @Test
+    fun sourceMarkerFillsItselfOnAPastedYomitanTemplate() = runBlocking {
+        val pasted = """
+            {{#*inline "sentence"}}
+                {{~#if definition.cloze}}{{{definition.cloze.sentence}}}{{/if~}}
+            {{/inline}}
+
+            {{#*inline "source"}}
+                {{~#if source}}{{{source}}}{{/if~}}
+            {{/inline}}
+
+            {{#*inline "jp_mining_glossary"}}
+                <div class="yomitan-glossary">{{#each definition.glossary}}{{this}}{{/each}}</div>
+            {{~/inline~}}
+        """.trimIndent()
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", pasted, build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi Ch. 134", out)
+    }
+
+    /** A user's own layout for `{source}` still wins, and can read the parts. */
+    @Test
+    fun aUserLayoutForSourceStillWins() = runBlocking {
+        val custom = "{{#*inline \"source\"}}{{mangaTitle}} p.{{page}}{{/inline}}"
+        val build = buildTemplateData(entry(), detectedContext())
+        val errors = mutableListOf<String>()
+        val out = engine.renderField("{source}", custom, build, errors)
+        assertTrue("errors: $errors", errors.isEmpty())
+        assertEquals("Kagura Bachi p.8", out)
+    }
+
+    @Test
+    fun sourcePromptIsSkippedOnlyWhenTheMetadataCanAnswer() {
+        val on = AnkiSettings(sourcePromptEnabled = true, sourcePromptInPopup = true)
+        // Detected: the prompt must never open over a reader page.
+        assertFalse(on.shouldPromptSource(inApp = false, detectedSource = "Kagura Bachi Ch. 134"))
+        assertFalse(on.shouldPromptSource(inApp = false, detectedSource = "Kagura Bachi"))
+        // Nothing detected: the toggle still does what it says.
+        assertTrue(on.shouldPromptSource(inApp = false, detectedSource = ""))
+        // Toggle off: no prompt either way.
+        val off = AnkiSettings()
+        assertFalse(off.shouldPromptSource(inApp = false, detectedSource = ""))
+        assertFalse(off.shouldPromptSource(inApp = false, detectedSource = "Kagura Bachi Ch. 134"))
+    }
+
+    /**
+     * The in-app host always has nothing detected (getting there means MangaJisho
+     * is in the foreground, not the reader), so it prompts exactly as before.
+     */
+    @Test
+    fun theInAppHostAlwaysFallsBackToThePrompt() {
+        val on = AnkiSettings(sourcePromptEnabled = true, sourcePromptInApp = true)
+        assertTrue(on.shouldPromptSource(inApp = true, detectedSource = ""))
+        // Per-host gating is unchanged by the detection.
+        assertFalse(on.shouldPromptSource(inApp = false, detectedSource = ""))
     }
 
     /**

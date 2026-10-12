@@ -38,10 +38,15 @@ data class AnkiSettings(
     val screenshotPromptInApp: Boolean = false,
     val screenshotPromptInPopup: Boolean = false,
     /**
-     * Prompt the user for a free-text "source" when adding an expression,
-     * exposed to card templates as `{source}`. Master [sourcePromptEnabled]
-     * switch plus per-host toggles (in-app dictionary page / floating popup),
-     * mirroring the screenshot prompt. It runs after the screenshot step.
+     * Prompt for a free-text "source" when adding an expression, exposed to
+     * card templates as `{source}`. Master [sourcePromptEnabled] switch plus
+     * per-host toggles (in-app dictionary page / floating popup), mirroring the
+     * screenshot prompt. It runs after the screenshot step.
+     *
+     * This is the *fallback*, not the normal path: a card format only has to
+     * contain `{source}`, and when the lookup came from a reader app that told
+     * us the series and chapter, `{source}` fills itself in and the prompt is
+     * skipped entirely — see [shouldPromptSource].
      */
     val sourcePromptEnabled: Boolean = false,
     val sourcePromptInApp: Boolean = false,
@@ -88,6 +93,20 @@ data class AnkiSettings(
      */
     fun shouldPromptSource(inApp: Boolean): Boolean =
         sourcePromptEnabled && (if (inApp) sourcePromptInApp else sourcePromptInPopup)
+
+    /**
+     * The decision the hosts actually make: prompt only when the *lookup* could
+     * not already answer `{source}` on its own.
+     *
+     * [detectedSource] is `MangaSourceInfo.sourceLabel` — what the reader app's
+     * own UI told us about the current chapter, blank when no integration
+     * matched, the reader app was not in the foreground, or the integration is
+     * switched off. Asking the user for something we already read would be the
+     * prompt's real cost: it is an overlay, an IME and a tap on every single
+     * card, forever, for an answer that is already on screen.
+     */
+    fun shouldPromptSource(inApp: Boolean, detectedSource: String): Boolean =
+        shouldPromptSource(inApp) && detectedSource.isBlank()
 
     fun toJson(): JSONObject {
         val o = JSONObject()

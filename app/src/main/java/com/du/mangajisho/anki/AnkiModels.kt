@@ -1,5 +1,7 @@
 package com.du.mangajisho.anki
 
+import com.du.mangajisho.source.mangaSourceLabel
+
 /**
  * Phase 1 Anki models. Mirrors Yomitan's options-schema/anki settings shape
  * (`ext/js/pages/settings/anki-controller.js`, `options-schema.json`) and the
@@ -153,8 +155,10 @@ data class AnkiNoteContext(
     val url: String = "",
     /**
      * Free-text source entered by the user in the add prompt (book, chapter,
-     * episode, …), exposed to templates as `{source}`. Empty = no prompt /
-     * accepted blank.
+     * episode, …). Empty when the prompt was skipped or accepted blank.
+     *
+     * A card's `{source}` field renders [resolvedSource], not this — use
+     * [resolvedSource] when you mean "what the card will say".
      */
     val source: String = "",
     /**
@@ -186,4 +190,24 @@ data class AnkiNoteContext(
     val pageCount: Int = 0,
     /** Reader app the source came from ("Komikku"), for templates that want it. */
     val readerApp: String = ""
-)
+) {
+    /**
+     * What a card's `{source}` field actually holds: the user's own answer when
+     * they gave one, else what the reader app's own UI told us.
+     *
+     * Resolved here, in the data, rather than inside a handlebars partial —
+     * because Yomitan's default template already *defines* a `source` partial
+     * (`{{#if source}}{{{source}}}{{/if}}`), and a template the user pasted
+     * therefore keeps that definition and beats the app's. Doing it there meant
+     * the detection filled in, the prompt was correctly skipped, and the field
+     * still came out empty for anyone with a customised template — verified on
+     * device, and the users most likely to customise a template are exactly the
+     * ones using `{source}`. A value in the data cannot be overridden that way.
+     *
+     * A user who *wants* a different layout still overrides it: their own
+     * `{{#*inline "source"}}` wins and can read [mangaTitle] / [chapterNumber]
+     * directly.
+     */
+    val resolvedSource: String
+        get() = source.ifBlank { mangaSourceLabel(mangaTitle, chapterNumber) }
+}

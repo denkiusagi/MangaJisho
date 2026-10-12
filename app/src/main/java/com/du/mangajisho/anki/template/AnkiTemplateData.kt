@@ -341,9 +341,13 @@ suspend fun buildTemplateData(
         // without them leaking into `{sentence}`.
         "sentence" to sentence,
         "sentenceWithFurigana" to sentenceWithFurigana,
-        // App-specific (not a Yomitan variable): the user-entered source from
-        // the add prompt, so a card format can render `{source}`.
-        "source" to context.source,
+        // App-specific (not a Yomitan variable): where this card came from —
+        // the user's own answer, or the series/chapter read out of the app the
+        // lookup came from when they did not give one. Resolved in the data
+        // rather than in the `source` partial, because Yomitan's own default
+        // template already defines that partial and a pasted copy wins over the
+        // app's; see AnkiNoteContext.resolvedSource.
+        "source" to context.resolvedSource,
         // App-specific: the series/chapter/page read out of the app the lookup
         // came from (accessibility node tree, no OCR). Kept as separate
         // variables rather than one pre-joined string so a card format can lay
@@ -360,6 +364,8 @@ suspend fun buildTemplateData(
             "fullQuery" to context.fullQuery,
             "sentence" to sentence,
             "sentenceWithFurigana" to sentenceWithFurigana,
+            // Raw: what the user actually typed, unlike the resolved top-level
+            // `source`. A template can tell the two apart.
             "source" to context.source,
             "mangaTitle" to context.mangaTitle,
             "chapterNumber" to context.chapterNumber,

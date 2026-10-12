@@ -15,6 +15,11 @@ package com.du.mangajisho.source
  * them freely — `{{mangaTitle}} Ch.{{chapterNumber}} p.{{page}}` into one
  * `{source}` field, for instance. See the `mangaTitle` / `chapterNumber` /
  * `chapterName` / `page` / `pageCount` keys in `AnkiTemplateData`.
+ *
+ * Most users never write any of those markers: they put a single `{source}` in
+ * their card format and let the app decide. [mangaSourceLabel] is that value —
+ * it fills the `{source}` field in and decides whether the manual source prompt
+ * is needed at all. See `AnkiSettings.shouldPromptSource(inApp, detectedSource)`.
  */
 data class MangaSourceInfo(
     /** Id of the [SourceDetector] that produced this. */
@@ -80,6 +85,13 @@ data class MangaSourceInfo(
             .joinToString(SUMMARY_SEPARATOR)
 
     /**
+     * The one-line source a card wants, built by [mangaSourceLabel] from this
+     * result's title and chapter.
+     */
+    val sourceLabel: String
+        get() = mangaSourceLabel(mangaTitle, chapterNumber)
+
+    /**
      * Fills this result's blanks from [other] and keeps everything already
      * known. Used to stitch together the halves of a read that needed the
      * reader's UI toggled — see [SourceManager.detect].
@@ -109,4 +121,25 @@ data class MangaSourceInfo(
 
         private const val SUMMARY_SEPARATOR = " - "
     }
+}
+
+/**
+ * The one-line source a card's `{source}` field holds: `"Kagura Bachi Ch. 134"`,
+ * the bare series title for an unnumbered chapter, or blank when the reader did
+ * not say what series this is.
+ *
+ * Takes the two flat fields rather than a [MangaSourceInfo] because the Anki
+ * template data only ever holds the flattened ones — and **this is the one
+ * definition of the format**: the host's prompt gate and the value rendered
+ * into the note both go through it, so they cannot drift.
+ *
+ * The series title is required — a chapter number on its own ("Ch. 134")
+ * identifies nothing once it leaves the reader, so there is nothing to put on
+ * the card. The chapter *name*, the page and the reader app are deliberately
+ * excluded: decorative, or they change on every page turn.
+ */
+fun mangaSourceLabel(mangaTitle: String, chapterNumber: String): String = when {
+    mangaTitle.isBlank() -> ""
+    chapterNumber.isBlank() -> mangaTitle
+    else -> "$mangaTitle ${MangaSourceInfo.CHAPTER_PREFIX} $chapterNumber"
 }

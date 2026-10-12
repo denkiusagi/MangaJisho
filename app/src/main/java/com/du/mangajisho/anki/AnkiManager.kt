@@ -471,6 +471,19 @@ class AnkiManager(
     fun shouldPromptSource(inApp: Boolean): Boolean = _settings.value.shouldPromptSource(inApp)
 
     /**
+     * The host's real question: can the lookup answer `{source}` by itself?
+     *
+     * [detectedSource] is `MangaSourceInfo.sourceLabel` for the lookup in
+     * flight, so a card added over a reader page that named the series and
+     * chapter never opens the prompt — the same `{source}` field fills itself
+     * in from the detection. Blank (nothing detected, wrong app in the
+     * foreground, integration off) falls back to asking the user, so the
+     * toggle still does what it says everywhere else.
+     */
+    fun shouldPromptSource(inApp: Boolean, detectedSource: String): Boolean =
+        _settings.value.shouldPromptSource(inApp, detectedSource)
+
+    /**
      * Last source the user accepted in the add prompt (pre-fills the field
      * when [AnkiSettings.sourceRememberLast] is on). Stored outside the
      * settings blob so writing it never re-renders live dictionary results

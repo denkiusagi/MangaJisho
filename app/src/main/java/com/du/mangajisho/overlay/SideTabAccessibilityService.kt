@@ -984,6 +984,11 @@ class SideTabAccessibilityService : AccessibilityService() {
      * `sentence` is the bare text, always — readings go to the separate
      * `sentenceWithFurigana` variable so the stock `{sentence}` marker stays
      * usable on the stock Yomitan template without the user having to edit it.
+     *
+     * The reader metadata rides along whether or not this host's card format
+     * mentions it: `{source}` builds itself out of [MangaSourceInfo.sourceLabel]
+     * on the template side, and the individual parts are there for a format that
+     * wants them laid out differently.
      */
     private fun popupNoteContext(
         query: String,
@@ -995,8 +1000,22 @@ class SideTabAccessibilityService : AccessibilityService() {
         mangaTitle = popupSource?.mangaTitle.orEmpty(),
         chapterNumber = popupSource?.chapterNumber.orEmpty(),
         chapterName = popupSource?.chapterName.orEmpty(),
+        page = popupSource?.page ?: 0,
+        pageCount = popupSource?.pageCount ?: 0,
         readerApp = popupSource?.appLabel.orEmpty()
     )
+
+    /**
+     * Whether this add needs to ask the user for a source.
+     *
+     * Skipped whenever [popupSource] can answer on its own — the whole point of
+     * the detection is that a `{source}` field needs nothing from the user when
+     * the reader was already telling us. The manual prompt still appears for
+     * everything the detection could not cover: a non-reader app in the
+     * foreground, no matching integration, or the reader showing no title.
+     */
+    private fun shouldPromptSource(inApp: Boolean = false): Boolean =
+        app.ankiManager.shouldPromptSource(inApp, popupSource?.sourceLabel.orEmpty())
 
     /**
      * Deck-probe refresh for the current popup page: checks every shown entry
@@ -1524,7 +1543,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 format.icon,
                 addAnyway = null
             ))
-            val source = if (app.ankiManager.shouldPromptSource(inApp = false)) {
+            val source = if (shouldPromptSource(inApp = false)) {
                 awaitSourceInput() ?: run {
                     patchPopupAnki(entry, entryIndex, com.du.mangajisho.anki.AnkiButtonRenderer.Button(
                         formatIndex,
@@ -1761,7 +1780,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         pending: PendingPopupScreenshot,
         upload: ScreenshotUpload?
     ) {
-        val source = if (app.ankiManager.shouldPromptSource(inApp = false)) {
+        val source = if (shouldPromptSource(inApp = false)) {
             awaitSourceInput() ?: run {
                 restorePopupButton(pending)
                 return

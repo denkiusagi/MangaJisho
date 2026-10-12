@@ -479,9 +479,15 @@ fun loadDictionaries() {
      * Source step of an in-app add (after the screenshot step): prompts for a
      * source when enabled, otherwise adds straight away. Runs on the main
      * thread (ViewModel scope).
+     *
+     * This host always passes an empty `detectedSource`, which is why it still
+     * prompts exactly as the toggle says. Detection needs the *foreground* app's
+     * node tree, and getting here means MangaJisho is in the foreground instead
+     * — so there is nothing to read. The popup host, which does run over a
+     * reader, is where a detected source skips the prompt.
      */
     private fun beginInAppSourceOrAdd(add: PendingInAppAdd) {
-        if (ankiManager.shouldPromptSource(inApp = true)) {
+        if (ankiManager.shouldPromptSource(inApp = true, detectedSource = "")) {
             pendingInAppAdd = add
             val initial = if (ankiManager.settings.value.sourceRememberLast) {
                 ankiManager.lastSource()

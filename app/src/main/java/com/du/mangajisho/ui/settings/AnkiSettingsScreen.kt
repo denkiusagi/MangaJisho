@@ -660,8 +660,8 @@ private fun SourceScreen(
             PreferenceGroupHeader("Source prompt")
             SwitchPreferenceRow(
                 title = "Prompt for a source",
-                subtitle = "Ask for a source when adding a card (available to " +
-                    "templates as {source})",
+                subtitle = "Ask for a source when the app can't work it out " +
+                    "itself (available to templates as {source})",
                 checked = settings.sourcePromptEnabled,
                 onCheckedChange = { onUpdate(settings.copy(sourcePromptEnabled = it)) }
             )
@@ -687,9 +687,11 @@ private fun SourceScreen(
                 )
             }
             InfoPreferenceRow(
-                "The source prompt appears after the screenshot step (when that " +
-                    "is enabled). Add a card-format field using the {source} " +
-                    "marker to store it."
+                "A {source} field fills itself in. When the lookup came from a " +
+                    "reader app that names the series and chapter (see " +
+                    "Settings → Integrations), the card gets those instead of " +
+                    "asking you, so this prompt only appears when there is " +
+                    "nothing to read."
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -749,7 +751,8 @@ private fun sourceSummary(settings: AnkiSettings): String {
         "popup".takeIf { settings.sourcePromptInPopup }
     )
     val promptText = if (hosts.isEmpty()) "no hosts selected" else hosts.joinToString(" + ")
-    return if (settings.sourceRememberLast) "$promptText · remember last" else promptText
+    val base = "$promptText · when unknown"
+    return if (settings.sourceRememberLast) "$base · remember last" else base
 }
 
 private fun screenshotSummary(settings: AnkiSettings): String {

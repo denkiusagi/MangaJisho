@@ -214,6 +214,16 @@
     {{~#if definition.cloze}}{{{definition.cloze.sentence}}}{{/if~}}
 {{/inline}}
 
+{{! The one field most card formats need: where this card came from. It prints
+     whatever the `source` variable holds, which the app resolves before
+     rendering — the value the user typed in the source prompt if there was
+     one, otherwise the manga title (and chapter) read out of the reader app
+     itself. So this stays a plain passthrough and never has to know which of
+     the two it is getting; building that choice here instead would be undone
+     by every template that already defines its own source partial. Do not
+     write handlebars expressions inside this comment: a comment ends at the
+     first closing brace pair, so the rest would be parsed as template text
+     and leak into every field. }}
 {{#*inline "source"}}
     {{~#if source}}{{{source}}}{{/if~}}
 {{/inline}}
