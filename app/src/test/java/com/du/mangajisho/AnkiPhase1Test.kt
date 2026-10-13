@@ -119,36 +119,30 @@ class AnkiPhase1Test {
     }
 
     @Test
-    fun deckProbeIsScopedToNoteDeck() = runBlocking {
-        val seenScopes = mutableListOf<DuplicateScope>()
-        val backend = object : AnkiBackend {
-            override val capabilities = AnkiCapabilities()
-            override suspend fun version(): Int = 2
-            override suspend fun deckNames(): List<String> = listOf("Japanese")
-            override suspend fun modelNames(): List<String> = listOf("Basic")
-            override suspend fun modelFieldNames(modelName: String): List<String> = listOf("Expression")
-            override suspend fun canAddNotesWithDetail(notes: List<AnkiNote>): List<Boolean>? = null
-            override suspend fun canAddNotes(notes: List<AnkiNote>): List<Boolean> = notes.map { true }
-            override suspend fun addNote(note: AnkiNote): Long = 1L
-            override suspend fun findNotes(query: String): List<Long> = emptyList()
-            override suspend fun findDuplicates(note: AnkiNote, scope: DuplicateScope): List<Long> {
-                seenScopes.add(scope)
-                return if (note.deckName == "Japanese") listOf(7L) else emptyList()
-            }
-            override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> = emptyList()
-            override suspend fun storeMediaFile(fileName: String, dataBase64: String) = fileName
-            override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) = Unit
-            override suspend fun deleteNotes(noteIds: List<Long>) = Unit
-            override suspend fun suspend(noteIds: List<Long>) = Unit
-            override suspend fun guiBrowse(noteIds: List<Long>) = Unit
-            override suspend fun sync() = Unit
-        }
-        val inDeck = AnkiNote(mapOf("Expression" to "食べる"), emptyList(), "Japanese", "Basic")
-        assertTrue(AnkiDuplicateChecker.hasDuplicateInDeck(backend, inDeck))
-        val elsewhere = inDeck.copy(deckName = "Other")
-        assertFalse(AnkiDuplicateChecker.hasDuplicateInDeck(backend, elsewhere))
-        // Every probe queries the note's own deck, never the global scope.
-        assertEquals(listOf(DuplicateScope.DECK, DuplicateScope.DECK), seenScopes)
+    fun probeQueryUsesRootDeckForDeckRootScope() {
+        // The probe builds its query with the *selected* scope, so the button
+        // matches what the add will do. DECK_ROOT on `test::test2` queries the
+        // root `test` (which Anki's `deck:` search expands to include the
+        // subdeck), so a note in `test` is flagged as a duplicate of the
+        // `test::test2` format; DECK keeps the full subdeck name.
+        val note = AnkiNote(
+            fields = mapOf("Word" to "静"),
+            tags = emptyList(),
+            deckName = "test::test2",
+            modelName = "JP-Mining"
+        )
+        assertEquals(
+            "\"deck:test::test2\" \"word:静\"",
+            AnkiDuplicateChecker.duplicateQueryFor(note, DuplicateScope.DECK)
+        )
+        assertEquals(
+            "\"deck:test\" \"word:静\"",
+            AnkiDuplicateChecker.duplicateQueryFor(note, DuplicateScope.DECK_ROOT)
+        )
+        assertEquals(
+            "\"word:静\"",
+            AnkiDuplicateChecker.duplicateQueryFor(note, DuplicateScope.COLLECTION)
+        )
     }
 
     @Test

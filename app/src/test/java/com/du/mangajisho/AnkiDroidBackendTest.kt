@@ -193,6 +193,14 @@ class AnkiDroidBackendTest {
             "\"deck:Japanese\" \"note:Basic\" \"Front:食べる\"",
             provider.lastBrowserQuery
         )
+        // DECK keeps the full subdeck name: Anki's `deck:` search already
+        // covers child decks, so rooting here made DECK match a *parent* deck's
+        // notes (and overwrite the wrong deck's note).
+        backend.findDuplicates(note().copy(deckName = "Japanese::Manga"), DuplicateScope.DECK)
+        assertEquals(
+            "\"deck:Japanese::Manga\" \"note:Basic\" \"Front:食べる\"",
+            provider.lastBrowserQuery
+        )
         // Blank first field matches nothing.
         assertEquals(
             emptyList<Long>(),

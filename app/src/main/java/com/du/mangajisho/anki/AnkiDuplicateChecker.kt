@@ -1,6 +1,5 @@
 package com.du.mangajisho.anki
 
-import com.du.mangajisho.anki.backend.AnkiBackend
 import com.du.mangajisho.anki.backend.buildDuplicateQuery
 
 /**
@@ -56,13 +55,4 @@ object AnkiDuplicateChecker {
         if (first.value.isBlank()) return null
         return ProbeKey(note.deckName, note.modelName, first.key, first.value)
     }
-
-    /**
-     * Deck-scoped existence probe for one built note: true when the note's
-     * first field already identifies a note in **that note's own deck**
-     * ([DuplicateScope.DECK]), regardless of the global duplicate scope.
-     * Used for the per-button "already in this deck" indicator.
-     */
-    suspend fun hasDuplicateInDeck(backend: AnkiBackend, note: AnkiNote): Boolean =
-        backend.findDuplicates(note, DuplicateScope.DECK).isNotEmpty()
 }

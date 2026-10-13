@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.du.mangajisho.anki.AnkiLog
 import com.du.mangajisho.anki.AnkiNote
+import com.du.mangajisho.anki.AnkiNoteBuilder
 import com.du.mangajisho.anki.DuplicateScope
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -135,10 +136,18 @@ class AnkiDroidBackend(
         requireUsable()
         val first = note.fields.entries.firstOrNull() ?: return@io emptyList()
         if (first.value.isBlank()) return@io emptyList()
-        val deck = if (scope == DuplicateScope.COLLECTION) {
+        // Scope resolution is shared with the AnkiConnect path: DECK keeps the
+        // full `Parent::Child` name (Anki's `deck:` search already covers
+        // subdecks), DECK_ROOT collapses to the root deck, COLLECTION drops the
+        // deck term. Deriving the root for *every* non-collection scope made
+        // DECK behave as DECK_ROOT, so a `test::test2` format matched notes in
+        // `test` and overwrote the wrong deck's note.
+        val (effectiveScope, queryDeck) =
+            AnkiNoteBuilder.resolveDuplicateScope(scope, note.deckName)
+        val deck = if (effectiveScope == DuplicateScope.COLLECTION) {
             null
         } else {
-            getRootDeckName(note.deckName).takeIf { it.isNotBlank() }
+            queryDeck.takeIf { it.isNotBlank() }
         }
         val query = buildDroidDuplicateQuery(first.key, first.value, note.modelName, deck)
         try {

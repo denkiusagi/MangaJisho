@@ -102,8 +102,9 @@ class AnkiManager(
 
     /**
      * Session cache for the duplicate probe (deck+model+field+value →
-     * present). Makes repeated lookups instant; written by the probe and by
-     * successful adds (which prove presence).
+     * present), under the current duplicate scope. Makes repeated lookups
+     * instant; written by the probe and by successful adds (which prove
+     * presence). Cleared when the scope changes, since the answer depends on it.
      */
     private val probeCache: MutableMap<AnkiDuplicateChecker.ProbeKey, Boolean> =
         Collections.synchronizedMap(
@@ -179,7 +180,12 @@ class AnkiManager(
         ) {
             updated = withFreshMarkers(updated)
         }
+        val scopeChanged = updated.duplicateScope != _settings.value.duplicateScope
         _settings.value = updated
+        // A probe answer is scope-dependent (DECK / DECK_ROOT / COLLECTION can
+        // disagree for the same note), so a scope change must drop the cache or
+        // the next lookup serves stale button states.
+        if (scopeChanged) probeCache.clear()
         updated.save(prefs, settingsMirror)
         browser.markStale()
     }
@@ -273,9 +279,13 @@ class AnkiManager(
         AnkiButtonRenderer.buttonsForEntry(formats, states)
 
     /**
-     * Deck-scoped duplicate probe for every (entry, configured format): true
-     * when the expression is already in **that button's own deck** (the
-     * format's deck, not the global duplicate scope). Returns entry index →
+     * Duplicate probe for every (entry, configured format): true when the
+     * expression is a duplicate **under the user's configured scope**
+     * (`AnkiSettings.duplicateScope`) — the exact same query the add will run
+     * ([addEntry]), so the button and the tap can never disagree. Under
+     * `DECK_ROOT`, for instance, a `test::test2` format counts a note in its
+     * root deck `test` as a duplicate, because Anki's `deck:test` search covers
+     * child decks and the add would overwrite that note. Returns entry index →
      * per-format button states (indices align with [AnkiCardFormat] order);
      * entries/formats that fail to probe are omitted (hosts render UNKNOWN).
      *
@@ -330,7 +340,7 @@ class AnkiManager(
 
         // 3. One round-trip (batched) or concurrent queries for the misses.
         val fresh: Map<AnkiDuplicateChecker.ProbeKey, Boolean?> = runCatching {
-            queryDuplicates(backend, uncached)
+            queryDuplicates(backend, uncached, settings.duplicateScope)
         }.getOrElse { e ->
             AnkiLog.w(TAG, "probe query failed", e)
             emptyMap()
@@ -421,18 +431,20 @@ class AnkiManager(
     }
 
     /**
-     * Deck-scoped existence for every probe: a single `multi` round-trip on
-     * AnkiConnect, concurrent queries elsewhere. Null value = query failed
-     * (stays UNKNOWN); never throws.
+     * Existence probe for every [probes] entry, using [scope] — the same
+     * [AnkiSettings.duplicateScope] the add flow uses: a single `multi`
+     * round-trip on AnkiConnect, concurrent queries elsewhere. Null value =
+     * query failed (stays UNKNOWN); never throws.
      */
     private suspend fun queryDuplicates(
         backend: AnkiBackend,
-        probes: List<Probe>
+        probes: List<Probe>,
+        scope: DuplicateScope
     ): Map<AnkiDuplicateChecker.ProbeKey, Boolean?> {
         if (probes.isEmpty()) return emptyMap()
         if (backend is AnkiConnectBackend) {
             val queried = probes.mapNotNull { probe ->
-                AnkiDuplicateChecker.duplicateQueryFor(probe.note, DuplicateScope.DECK)
+                AnkiDuplicateChecker.duplicateQueryFor(probe.note, scope)
                     ?.let { probe to it }
             }
             if (queried.isEmpty()) {
@@ -452,7 +464,7 @@ class AnkiManager(
             probes.map { probe ->
                 async {
                     probe.key to runCatching {
-                        AnkiDuplicateChecker.hasDuplicateInDeck(backend, probe.note)
+                        backend.findDuplicates(probe.note, scope).isNotEmpty()
                     }.getOrNull()
                 }
             }.awaitAll().toMap()
