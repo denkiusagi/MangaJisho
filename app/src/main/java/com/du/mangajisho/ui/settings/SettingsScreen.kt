@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureInPicture
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Extension
@@ -64,7 +63,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
@@ -1797,6 +1795,8 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 }
             )
 
+            InfoPreferenceRow("OCR Side tab can be toggled using a quicksetting widget")
+
             if (!accessibilityEnabled) {
                 PreferenceGroupHeader("Accessibility permission")
                 InfoPreferenceRow(
@@ -1887,39 +1887,6 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 )
             }
 
-            PreferenceGroupHeader("Handle position")
-            InfoPreferenceRow(
-                "Drag the side tab to move it along either edge. Drag it to the top " +
-                    "middle and drop it on the X to turn the side tab off. Reset returns " +
-                    "it to the middle of the right edge."
-            )
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        prefs.edit()
-                            .remove(SideTabAccessibilityService.KEY_SIDE_TAB_EDGE)
-                            .remove(SideTabAccessibilityService.KEY_SIDE_TAB_Y)
-                            .apply()
-                        // Re-create the tab so the default position applies now.
-                        SideTabAccessibilityService.instance?.let { service ->
-                            service.setSideTabVisible(false)
-                            if (sideTabEnabled) service.setSideTabVisible(true)
-                        }
-                    }
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Reset handle position")
-                }
-            }
-
-            PreferenceGroupHeader("Quick settings")
-            InfoPreferenceRow(
-                "Add the \"Side tab\" tile to your Quick Settings panel (drop down the " +
-                    "notification shade, tap the edit/pencil button, then drag the tile in) " +
-                    "to toggle the side tab without opening the app."
-            )
-
             PreferenceGroupHeader("Selection")
             SwitchPreferenceRow(
                 title = "Confirm button",
@@ -1950,6 +1917,7 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                         .apply()
                 }
             )
+
             Spacer(Modifier.height(16.dp))
         }
     }

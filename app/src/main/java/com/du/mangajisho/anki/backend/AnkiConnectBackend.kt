@@ -8,13 +8,15 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.UnknownServiceException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
- * AnkiConnect HTTP backend. Envelope `{action, params, version: 2, key?}`,
+ * AnkiConnect HTTP backend. Envelope `{action, params, version: 6, key?}`,
  * response `{result, error}` — mirrors `anki-connect.js`.
  *
  * Unlike Yomitan (which has no timeouts), connect/read timeouts are enforced.
@@ -41,17 +43,42 @@ class AnkiConnectBackend(
             if (key != null) body.put("key", key)
             val raw = transport?.invoke(server().trimEnd('/'), body.toString())
                 ?: post(server().trimEnd('/'), body.toString())
-            val response = try {
-                JSONObject(raw)
-            } catch (e: Exception) {
-                throw AnkiException.unreachable("Invalid AnkiConnect response", e)
-            }
+            val response = parseResponse(raw)
             if (!response.isNull("error")) {
                 throw AnkiException.ankiError(response.optString("error", "unknown error"))
             }
             if (response.isNull("result")) return@withContext null
             response.get("result")
         }
+
+    /**
+     * AnkiConnect normally replies `{result, error}`, but it omits the envelope
+     * when the client declares protocol version <= 4 (`web.py`
+     * `format_success_reply`), and some forks always return the bare result. Both
+     * shapes are accepted here. A bare result is always JSON (array, string,
+     * number, boolean or null); a page that is none of those — a captive portal
+     * or the wrong port — is reported with a snippet of the body instead of
+     * being coerced into a bogus result.
+     */
+    private fun parseResponse(raw: String): JSONObject {
+        val body = raw.trim()
+        if (body.isEmpty()) throw AnkiException.unreachable("Empty AnkiConnect response")
+        val parsed = try {
+            JSONTokener(body).nextValue()
+        } catch (e: Exception) {
+            throw AnkiException.unreachable("Invalid AnkiConnect response: ${body.take(120)}", e)
+        }
+        if (parsed is JSONObject) return parsed
+        if (parsed == null) throw AnkiException.unreachable("Empty AnkiConnect response")
+        val first = body.first()
+        val bareJsonValue = body.startsWith("[") || body.startsWith("\"") ||
+            body.startsWith("true") || body.startsWith("false") || body.startsWith("null") ||
+            first == '-' || first.isDigit()
+        if (!bareJsonValue) {
+            throw AnkiException.unreachable("Invalid AnkiConnect response: ${body.take(120)}")
+        }
+        return JSONObject().put("result", parsed).put("error", JSONObject.NULL)
+    }
 
     private fun post(url: String, body: String): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -70,7 +97,7 @@ class AnkiConnectBackend(
         } catch (e: AnkiException) {
             throw e
         } catch (e: Exception) {
-            throw AnkiException.unreachable("Cannot reach AnkiConnect at $url: ${e.message}", e)
+            throw classifyTransportError(url, e)
         } finally {
             connection.disconnect()
         }
@@ -266,6 +293,35 @@ class AnkiConnectBackend(
     }
 
     companion object {
-        const val REMOTE_VERSION = 2
+        /**
+         * Protocol version sent in every request. AnkiConnect chooses its reply
+         * shape from *this* value (`web.py` `format_success_reply`): <= 4 returns
+         * the bare result, 5+ wraps it in `{result, error}`. `invoke()` parses
+         * the envelope, so this must be 6 (the add-on's `util.py` `apiVersion`)
+         * or every call fails to parse. It also gates which actions exist
+         * (`__init__.py`: `apiVersion <= version`), so a low value hides v6
+         * actions such as `canAddNotesWithErrorDetail` and `multi`.
+         */
+        const val REMOTE_VERSION = 6
+
+        /**
+         * Maps a transport failure to a typed error. A cleartext block is the
+         * platform refusing the request before it leaves the device (targetSdk
+         * >= 28 blocks plain HTTP unless a network security config permits it),
+         * so it must not be reported as a network reachability failure.
+         */
+        internal fun classifyTransportError(url: String, e: Exception): AnkiException {
+            val cleartext = e is UnknownServiceException ||
+                e.message?.contains("cleartext", ignoreCase = true) == true
+            return if (cleartext) {
+                AnkiException.unreachable(
+                    "Android blocked plain HTTP to $url. AnkiConnect only serves " +
+                        "http://, so cleartext must be permitted for local addresses.",
+                    e
+                )
+            } else {
+                AnkiException.unreachable("Cannot reach AnkiConnect at $url: ${e.message}", e)
+            }
+        }
     }
 }

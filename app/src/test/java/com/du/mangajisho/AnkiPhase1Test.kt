@@ -17,6 +17,9 @@ import com.du.mangajisho.anki.backend.escapeQuery
 import com.du.mangajisho.anki.backend.getRootDeckName
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.UnknownServiceException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -412,7 +415,7 @@ class AnkiPhase1Test {
         assertEquals(listOf("Default"), backend.deckNames())
         val sent = JSONObject(lastBody)
         assertEquals("deckNames", sent.getString("action"))
-        assertEquals(2, sent.getInt("version"))
+        assertEquals(6, sent.getInt("version"))
     }
 
     @Test
@@ -427,6 +430,98 @@ class AnkiPhase1Test {
         } catch (e: AnkiException) {
             assertEquals(AnkiException.Kind.ANKI_ERROR, e.kind)
         }
+    }
+
+    @Test
+    fun ankiConnectAcceptsBareResultFromAnOldClient() = runBlocking {
+        // AnkiConnect returns the raw result (no {result, error} envelope) when
+        // the client declares version <= 4. The parser must still accept it.
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> "6" }
+        )
+        assertEquals(6, backend.version())
+
+        val arrayBackend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> """["Default"]""" }
+        )
+        assertEquals(listOf("Default"), arrayBackend.deckNames())
+    }
+
+    @Test
+    fun ankiConnectNamesTheBodyWhenTheResponseIsNotJson() = runBlocking {
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> "<html>captive portal</html>" }
+        )
+        try {
+            backend.version()
+            throw AssertionError("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.UNREACHABLE, e.kind)
+            assertTrue(e.message!!.startsWith("Invalid AnkiConnect response:"))
+            assertTrue(e.message!!.contains("captive portal"))
+        }
+    }
+
+    @Test
+    fun ankiConnectEmptyResponseIsReportedExplicitly() = runBlocking {
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> "" }
+        )
+        try {
+            backend.version()
+            throw AssertionError("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.UNREACHABLE, e.kind)
+            assertTrue(e.message!!.contains("Empty AnkiConnect response"))
+        }
+    }
+
+    @Test
+    fun cleartextBlockIsReportedAsAPolicyProblem() {
+        val url = "http://10.0.0.100:8765"
+        val e = AnkiConnectBackend.classifyTransportError(
+            url,
+            UnknownServiceException(
+                "CLEARTEXT communication to 10.0.0.100 not permitted by network security policy"
+            )
+        )
+        assertEquals(AnkiException.Kind.UNREACHABLE, e.kind)
+        assertTrue(e.message!!.contains("blocked plain HTTP"))
+        assertTrue(e.message!!.contains(url))
+        assertFalse(e.message!!.startsWith("Cannot reach AnkiConnect"))
+    }
+
+    @Test
+    fun ordinaryTransportFailureKeepsTheReachabilityMessage() {
+        val url = "http://10.0.0.100:8765"
+        val e = AnkiConnectBackend.classifyTransportError(url, IOException("Connection refused"))
+        assertEquals(AnkiException.Kind.UNREACHABLE, e.kind)
+        assertTrue(e.message!!.startsWith("Cannot reach AnkiConnect at $url"))
+    }
+
+    @Test
+    fun manifestPermitsCleartextForAnkiConnect() {
+        fun read(vararg candidates: String): String =
+            candidates.map(::File).firstOrNull { it.isFile }?.readText()
+                ?: throw AssertionError("not found from ${File(".").absolutePath}")
+
+        val manifest = read("src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml")
+        assertTrue(
+            "manifest must reference the network security config",
+            manifest.contains("android:networkSecurityConfig=\"@xml/network_security_config\"")
+        )
+        val config = read(
+            "src/main/res/xml/network_security_config.xml",
+            "app/src/main/res/xml/network_security_config.xml"
+        )
+        assertTrue(
+            "network security config must permit cleartext for LAN AnkiConnect",
+            config.contains("cleartextTrafficPermitted=\"true\"")
+        )
     }
 
     @Test
