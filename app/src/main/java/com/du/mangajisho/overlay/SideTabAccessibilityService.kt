@@ -94,6 +94,19 @@ class SideTabAccessibilityService : AccessibilityService() {
      */
     private var sideTabTemporarilyEnabled = false
     /**
+     * In-app (Compose) selection session: the app hosts the picker in its own
+     * window (the Anki screenshot flows), so the service cannot draw or detach
+     * it. Non-null while that picker is up — the service keeps the side tab
+     * visible as the hide/re-show (eye) toggle and routes its taps back to this
+     * callback so the app can detach/reattach its overlay. Mutually exclusive
+     * with [selectionOverlayView] (the service-hosted picker).
+     */
+    private var externalSelectionToggle: ((Boolean) -> Unit)? = null
+    /** Full teardown for the in-app session, used when the tab is disabled mid-session. */
+    private var externalSelectionCancel: (() -> Unit)? = null
+    /** Whether the in-app picker is attached (crossed eye) or detached (open eye). */
+    private var externalSelectionVisible = false
+    /**
      * In-flight source prompt (popup add flow): the focusable EditText overlay
      * plus the coroutine continuation resolved when the user confirms/cancels.
      */
@@ -342,6 +355,14 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (pendingAnkiScreenshot != null) {
             // Cancels the in-flight add and dismisses the selection overlay.
             cancelPopupScreenshotFlow()
+        } else if (externalSelectionToggle != null) {
+            // In-app picker: ask the app to tear its flow down (the tab that
+            // owned the session is gone, so the picker would be stranded).
+            val cancel = externalSelectionCancel
+            externalSelectionToggle = null
+            externalSelectionCancel = null
+            externalSelectionVisible = false
+            cancel?.invoke()
         } else {
             dismissSelectionOverlay()
         }
@@ -416,10 +437,83 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /** Side-tab tap: hide/re-show toggle during a selection session. */
     private fun handleSideTabTap() {
+        val external = externalSelectionToggle
+        if (external != null) {
+            // In-app picker: flip the state, mirror it on the glyph, then let
+            // the app detach/reattach its Compose overlay.
+            externalSelectionVisible = !externalSelectionVisible
+            applySideTabMode(
+                if (externalSelectionVisible) SideTabView.Mode.EYE_OFF
+                else SideTabView.Mode.EYE
+            )
+            external(externalSelectionVisible)
+            return
+        }
         if (selectionOverlayView != null || selectionOverlayHidden) {
             toggleSelectionOverlay()
         } else {
             showSelectionOverlay()
+        }
+    }
+
+    /**
+     * Starts an in-app selection session: the app draws and captures the picker
+     * (Compose + PixelCopy), so the service only makes the side tab the
+     * hide/re-show toggle — visible for the session, grown to the square eye
+     * glyph even in slim shape, and layering above the app window. [onToggle]
+     * is invoked with `true` to show the picker and `false` to hide it;
+     * [onCancel] tears the whole flow down (used when the tab is disabled while
+     * the session is live, which would otherwise strand the picker).
+     *
+     * A no-op while the service-hosted picker owns the session.
+     */
+    fun startInAppSelectionSession(onToggle: (Boolean) -> Unit, onCancel: () -> Unit) {
+        if (externalSelectionToggle != null || selectionOverlayView != null) return
+        externalSelectionToggle = onToggle
+        externalSelectionCancel = onCancel
+        externalSelectionVisible = true
+        ensureSideTabForOverlay()
+        if (sideTabView != null) {
+            // Same layering rule as the service-hosted picker: the tab must sit
+            // above the app's own overlay window.
+            bringSideTabToFront()
+            applySideTabMode(SideTabView.Mode.EYE_OFF)
+        }
+    }
+
+    /** Ends an in-app selection session and restores the side tab. */
+    fun endInAppSelectionSession() {
+        if (externalSelectionToggle == null) return
+        externalSelectionToggle = null
+        externalSelectionCancel = null
+        externalSelectionVisible = false
+        applySideTabMode(SideTabView.Mode.OCR)
+        restoreSideTabAfterOverlay()
+    }
+
+    /**
+     * Hides the side tab for an in-app capture (PixelCopy of the app window) so
+     * it never appears in the shot; [restoreSideTabAfterInAppCapture] puts it
+     * back in the mode the live session expects.
+     */
+    fun hideSideTabForInAppCapture() {
+        sideTabVisibleBeforeCapture = sideTabView != null
+        removeSideTab()
+    }
+
+    /** Restores the side tab after [hideSideTabForInAppCapture]. */
+    fun restoreSideTabAfterInAppCapture() {
+        if (externalSelectionToggle != null) {
+            if (sideTabView == null) showSideTab()
+            if (sideTabView != null) {
+                bringSideTabToFront()
+                applySideTabMode(
+                    if (externalSelectionVisible) SideTabView.Mode.EYE_OFF
+                    else SideTabView.Mode.EYE
+                )
+            }
+        } else if (sideTabVisibleBeforeCapture) {
+            showSideTab()
         }
     }
 

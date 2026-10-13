@@ -95,10 +95,12 @@ import com.du.mangajisho.anki.cardImageState
 import com.du.mangajisho.anki.encodeScreenshot
 import com.du.mangajisho.anki.imageFileNames
 import com.du.mangajisho.overlay.AppToast
+import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
 import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.search.AnkiScreenshotOverlay
+import com.du.mangajisho.ui.search.SCREENSHOT_HIDE_SETTLE_MS
 import com.du.mangajisho.ui.search.captureWindowRegion
 import com.du.mangajisho.ui.search.rememberActivity
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
@@ -106,6 +108,7 @@ import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,6 +158,7 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     var replaceTargetId by remember { mutableStateOf<Long?>(null) }
     var pickingScreenshot by rememberSaveable { mutableStateOf(false) }
     var captureHiding by remember { mutableStateOf(false) }
+    var pickerVisible by remember { mutableStateOf(true) }
     var unavailableId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val selected = selectedId?.let { id -> cards.firstOrNull { it.noteId == id } }
@@ -169,6 +173,27 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     BackHandler(enabled = !pickingScreenshot && viewerId != null) { viewerId = null }
     BackHandler(enabled = !pickingScreenshot && viewerId == null && selectedId != null) {
         selectedId = null
+    }
+
+    // In-app screenshot picker: make the accessibility side tab the hide/re-show
+    // (eye) toggle for as long as the picker is up — the same behaviour the
+    // popup add flow gets from the service-hosted overlay.
+    DisposableEffect(pickingScreenshot) {
+        val service = SideTabAccessibilityService.instance
+        if (pickingScreenshot && service != null) {
+            pickerVisible = true
+            service.startInAppSelectionSession(
+                onToggle = { visible -> pickerVisible = visible },
+                onCancel = {
+                    pickerVisible = false
+                    pickingScreenshot = false
+                    replaceTargetId = null
+                }
+            )
+            onDispose { service.endInAppSelectionSession() }
+        } else {
+            onDispose { }
+        }
     }
 
     Box(modifier.fillMaxSize()) {
@@ -212,15 +237,22 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        if (pickingScreenshot && !captureHiding) {
+        if (pickingScreenshot && pickerVisible && !captureHiding) {
             fun capture(rect: android.graphics.Rect) {
                 val targetId = replaceTargetId
                 scope.launch {
                     captureHiding = true
-                    // Let the overlay leave the composition so the copy
-                    // captures the clean window underneath.
+                    // Hide the side tab and let the overlay leave the
+                    // composition so the copy captures the clean window
+                    // underneath (neither our overlay nor the tab may appear).
+                    val service = SideTabAccessibilityService.instance
+                    service?.hideSideTabForInAppCapture()
+                    // Let the tab window leave the display, then let the overlay
+                    // leave the composition, before the copy.
+                    delay(SCREENSHOT_HIDE_SETTLE_MS)
                     withFrameNanos { }
                     val bitmap = activity?.let { captureWindowRegion(it, rect) }
+                    service?.restoreSideTabAfterInAppCapture()
                     captureHiding = false
                     pickingScreenshot = false
                     replaceTargetId = null

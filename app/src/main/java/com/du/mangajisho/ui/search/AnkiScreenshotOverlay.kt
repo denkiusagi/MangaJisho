@@ -20,6 +20,12 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
+ * Time allowed for the accessibility side tab and the selection overlay to
+ * leave the display before an in-app capture, so neither appears in the shot.
+ */
+const val SCREENSHOT_HIDE_SETTLE_MS = 150L
+
+/**
  * Full-screen region picker for Anki `{screenshot}` adds from the in-app
  * dictionary page: the exact [SelectionOverlayView] the OCR flow uses,
  * hosted in-app instead of in the accessibility overlay window.

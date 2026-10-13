@@ -8,6 +8,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -107,7 +108,59 @@ class SelectionOverlayView(context: Context) : View(context) {
         // Full-screen capture button sits immediately left of the close X.
         val fullRight = closeBtnRect.left - dp(12f)
         fullBtnRect.set(fullRight - btnSize, dp(16f), fullRight, dp(16f) + btnSize)
+        // Opt the whole picker out of the OS back gesture: a selection drag
+        // frequently starts at the screen edge, and without this the OS claims
+        // the touch as edge-back before it reaches us. The system normally caps
+        // the exclusion to 200dp per edge, but that cap is lifted while the
+        // system bars are stickily hidden (see [suppressSystemGestures]), which
+        // this view enters while it is up — so the whole edge is protected.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            systemGestureExclusionRects = listOf(Rect(0, 0, w, h))
+        }
     }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        suppressSystemGestures(true)
+    }
+
+    override fun onDetachedFromWindow() {
+        suppressSystemGestures(false)
+        super.onDetachedFromWindow()
+    }
+
+    /**
+     * Enters/exits sticky immersive mode so the OS back gesture cannot claim a
+     * selection drag that starts at a screen edge.
+     *
+     * Hiding the navigation bar is what lifts the system's 200dp cap on
+     * [systemGestureExclusionRects] (the cap only applies while the bars are
+     * visible); with the cap gone the full-screen exclusion set in
+     * [onSizeChanged] blocks the edge-back gesture anywhere along the edge. In
+     * sticky mode the bars come back transiently on a swipe from the bottom,
+     * and are restored when the picker is dismissed. This is the same approach
+     * drawing/game apps use for edge interactions; the picker is modal, so
+     * losing the back gesture for its duration is intended.
+     *
+     * Uses the legacy system-UI flags rather than [windowInsetsController]:
+     * the overlay window is not focusable, so the controller path is not
+     * reliably honoured, while the flags are applied by the window manager for
+     * whichever window owns them (both the accessibility overlay and the in-app
+     * activity window).
+     */
+    @Suppress("DEPRECATION")
+    private fun suppressSystemGestures(suppress: Boolean) {
+        systemUiVisibility = if (suppress) {
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        } else {
+            View.SYSTEM_UI_FLAG_VISIBLE
+        }
+    }
+
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)

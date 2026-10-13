@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,8 +53,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.du.mangajisho.anki.AnkiButtonRenderer
 import com.du.mangajisho.audio.AudioButtonRenderer
 import com.du.mangajisho.overlay.AppToast
+import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.webview.DictionaryWebViewClient
 import com.du.mangajisho.webview.RESULT_BASE_URL
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import androidx.lifecycle.ViewModelProvider
@@ -107,7 +110,26 @@ fun SearchScreen(
     // and stays hidden until the add completes (the request clears then).
     val screenshotRequest by viewModel.screenshotRequest.collectAsState()
     var captureHiding by remember { mutableStateOf(false) }
+    var pickerVisible by remember { mutableStateOf(true) }
     LaunchedEffect(screenshotRequest) { captureHiding = false }
+
+    // While the in-app picker is up, the accessibility side tab acts as its
+    // hide/re-show (eye) toggle — the same behaviour the popup add flow gets
+    // from the service-hosted overlay.
+    val pickerActive = screenshotRequest != null
+    DisposableEffect(pickerActive) {
+        val service = SideTabAccessibilityService.instance
+        if (pickerActive && service != null) {
+            pickerVisible = true
+            service.startInAppSelectionSession(
+                onToggle = { visible -> pickerVisible = visible },
+                onCancel = { viewModel.onScreenshotCancelled() }
+            )
+            onDispose { service.endInAppSelectionSession() }
+        } else {
+            onDispose { }
+        }
+    }
 
     // Source prompt (after the screenshot step): a small dialog asking for a
     // free-text source stored in the `{source}` field.
@@ -299,18 +321,25 @@ fun SearchScreen(
     }
         // Region picker for Anki `{screenshot}` adds (in-app prompt toggle):
         // sits above everything while a request is pending.
-        if (screenshotRequest != null && !captureHiding) {
+        if (screenshotRequest != null && pickerVisible && !captureHiding) {
             fun capture(rect: Rect) {
                 scope.launch {
                     captureHiding = true
-                    // Let the overlay leave the composition so the copy
-                    // captures the clean window underneath.
+                    // Hide the side tab and let the overlay leave the
+                    // composition so the copy captures the clean window
+                    // underneath (neither our overlay nor the tab may appear).
+                    val service = SideTabAccessibilityService.instance
+                    service?.hideSideTabForInAppCapture()
+                    // Let the tab window leave the display, then let the
+                    // overlay leave the composition, before the copy.
+                    delay(SCREENSHOT_HIDE_SETTLE_MS)
                     withFrameNanos { }
                     val bitmap = if (activity != null) {
                         captureWindowRegion(activity, rect)
                     } else {
                         null
                     }
+                    service?.restoreSideTabAfterInAppCapture()
                     if (bitmap != null) {
                         viewModel.onScreenshotCaptured(bitmap)
                     } else {
