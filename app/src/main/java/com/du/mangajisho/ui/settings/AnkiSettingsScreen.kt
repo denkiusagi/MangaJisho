@@ -16,20 +16,27 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +49,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -64,10 +73,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -86,9 +98,11 @@ import com.du.mangajisho.anki.DuplicateBehavior
 import com.du.mangajisho.anki.DuplicateScope
 import com.du.mangajisho.anki.NoteGuiMode
 import com.du.mangajisho.anki.OverwriteMode
+import com.du.mangajisho.anki.template.AnkiFieldMarkers
 import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.rememberAppearanceState
+import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
@@ -832,7 +846,9 @@ private fun TemplateScreen(
                             "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
                             "when missing. Unknown markers render as {name-render-error}.\n" +
                             (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
-                            " · ${text.lines().size} lines"
+                            " · ${text.lines().size} lines" +
+                            "\n" + settings.availableMarkers.size +
+                            " fields available in Card setup"
                 )
                 PreferenceActionRow {
                     FilledTonalButton(onClick = { showEditor = true }) {
@@ -955,28 +971,29 @@ private fun CardSetupScreen(
         ) {
             PreferenceGroupHeader("Overwrite rule")
             SwitchPreferenceRow(
-                title = "Same overwrite rule for all fields",
-                subtitle = "When off, each field has its own rule below",
+                title = "Universal Overwrite Rule",
                 checked = settings.useUniversalOverwrite,
                 onCheckedChange = {
                     onUpdate(settings.copy(useUniversalOverwrite = it))
                 }
             )
             if (settings.useUniversalOverwrite) {
-                PreferenceContentRow(title = "Universal rule") {
-                    OverwriteModeDropdown(
-                        label = "Overwrite rule",
-                        selected = settings.universalOverwriteMode,
-                        onSelect = {
-                            onUpdate(settings.copy(universalOverwriteMode = it))
-                        }
-                    )
-                }
+                OverwriteModeDropdown(
+                    label = "Overwrite rule",
+                    selected = settings.universalOverwriteMode,
+                    onSelect = {
+                        onUpdate(settings.copy(universalOverwriteMode = it))
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             ScrollableTabRow(
                 selectedTabIndex = selected,
-                edgePadding = 16.dp
+                edgePadding = 0.dp,
+                // Drawn outside the tab row: the row's own divider only spans the
+                // tabs, so with one or two formats it stopped mid-page.
+                divider = {}
             ) {
                 formats.forEachIndexed { index, format ->
                     Tab(
@@ -1003,6 +1020,7 @@ private fun CardSetupScreen(
                     )
                 }
             }
+            HorizontalDivider(modifier = Modifier.fillMaxWidth())
 
             if (listsLoading) {
                 Text(
@@ -1038,8 +1056,12 @@ private fun CardSetupScreen(
                     decks = decks,
                     models = models,
                     modelFields = modelFields[format.model],
+                    listsLoading = listsLoading,
+                    markers = settings.availableMarkers,
+                    useUniversalOverwrite = settings.useUniversalOverwrite,
+                    universalOverwriteMode = settings.universalOverwriteMode,
                     onLoadFields = { onRefreshFields(format.model) },
-                    showOverwrite = !settings.useUniversalOverwrite,
+                    onRefreshLists = onRefreshLists,
                     onChange = { next ->
                         val list = formats.toMutableList()
                         list[selected] = next
@@ -1061,41 +1083,53 @@ private fun CardSetupScreen(
     }
 }
 
-/** Overwrite-rule dropdown shared by the universal row and the field rows. */
+/**
+ * Overwrite-rule dropdown: the universal rule here, one field's rule in its picker.
+ * It always spans its container so it lines up with the search box above it.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OverwriteModeDropdown(
     label: String,
     selected: OverwriteMode,
-    onSelect: (OverwriteMode) -> Unit
+    onSelect: (OverwriteMode) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     var modesExpanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
-        expanded = modesExpanded,
-        onExpandedChange = { modesExpanded = it }
+        expanded = modesExpanded && enabled,
+        onExpandedChange = { modesExpanded = it },
+        modifier = modifier
     ) {
         OutlinedTextField(
-            value = "$label: ${selected.name.lowercase()}",
+            value = selected.label,
             onValueChange = {},
             readOnly = true,
+            enabled = enabled,
             singleLine = true,
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded) },
+            label = { Text(label) },
+            trailingIcon = {
+                if (enabled) ExposedDropdownMenuDefaults.TrailingIcon(modesExpanded)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .menuAnchor(MenuAnchorType.PrimaryNotEditable)
         )
-        ExposedDropdownMenu(
-            expanded = modesExpanded,
-            onDismissRequest = { modesExpanded = false }
-        ) {
-            OverwriteMode.values().forEach { mode ->
-                DropdownMenuItem(
-                    text = { Text(mode.name.lowercase()) },
-                    onClick = {
-                        onSelect(mode)
-                        modesExpanded = false
-                    }
-                )
+        if (enabled) {
+            ExposedDropdownMenu(
+                expanded = modesExpanded,
+                onDismissRequest = { modesExpanded = false }
+            ) {
+                OverwriteMode.values().forEach { mode ->
+                    DropdownMenuItem(
+                        text = { Text(mode.label) },
+                        onClick = {
+                            onSelect(mode)
+                            modesExpanded = false
+                        }
+                    )
+                }
             }
         }
     }
@@ -1114,11 +1148,6 @@ private fun ButtonStylePicker(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Button style", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "The + button shown on dictionary entries (color follows the card state)",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1271,8 +1300,12 @@ private fun CardFormatEditor(
     decks: List<String>?,
     models: List<String>?,
     modelFields: List<String>?,
+    listsLoading: Boolean,
+    markers: List<String>,
+    useUniversalOverwrite: Boolean,
+    universalOverwriteMode: OverwriteMode,
     onLoadFields: () -> Unit,
-    showOverwrite: Boolean,
+    onRefreshLists: () -> Unit,
     onChange: (AnkiCardFormat) -> Unit,
     onDelete: () -> Unit,
     showDelete: Boolean
@@ -1322,24 +1355,30 @@ private fun CardFormatEditor(
                     }
                 }
             }
-            NameDropdown(
+            NamePicker(
                 label = "Deck",
                 value = format.deck,
                 options = decks,
-                onValueChange = { onChange(format.copy(deck = it)) }
+                loading = listsLoading,
+                onSelect = { onChange(format.copy(deck = it)) },
+                onRetry = onRefreshLists
             )
-            NameDropdown(
+            NamePicker(
                 label = "Model (note type)",
                 value = format.model,
                 options = models,
-                onValueChange = { onChange(format.copy(model = it)) }
+                loading = listsLoading,
+                onSelect = { onChange(format.copy(model = it)) },
+                onRetry = onRefreshLists
             )
             if (!modelFields.isNullOrEmpty()) {
                 modelFields.forEach { fieldName ->
                     ModelFieldEditor(
                         fieldName = fieldName,
-                        field = format.fields[fieldName] ?: AnkiField(""),
-                        showOverwrite = showOverwrite,
+                        field = format.fields[fieldName] ?: AnkiField(),
+                        markers = markers,
+                        useUniversalOverwrite = useUniversalOverwrite,
+                        universalOverwriteMode = universalOverwriteMode,
                         onChange = { next ->
                             onChange(format.copy(fields = format.fields + (fieldName to next)))
                         }
@@ -1357,7 +1396,9 @@ private fun CardFormatEditor(
                     FieldEditor(
                         fieldName = fieldName,
                         field = field,
-                        showOverwrite = showOverwrite,
+                        markers = markers,
+                        useUniversalOverwrite = useUniversalOverwrite,
+                        universalOverwriteMode = universalOverwriteMode,
                         onChange = { next ->
                             onChange(format.copy(fields = format.fields + (fieldName to next)))
                         },
@@ -1397,179 +1438,316 @@ private fun CardFormatEditor(
     }
 }
 
-/** Markers the field templates accept (Yomitan's standard term set). */
-private val ANKI_MARKERS = listOf(
-    "expression",
-    "reading",
-    "furigana",
-    "furigana-plain",
-    "dictionary",
-    "dictionary-alias",
-    "glossary",
-    "glossary-brief",
-    "glossary-no-dictionary",
-    "glossary-plain",
-    "glossary-plain-no-dictionary",
-    "glossary-first",
-    "glossary-first-brief",
-    "glossary-first-no-dictionary",
-    "tags",
-    "part-of-speech",
-    "conjugation",
-    "sentence",
-    "sentence-furigana",
-    "sentence-furigana-plain",
-    "cloze-body",
-    "cloze-body-kana",
-    "cloze-prefix",
-    "cloze-suffix",
-    "search-query",
-    "document-title",
-    "url",
-    "url-plain",
-    "frequencies",
-    "frequency-harmonic-rank",
-    "frequency-harmonic-occurrence",
-    "frequency-average-rank",
-    "frequency-average-occurrence",
-    "pitch-accents",
-    "pitch-accent-graphs",
-    "pitch-accent-graphs-jj",
-    "pitch-accent-positions",
-    "pitch-accent-categories",
-    "phonetic-transcriptions",
-    "audio",
-    "screenshot",
-    "clipboard-image",
-    "clipboard-text",
-    "popup-selection-text"
-)
-
 /**
- * One model field row: fixed field name, a template input with a `+` marker
- * picker (appends `{marker}`), and the overwrite-mode dropdown underneath.
+ * One model field row: the field name, a clickable element showing what will be
+ * sent, and nothing else — the overwrite rule moved into the picker so the
+ * whole configuration for a field lives in one place.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelFieldEditor(
     fieldName: String,
     field: AnkiField,
-    showOverwrite: Boolean,
+    markers: List<String>,
+    useUniversalOverwrite: Boolean,
+    universalOverwriteMode: OverwriteMode,
     onChange: (AnkiField) -> Unit
 ) {
-    var pickerExpanded by remember { mutableStateOf(false) }
+    var pickerOpen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             fieldName,
             style = MaterialTheme.typography.titleSmall
         )
-        OutlinedTextField(
-            value = field.value,
-            onValueChange = { onChange(field.copy(value = it)) },
-            label = { Text("Send to $fieldName") },
-            placeholder = { Text("{expression}") },
-            minLines = 1,
-            modifier = Modifier.fillMaxWidth(),
-            trailingIcon = {
-                Box {
-                    IconButton(onClick = { pickerExpanded = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Insert marker")
-                    }
-                    DropdownMenu(
-                        expanded = pickerExpanded,
-                        onDismissRequest = { pickerExpanded = false }
-                    ) {
-                        ANKI_MARKERS.forEach { marker ->
-                            DropdownMenuItem(
-                                text = { Text("{$marker}") },
-                                onClick = {
-                                    val current = field.value
-                                    onChange(
-                                        field.copy(
-                                            value = if (current.isBlank()) {
-                                                "{$marker}"
-                                            } else {
-                                                "${current.trimEnd()} {$marker}"
-                                            }
-                                        )
-                                    )
-                                    pickerExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
+        FieldValueButton(field = field) { pickerOpen = true }
+    }
+    if (pickerOpen) {
+        MarkerPickerDialog(
+            title = "Send to $fieldName",
+            field = field,
+            markers = markers,
+            useUniversalOverwrite = useUniversalOverwrite,
+            universalOverwriteMode = universalOverwriteMode,
+            onDismiss = { pickerOpen = false },
+            onConfirm = {
+                onChange(it)
+                pickerOpen = false
             }
         )
-        if (showOverwrite) {
-            OverwriteModeDropdown(
-                label = "On duplicate",
-                selected = field.overwriteMode,
-                onSelect = { onChange(field.copy(overwriteMode = it)) }
-            )
-        }
     }
 }
 
+/**
+ * The clickable stand-in for what used to be a text box. It is a button
+ * because the value is a *choice* out of the template's markers — an editable
+ * box invites typing a marker name by hand and getting it subtly wrong, which
+ * renders as `{exprssion-render-error}` on every card with no hint why. The
+ * custom entry in the picker still allows free text for the cases where a
+ * template needs it.
+ */
+@Composable
+private fun FieldValueButton(field: AnkiField, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)
+    ) {
+        Text(
+            text = field.value.ifBlank { "Choose what to send" },
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = if (field.value.isBlank()) null else FontFamily.Monospace,
+            color = if (field.value.isBlank()) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            Icons.Filled.ArrowDropDown,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Field picker (Settings → Anki → Card setup): this field's overwrite rule at
+ * the top, a search box under it, then the markers themselves — the custom
+ * entry first, as the first option in the list rather than a separate control
+ * above it, so free text reads as one more choice instead of a different kind
+ * of thing.
+ *
+ * The list is whatever `AnkiFieldMarkers` extracted from the template plus the
+ * app's own markers — no baked-in list — so a marker the user wrote into their
+ * template is offered here, and one they deleted from it disappears.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NameDropdown(
-    label: String,
-    value: String,
-    options: List<String>?,
-    onValueChange: (String) -> Unit
+private fun MarkerPickerDialog(
+    title: String,
+    field: AnkiField,
+    markers: List<String>,
+    useUniversalOverwrite: Boolean,
+    universalOverwriteMode: OverwriteMode,
+    onDismiss: () -> Unit,
+    onConfirm: (AnkiField) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded && options != null,
-        onExpandedChange = { expanded = it }
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = {
-                onValueChange(it)
-                expanded = true
-            },
-            label = { Text(label) },
-            singleLine = true,
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .menuAnchor(MenuAnchorType.PrimaryEditable)
-        )
-        if (options != null) {
-            ExposedDropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false }
+    var query by remember { mutableStateOf("") }
+    var overwriteMode by remember { mutableStateOf(field.overwriteMode) }
+
+    // The saved value belongs to exactly one of the two kinds of choice, so it
+    // seeds one and not the other: a listed marker selects its radio and leaves
+    // the custom box empty, anything else is the custom text.
+    val savedIsListed = remember(field.value, markers) { markers.any { field.value == "{$it}" } }
+    var chosenMarker by remember { mutableStateOf(if (savedIsListed) field.value else null) }
+    var customText by remember { mutableStateOf(if (savedIsListed) "" else field.value) }
+    var customActive by remember { mutableStateOf(!savedIsListed) }
+
+    val shown = remember(query, markers) { AnkiFieldMarkers.filter(markers, query) }
+    val result = if (customActive) customText else chosenMarker ?: ""
+
+    CompactAlertDialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        modifier = Modifier.heightIn(max = 560.dp),
+        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val query = value.trim().lowercase()
-                options
-                    .filter { query.isEmpty() || it.lowercase().contains(query) }
-                    .take(50)
-                    .forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option) },
+                TextButton(
+                    onClick = { onConfirm(field.copy(value = "", overwriteMode = overwriteMode)) }
+                ) {
+                    Text("Clear")
+                }
+                TextButton(
+                    onClick = { onConfirm(field.copy(value = result, overwriteMode = overwriteMode)) }
+                ) {
+                    Text("Done")
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier.heightIn(max = 460.dp)
+        ) {
+            OverwriteModeDropdown(
+                label = "On duplicate",
+                selected = if (useUniversalOverwrite) universalOverwriteMode else overwriteMode,
+                onSelect = { overwriteMode = it },
+                enabled = !useUniversalOverwrite,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search fields") },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            HorizontalDivider()
+
+            // Only the list under the rule scrolls: the rule and the search box
+            // above it stay put, so the field being edited never scrolls away.
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                CustomMarkerRow(
+                    value = customText,
+                    selected = customActive,
+                    onChange = {
+                        customText = it
+                        // Typing *is* choosing the custom entry; the listed
+                        // marker it may have been shadowing stops being the answer.
+                        customActive = true
+                        chosenMarker = null
+                    },
+                    onSelect = {
+                        customActive = true
+                        chosenMarker = null
+                    },
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                if (shown.isEmpty()) {
+                    Text(
+                        text = if (query.isBlank()) {
+                            "No fields available. Check your Handlebars template in Field templates."
+                        } else {
+                            "No field matches \"$query\"."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                } else {
+                    shown.forEach { marker ->
+                        RadioPreferenceRow(
+                            title = "{$marker}",
+                            selected = !customActive && chosenMarker == "{$marker}",
                             onClick = {
-                                onValueChange(option)
-                                expanded = false
+                                chosenMarker = "{$marker}"
+                                customActive = false
                             }
                         )
                     }
+                }
+                Spacer(Modifier.height(4.dp))
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The custom entry, drawn as the first option in the list.
+ *
+ * It keeps its own text: picking a listed marker never writes itself into this
+ * box, because the box is where the user *types* — mirroring a radio choice
+ * into it made a hand-written marker look like it had been picked from the
+ * list, and made the next keystroke silently discard the choice.
+ *
+ * The field is underline-only and carries no padding of its own, so its text
+ * starts on the same 16dp the marker titles below use and the rule runs out to
+ * the radio: the row reads as one more line of the list rather than a control
+ * dropped into it.
+ *
+ * The radio matches the marker rows exactly (same slot, same `onClick = null`
+ * so it is not inflated to the 48dp touch target the rows themselves provide),
+ * and the whole row selects the custom entry, as [RadioPreferenceRow] does.
+ */
+@Composable
+private fun CustomMarkerRow(
+    value: String,
+    selected: Boolean,
+    onChange: (String) -> Unit,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 56.dp)
+            .clickable(onClick = onSelect),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 16.dp, end = 16.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = "{custom-field}",
+                                fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        }
+        Spacer(Modifier.width(4.dp))
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            modifier = Modifier.padding(end = 16.dp)
+        )
+    }
+}
+
+
 @Composable
 private fun FieldEditor(
     fieldName: String,
     field: AnkiField,
-    showOverwrite: Boolean,
+    markers: List<String>,
+    useUniversalOverwrite: Boolean,
+    universalOverwriteMode: OverwriteMode,
     onChange: (AnkiField) -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit
 ) {
+    var pickerOpen by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -1587,19 +1765,106 @@ private fun FieldEditor(
                 )
             }
         }
-        OutlinedTextField(
-            value = field.value,
-            onValueChange = { onChange(field.copy(value = it)) },
-            label = { Text("Template ({markers})") },
-            minLines = 1,
-            modifier = Modifier.fillMaxWidth()
+        FieldValueButton(field = field) { pickerOpen = true }
+    }
+    if (pickerOpen) {
+        MarkerPickerDialog(
+            title = "Send to $fieldName",
+            field = field,
+            markers = markers,
+            useUniversalOverwrite = useUniversalOverwrite,
+            universalOverwriteMode = universalOverwriteMode,
+            onDismiss = { pickerOpen = false },
+            onConfirm = {
+                onChange(it)
+                pickerOpen = false
+            }
         )
-        if (showOverwrite) {
-            OverwriteModeDropdown(
-                label = "On duplicate",
-                selected = field.overwriteMode,
-                onSelect = { onChange(field.copy(overwriteMode = it)) }
+    }
+}
+
+/**
+ * Deck / note-type picker: a choice, not a text field.
+ *
+ * This used to be an `ExposedDropdownMenuBox` anchored as
+ * [MenuAnchorType.PrimaryEditable] that persisted whatever was typed, on every
+ * keystroke, so a name Anki had never heard of was accepted and only surfaced
+ * at add time as "Deck \"…\" not found in AnkiDroid — create it there first",
+ * after the screenshot prompt, the source prompt and the OCR. A deck or note
+ * type is something the backend has to already know about, so the only valid
+ * input is one it reported.
+ *
+ * When the lists cannot be fetched the picker is disabled and offers a retry
+ * beside it rather than degrading back into free text; the saved value stays
+ * visible so the user can see what they had.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NamePicker(
+    label: String,
+    value: String,
+    options: List<String>?,
+    loading: Boolean,
+    onSelect: (String) -> Unit,
+    onRetry: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectable = !loading && options != null && options.isNotEmpty()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ExposedDropdownMenuBox(
+            expanded = expanded && selectable,
+            onExpandedChange = { expanded = it },
+            modifier = Modifier.weight(1f)
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = {},
+                readOnly = true,
+                enabled = selectable,
+                label = { Text(label) },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        when {
+                            loading -> "Loading…"
+                            options.isNullOrEmpty() -> "None found"
+                            else -> "Choose…"
+                        }
+                    )
+                },
+                trailingIcon = {
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && selectable)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
             )
+            if (selectable) {
+                ExposedDropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    options!!.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option) },
+                            onClick = {
+                                onSelect(option)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        if (!selectable && !loading) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onRetry) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = "Reload ${label.lowercase()}s",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

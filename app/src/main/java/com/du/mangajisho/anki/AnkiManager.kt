@@ -10,6 +10,7 @@ import com.du.mangajisho.anki.backend.AnkiDroidMediaAccess
 import com.du.mangajisho.anki.backend.AnkiException
 import com.du.mangajisho.anki.backend.BackendSelector
 import com.du.mangajisho.anki.backend.ContentResolverDroidProvider
+import com.du.mangajisho.anki.template.AnkiFieldMarkers
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.SentenceFuriganaResolver
 import com.du.mangajisho.anki.template.buildTemplateData
@@ -18,13 +19,16 @@ import com.du.mangajisho.dictionary.DictionaryManager
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import java.util.Collections
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -62,6 +66,9 @@ class AnkiManager(
 
     private val _lastResult = MutableStateFlow<String?>(null)
     val lastResult: StateFlow<String?> = _lastResult.asStateFlow()
+
+    /** For maintenance that must not run on the caller's (often UI) thread. */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Shared template engine (compiled templates are cached inside). */
     val templateEngine = AnkiTemplateEngine()
@@ -118,9 +125,13 @@ class AnkiManager(
     /**
      * Effective field-template source: the user's custom source when set,
      * otherwise the bundled Yomitan default.
+     *
+     * Takes the settings it should resolve against so a *new* settings object
+     * can be priced before it is published (the marker catalogue is derived
+     * from the template, and the template may have just changed).
      */
-    fun fieldTemplateSource(): String {
-        val custom = _settings.value.fieldTemplate
+    fun fieldTemplateSource(settings: AnkiSettings = _settings.value): String {
+        val custom = settings.fieldTemplate
         if (custom.isNotBlank()) return custom
         defaultTemplateCache?.let { return it }
         val bundled = runCatching {
@@ -133,9 +144,43 @@ class AnkiManager(
     /** Validates a template source; null = OK, otherwise the error message. */
     fun validateTemplate(source: String): String? = templateEngine.validate(source)
 
+    /**
+     * Re-reads the `{marker}` catalogue out of [next]'s template.
+     *
+     * This is the only input that can change the list, so this is the only
+     * place it is recomputed — deriving it at read time would either scan the
+     * template on every composition of the field picker or hand the picker a
+     * catalogue that has quietly drifted from the template it came from.
+     */
+    private fun withFreshMarkers(next: AnkiSettings): AnkiSettings =
+        next.copy(availableMarkers = AnkiFieldMarkers.available(fieldTemplateSource(next)))
+
+    init {
+        // Installs that predate the stored catalogue (and an interrupted save)
+        // would otherwise offer an empty picker until the next edit. Reading
+        // the bundled asset is disk I/O, so it happens off the main thread and
+        // re-checks first: a settings edit that landed in the meantime already
+        // refreshed the list.
+        if (_settings.value.availableMarkers.isEmpty()) {
+            ioScope.launch {
+                val current = _settings.value
+                if (current.availableMarkers.isNotEmpty()) return@launch
+                val refreshed = withFreshMarkers(current)
+                _settings.value = refreshed
+                refreshed.save(prefs, settingsMirror)
+            }
+        }
+    }
+
     fun updateSettings(next: AnkiSettings) {
-        _settings.value = next.copy(cardFormats = next.cardFormats.take(5))
-        _settings.value.save(prefs, settingsMirror)
+        var updated = next.copy(cardFormats = next.cardFormats.take(5))
+        if (updated.fieldTemplate != _settings.value.fieldTemplate ||
+            updated.availableMarkers.isEmpty()
+        ) {
+            updated = withFreshMarkers(updated)
+        }
+        _settings.value = updated
+        updated.save(prefs, settingsMirror)
         browser.markStale()
     }
 

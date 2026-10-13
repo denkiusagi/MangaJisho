@@ -89,19 +89,14 @@ class AnkiTemplateEngine {
         }
     }
 
-    /** Inline partial names defined by [source] (`{{#*inline "name"}}`, tildes optional). */
-    fun definedPartials(source: String): Set<String> {
-        val names = HashSet<String>()
-        val regex = Regex("\\{\\{~?#\\*inline\\s+\"((?:[^\"\\\\]|\\\\.)*)\"")
-        regex.findAll(source).forEach { match ->
-            names.add(
-                match.groupValues[1]
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-            )
-        }
-        return names
-    }
+    /**
+     * Inline partial names defined by [source] (`{{#*inline "name"}}`, tildes
+     * optional). Shared with [AnkiFieldMarkers], which is what the settings UI
+     * lists for the user to pick from — one scan, so the catalogue the picker
+     * shows can never drift from the one dispatch resolves against.
+     */
+    fun definedPartials(source: String): Set<String> =
+        AnkiFieldMarkers.inlinePartials(source).toSet()
 
     /**
      * Renders one card-format field value: each `{marker}` is replaced by its

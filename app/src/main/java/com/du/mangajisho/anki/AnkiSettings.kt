@@ -73,6 +73,18 @@ data class AnkiSettings(
      * dispatch line (appended automatically when missing).
      */
     val fieldTemplate: String = "",
+    /**
+     * Every `{marker}` the effective template provides, extracted by
+     * [com.du.mangajisho.anki.template.AnkiFieldMarkers] and re-derived
+     * by [AnkiManager.updateSettings] whenever [fieldTemplate] changes.
+     *
+     * Persisted rather than computed on read because the catalogue comes from
+     * the asset when no custom template is set: re-scanning it on every
+     * composition of the field picker would mean reading a file from the UI
+     * thread, and a cached list that is *silently* wrong is worse than one
+     * that is refreshed on the only input that can change it.
+     */
+    val availableMarkers: List<String> = emptyList(),
     val cardFormats: List<AnkiCardFormat> = defaultCardFormats()
 ) {
     /**
@@ -140,6 +152,7 @@ data class AnkiSettings(
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
         o.put("fieldTemplate", fieldTemplate)
+        o.put("availableMarkers", JSONArray(availableMarkers))
         val formats = JSONArray()
         cardFormats.forEach { f ->
             val fo = JSONObject()
@@ -209,10 +222,14 @@ data class AnkiSettings(
         private fun fromObject(o: JSONObject): AnkiSettings {
             fun <T : Enum<T>> enumOf(value: String, default: T, values: Array<T>): T =
                 values.firstOrNull { it.name == value } ?: default
-            val tags = mutableListOf<String>()
-            o.optJSONArray("tags")?.let { arr ->
-                for (i in 0 until arr.length()) tags.add(arr.optString(i))
-            }
+val tags = mutableListOf<String>()
+        o.optJSONArray("tags")?.let { arr ->
+            for (i in 0 until arr.length()) tags.add(arr.optString(i))
+        }
+        val markers = mutableListOf<String>()
+        o.optJSONArray("availableMarkers")?.let { arr ->
+            for (i in 0 until arr.length()) markers.add(arr.optString(i))
+        }
             val formats = mutableListOf<AnkiCardFormat>()
             o.optJSONArray("cardFormats")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -307,6 +324,7 @@ data class AnkiSettings(
                     OverwriteMode.values()
                 ),
                 fieldTemplate = o.optString("fieldTemplate", ""),
+                availableMarkers = markers,
                 cardFormats = formats.ifEmpty { defaultCardFormats() }.take(5)
             )
         }

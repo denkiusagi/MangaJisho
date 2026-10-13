@@ -39,7 +39,42 @@ enum class AddNoteIcon { FILLED, TONAL, OUTLINED, DIAMOND, ROUNDED, SQUARE, MINI
     }
 }
 
-enum class OverwriteMode { COALESCE, COALESCE_NEW, OVERWRITE, APPEND, PREPEND, SKIP }
+/**
+ * What happens to a field's value when the note already exists in Anki.
+ *
+ * [description] is the plain-language form shown in the field picker: the
+ * enum name alone ("coalesce_new") reads as gibberish to anyone who has not
+ * memorised Yomitan's option names, and the two coalesce modes in particular
+ * are opposites rather than variants.
+ */
+enum class OverwriteMode {
+    COALESCE,
+    COALESCE_NEW,
+    OVERWRITE,
+    APPEND,
+    PREPEND,
+    SKIP;
+
+    val label: String
+        get() = when (this) {
+            COALESCE -> "Coalesce"
+            COALESCE_NEW -> "Coalesce new"
+            OVERWRITE -> "Overwrite"
+            APPEND -> "Append"
+            PREPEND -> "Prepend"
+            SKIP -> "Skip"
+        }
+
+    val description: String
+        get() = when (this) {
+            COALESCE -> "Keep the existing value unless it is empty"
+            COALESCE_NEW -> "Use the new value unless it is empty"
+            OVERWRITE -> "Replace the existing value"
+            APPEND -> "Add the new value below the existing one"
+            PREPEND -> "Add the new value above the existing one"
+            SKIP -> "Leave the existing value alone"
+        }
+}
 
 enum class DuplicateScope { COLLECTION, DECK, DECK_ROOT }
 
