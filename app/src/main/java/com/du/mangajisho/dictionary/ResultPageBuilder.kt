@@ -990,7 +990,7 @@ object ResultPageBuilder {
         .mj-anki-button[data-mode=added] {
             --mj-anki-color: #5cb85c;
             --mj-anki-container: rgba(92, 184, 92, 0.16);
-            cursor: default;
+            cursor: pointer;
         }
         .mj-anki-glyph {
             width: 12px;

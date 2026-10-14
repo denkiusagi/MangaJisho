@@ -82,6 +82,9 @@ class DictionaryPopupView(
     /** Fired when an Anki add button is tapped; host runs the add flow. */
     var onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
 
+    /** Fired when the ADDED note-card icon is tapped; host shows the duplicate card. */
+    var onAnkiDuplicate: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
+
     /** Fired when a play-audio button is tapped; host plays entry audio. */
     var onAudioAction: ((entryIndex: Int) -> Unit)? = null
 
@@ -480,6 +483,7 @@ class DictionaryPopupView(
                 }
             },
             onAnkiAction = { entry, format -> onAnkiAction?.invoke(entry, format) },
+            onAnkiDuplicate = { entry, format -> onAnkiDuplicate?.invoke(entry, format) },
             onAudioAction = { entry -> onAudioAction?.invoke(entry) },
             onAudioDebugOpen = { entry -> onAudioDebugOpen?.invoke(entry) },
             onAudioDebugPlay = { entry, sourceId, index ->

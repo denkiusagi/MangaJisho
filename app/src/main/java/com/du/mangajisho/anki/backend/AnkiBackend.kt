@@ -77,6 +77,14 @@ interface AnkiBackend {
      */
     suspend fun findDuplicates(note: AnkiNote, scope: DuplicateScope): List<Long>
     suspend fun notesInfo(noteIds: List<Long>): List<JSONObject>
+
+    /**
+     * Deck name of [noteId]'s first card, or null when the backend can't say.
+     * `notesInfo` never reports a note's deck, so this is a separate lookup
+     * used by the duplicate-card preview. Default null; capable backends
+     * override it.
+     */
+    suspend fun noteDeckName(noteId: Long): String? = null
     /**
      * Stores a media file (audio/images for field HTML) and returns the
      * effective filename to reference (backends may rename on collision).

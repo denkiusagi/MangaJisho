@@ -217,6 +217,14 @@ class AnkiManager(
         _lastResult.value = null
     }
 
+    /**
+     * Surfaces a one-off message through the same channel as add feedback
+     * (the hosts' toast). Used when showing a duplicate card fails.
+     */
+    fun reportMessage(message: String) {
+        _lastResult.value = message
+    }
+
     companion object {
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
         private const val KEY_LAST_SOURCE = "anki_last_source"
@@ -428,6 +436,67 @@ class AnkiManager(
             }
         }
         return out
+    }
+
+    /**
+     * Loads the card Anki currently holds for the duplicate of [entry]'s
+     * tapped [formatIndex] — the exact first-field/deck query the probe and the
+     * add use, so the card shown is the one the button flagged. Null when there
+     * is no duplicate, Anki is off, or the backend cannot answer.
+     */
+    suspend fun findDuplicateCard(
+        entry: LookupResult,
+        formatIndex: Int,
+        noteContext: AnkiNoteContext
+    ): DuplicateCard? = withContext(Dispatchers.Default) {
+        val settings = _settings.value
+        if (!settings.enable || !settings.checkForDuplicates) return@withContext null
+        val format = settings.cardFormats.getOrNull(formatIndex)
+            ?.takeIf { it.isConfigured() } ?: return@withContext null
+        val (backend, _) = runCatching { backendFor(settings) }.getOrNull()
+            ?: return@withContext null
+        if (!backend.capabilities.canCheckDuplicates) return@withContext null
+        // First field only, no media: the duplicate query needs nothing more
+        // (the same light probe [refreshDuplicateStates] runs).
+        val probe = buildProbeNotes(listOf(entry), listOf(formatIndex to format), noteContext)
+            .firstOrNull() ?: return@withContext null
+        val noteId = runCatching {
+            backend.findDuplicates(probe.note, settings.duplicateScope)
+        }.getOrDefault(emptyList()).firstOrNull() ?: return@withContext null
+        val record = browser.loadCard(noteId) ?: return@withContext null
+        DuplicateCard(record, inlineCardMedia(backend, record))
+    }
+
+    /**
+     * Data URIs for every image the card's fields reference, keyed by the media
+     * filename as it appears in the `<img src>`.
+     *
+     * The preview WebView has an `https://mangajisho.local` origin, so a bare
+     * Anki filename cannot resolve and the field would render the browser's
+     * broken-image glyph. Bytes already in the local media cache are read from
+     * disk; anything missing is pulled from the backend and cached, which is
+     * the same path the Anki tab's thumbnails use.
+     */
+    private suspend fun inlineCardMedia(
+        backend: AnkiBackend,
+        record: AnkiCardRecord
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val names = imageFileNames(record.fields.values).distinct()
+        if (names.isEmpty()) return@withContext emptyMap()
+        val dir = cardStore.mediaDirPath
+        val canFetch = backend.capabilities.canRetrieveMedia
+        val out = LinkedHashMap<String, String>()
+        names.forEach { name ->
+            var path = File(dir, name).absolutePath
+            if (!File(path).isFile && canFetch) {
+                val bytes = runCatching { backend.retrieveMediaFile(name) }.getOrNull()
+                if (bytes != null) {
+                    path = runCatching { cardStore.cacheMedia(name, bytes) }.getOrNull() ?: path
+                }
+            }
+            DuplicateCardPageBuilder.imageDataUri(path)?.let { out[name] = it }
+        }
+        out
     }
 
     /**

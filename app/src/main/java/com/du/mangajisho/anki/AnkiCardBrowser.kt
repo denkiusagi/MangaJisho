@@ -110,6 +110,26 @@ class AnkiCardBrowser(
     }
 
     /**
+     * Loads a single note by id — fields plus a resolved local image path —
+     * without touching the tab's loaded list. Used to preview the card a
+     * dictionary button matched as a duplicate. Null when Anki has no such
+     * note or the backend cannot answer.
+     */
+    suspend fun loadCard(noteId: Long): AnkiCardRecord? {
+        val backend = this.backend ?: backendProvider().also { this.backend = it }
+        val json = runCatching { backend.notesInfo(listOf(noteId)).firstOrNull() }
+            .getOrNull() ?: return null
+        var record = noteJsonToRecord(json) ?: return null
+        // notesInfo never reports the deck; resolve it so the duplicate-card
+        // preview can name it (locally-created cards already carry it).
+        if (record.deck.isBlank()) {
+            val deck = runCatching { backend.noteDeckName(noteId) }.getOrNull()
+            if (!deck.isNullOrBlank()) record = record.copy(deck = deck)
+        }
+        return resolveMissingMedia(backend, record)
+    }
+
+    /**
      * Discards every cache — the local record/screenshot/media store and the
      * in-memory index — then reloads straight from Anki. Used by the Anki tab's
      * refresh button so a manual action always shows what Anki currently has,

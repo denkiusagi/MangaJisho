@@ -254,6 +254,7 @@ fun SearchScreen(
                                 )
                             }
                         },
+                        onAnkiDuplicate = viewModel::onAnkiDuplicate,
                         onAudioAction = { entry ->
                             viewModel.onAudioPlay(entry) { state ->
                                 resultWebView?.patchAudio(
@@ -394,6 +395,7 @@ fun ResultWebView(
     backgroundColor: Int,
     onLookupTerm: (String) -> Unit,
     onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
+    onAnkiDuplicate: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
     onAudioAction: ((entryIndex: Int) -> Unit)? = null,
     onAudioDebugOpen: ((entryIndex: Int) -> Unit)? = null,
     onAudioDebugPlay: ((entryIndex: Int, sourceId: String, urlIndex: Int) -> Unit)? = null,
@@ -409,6 +411,7 @@ fun ResultWebView(
     val context = LocalContext.current
     val latestLookup = rememberUpdatedState(onLookupTerm)
     val latestAnki = rememberUpdatedState(onAnkiAction)
+    val latestAnkiDuplicate = rememberUpdatedState(onAnkiDuplicate)
     val latestAudio = rememberUpdatedState(onAudioAction)
     val latestDebugOpen = rememberUpdatedState(onAudioDebugOpen)
     val latestDebugPlay = rememberUpdatedState(onAudioDebugPlay)
@@ -430,6 +433,9 @@ fun ResultWebView(
                     }
                 },
                 onAnkiAction = { entry, format -> latestAnki.value?.invoke(entry, format) },
+                onAnkiDuplicate = { entry, format ->
+                    latestAnkiDuplicate.value?.invoke(entry, format)
+                },
                 onAudioAction = { entry -> latestAudio.value?.invoke(entry) },
                 onAudioDebugOpen = { entry -> latestDebugOpen.value?.invoke(entry) },
                 onAudioDebugPlay = { entry, sourceId, index ->

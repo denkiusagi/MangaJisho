@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -31,11 +33,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
@@ -88,6 +96,7 @@ import com.du.mangajisho.anki.AddNoteIcon
 import com.du.mangajisho.anki.AnkiBackendKind
 import com.du.mangajisho.anki.AnkiCardFormat
 import com.du.mangajisho.anki.AnkiField
+import com.du.mangajisho.anki.AnkiPreviewField
 import com.du.mangajisho.anki.AnkiSettings
 import com.du.mangajisho.anki.AnkiSwipeAction
 import com.du.mangajisho.anki.backend.AnkiDroidBackend
@@ -117,7 +126,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sub-screens reachable from the Anki settings root, for the slide transition. */
-private enum class AnkiSubScreen { Templates, Screenshot, Source, CardSetup, Browser }
+private enum class AnkiSubScreen { Templates, Screenshot, Source, CardSetup, Browser, PreviewFields }
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -223,6 +232,8 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     BackHandler(enabled = showSource) { showSource = false }
     var showBrowser by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showBrowser) { showBrowser = false }
+    var showPreviewFields by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showPreviewFields) { showPreviewFields = false }
 
     // Decks/models always refresh when this page opens and whenever the
     // backend switches (each backend has its own deck/model space).
@@ -234,6 +245,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         showSource -> AnkiSubScreen.Source
         showCardSetup -> AnkiSubScreen.CardSetup
         showBrowser -> AnkiSubScreen.Browser
+        showPreviewFields -> AnkiSubScreen.PreviewFields
         else -> null
     }
 
@@ -366,6 +378,13 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     title = "Anki Browser",
                     subtitle = browserSummary(settings),
                     onClick = { showBrowser = true }
+                )
+
+                // Preview fields (sub-screen) --------------------------------------------
+                NavigationPreferenceRow(
+                    title = "Preview fields",
+                    subtitle = previewFieldsSummary(settings),
+                    onClick = { showPreviewFields = true }
                 )
                 PreferenceGroupSpacer()
 
@@ -573,6 +592,14 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     onUpdate = ::update,
                     onBack = { showBrowser = false }
                 )
+
+                AnkiSubScreen.PreviewFields -> PreviewFieldsScreen(
+                    settings = settings,
+                    modelFields = modelFields,
+                    onRefreshFields = ::refreshFields,
+                    onUpdate = ::update,
+                    onBack = { showPreviewFields = false }
+                )
             }
         }
     }
@@ -754,9 +781,342 @@ private fun BrowserScreen(
     }
 }
 
+/** Placeholder label for a line the user hasn't named yet. */
+private const val AUTO_LABEL_PREFIX = "Line "
+
+/**
+ * Preview fields sub-screen (Settings → Anki → Preview fields): decides what
+ * the duplicate-card preview (the note-card icon in dictionary results) shows.
+ * Each row is one line of the preview. The row's label is what the line is
+ * called and its field names are the candidate Anki fields for it — the first
+ * one the card actually has is displayed, so a single "Word" line correlated
+ * to `Expression`, `Word` and `Vocab` serves every note type in the deck.
+ *
+ * With no rows the preview lists every field the card has, which is why the
+ * FAB adds a *named* line rather than a field directly: a new line starts
+ * unusable and only becomes part of the preview once it has a candidate field,
+ * so a half-configured row can never silently blank a line out.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PreviewFieldsScreen(
+    settings: AnkiSettings,
+    modelFields: Map<String, List<String>>,
+    onRefreshFields: (String) -> Unit,
+    onUpdate: (AnkiSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    val rows = settings.previewFields
+    // Index of the row whose field picker is open; null when none.
+    var picking by remember { mutableStateOf<Int?>(null) }
+
+    // The candidate list comes from the note types the card formats actually
+    // use, so it is the user's real collection rather than a guess. Missing
+    // models fetch in the background; `onRefreshFields` is a no-op when cached.
+    LaunchedEffect(settings.cardFormats) {
+        settings.cardFormats.map { it.model }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .forEach(onRefreshFields)
+    }
+
+    fun updateRow(index: Int, row: AnkiPreviewField) {
+        val next = rows.toMutableList()
+        if (index !in next.indices) return
+        next[index] = row
+        onUpdate(settings.copy(previewFields = next))
+    }
+
+    fun move(from: Int, to: Int) {
+        if (from == to || from !in rows.indices || to !in rows.indices) return
+        val next = rows.toMutableList()
+        next.add(to, next.removeAt(from))
+        onUpdate(settings.copy(previewFields = next))
+    }
+
+    SettingsScaffoldLocal(
+        title = "Preview fields",
+        onBack = onBack,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    onUpdate(
+                        settings.copy(
+                            previewFields = rows + AnkiPreviewField(
+                                label = AUTO_LABEL_PREFIX + (rows.size + 1),
+                                fieldNames = emptyList()
+                            )
+                        )
+                    )
+                }
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "Add preview line")
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            InfoPreferenceRow(
+                "Choose what the duplicate-card preview shows. Each line displays the " +
+                        "first of its Anki fields the card actually has, so one " +
+                        "configuration works across note types. With no lines the " +
+                        "preview shows every field the card has."
+            )
+            PreferenceGroupSpacer()
+            rows.forEachIndexed { index, row ->
+                PreviewFieldRow(
+                    row = row,
+                    onLabelChange = { updateRow(index, row.copy(label = it)) },
+                    onRemoveField = { name ->
+                        updateRow(index, row.copy(fieldNames = row.fieldNames - name))
+                    },
+                    onPickFields = { picking = index },
+                    onDelete = {
+                        onUpdate(settings.copy(previewFields = rows.filterIndexed { i, _ -> i != index }))
+                    },
+                    onMoveUp = { move(index, index - 1) },
+                    onMoveDown = { move(index, index + 1) },
+                    canMoveUp = index > 0,
+                    canMoveDown = index < rows.lastIndex
+                )
+            }
+            if (rows.isEmpty()) {
+                Text(
+                    "No preview lines — the preview shows every field the card has.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            } else {
+                PreferenceActionRow {
+                    FilledTonalButton(
+                        onClick = {
+                            onUpdate(settings.copy(previewFields = emptyList()))
+                        }
+                    ) {
+                        Text("Use all card fields")
+                    }
+                }
+            }
+            Spacer(Modifier.height(96.dp))
+        }
+    }
+
+    val index = picking
+    if (index != null && index < rows.size) {
+        val knownFields = modelFields.values.flatten().distinct().sorted()
+        PreviewFieldPickerDialog(
+            knownFields = knownFields,
+            selected = rows[index].fieldNames,
+            onDismiss = { picking = null },
+            onConfirm = { chosen ->
+                val row = rows[index]
+                // A line the user hasn't named yet takes the name of the field
+                // they just picked, so a new line is usable straight away
+                // instead of reading "Line 3" forever.
+                val autoLabel = !row.isConfigured &&
+                    row.label.startsWith(AUTO_LABEL_PREFIX) &&
+                    chosen.isNotEmpty()
+                updateRow(
+                    index,
+                    row.copy(
+                        label = if (autoLabel) chosen.first() else row.label,
+                        fieldNames = chosen
+                    )
+                )
+                picking = null
+            }
+        )
+    }
+}
+
+/**
+ * One configured preview line: its label, the Anki fields feeding it (as
+ * removable chips), and a picker button to add more.
+ */
+@Composable
+private fun PreviewFieldRow(
+    row: AnkiPreviewField,
+    onLabelChange: (String) -> Unit,
+    onRemoveField: (String) -> Unit,
+    onPickFields: () -> Unit,
+    onDelete: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = row.label,
+                onValueChange = onLabelChange,
+                label = { Text("Label") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onMoveUp, enabled = canMoveUp) {
+                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+            }
+            IconButton(onClick = onMoveDown, enabled = canMoveDown) {
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Filled.Delete, contentDescription = "Delete line")
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                row.fieldNames.forEach { name ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onRemoveField(name) },
+                        label = { Text(name, maxLines = 1) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    )
+                }
+                if (row.fieldNames.isEmpty()) {
+                    Text(
+                        "No Anki fields — this line is not shown in the preview",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onPickFields) {
+                Icon(Icons.Filled.Add, contentDescription = "Choose Anki fields")
+            }
+        }
+    }
+}
+
+/**
+ * Multi-select over the union of the configured note types' fields, with a
+ * free-text box for a field name the backend hasn't reported (or a collection
+ * we can't list). Selection order is the order they were picked, which is the
+ * order the preview tries them in.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PreviewFieldPickerDialog(
+    knownFields: List<String>,
+    selected: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
+    var custom by remember { mutableStateOf("") }
+    var chosen by remember(selected) { mutableStateOf(selected) }
+
+    CompactAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "Anki fields",
+        confirmButton = {
+            TextButton(onClick = { onConfirm(chosen) }) { Text("Done") }
+        }
+    ) {
+        OutlinedTextField(
+            value = custom,
+            onValueChange = { custom = it },
+            label = { Text("Other field name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            (knownFields + chosen.filter { it !in knownFields }).forEach { name ->
+                val isOn = chosen.contains(name)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable {
+                            chosen = if (isOn) {
+                                chosen - name
+                            } else {
+                                chosen + name
+                            }
+                        }
+                        .padding(end = 8.dp)
+                ) {
+                    Checkbox(
+                        checked = isOn,
+                        // The whole row toggles (same reason as RadioPreferenceRow):
+                        // the box itself is layout, not the hit target.
+                        onCheckedChange = null
+                    )
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            }
+            if (knownFields.isEmpty()) {
+                Text(
+                    "No note-type fields loaded yet. Configure a deck and model in Card " +
+                            "setup, or type the field name above.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        }
+        if (custom.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = {
+                    val name = custom.trim()
+                    if (name.isNotEmpty() && name !in chosen) chosen = chosen + name
+                    custom = ""
+                }
+            ) {
+                Text("Add \"$custom\"")
+            }
+        }
+    }
+}
+
 private fun browserSummary(settings: AnkiSettings): String =
     "Swipe left: ${swipeActionLabel(settings.swipeLeftAction)} · " +
         "Swipe right: ${swipeActionLabel(settings.swipeRightAction)}"
+
+private fun previewFieldsSummary(settings: AnkiSettings): String {
+    val rows = settings.previewFields
+    if (rows.isEmpty()) return "All card fields"
+    val lines = "$rows.size line${if (rows.size == 1) "" else "s"}"
+    val inactive = rows.count { !it.isConfigured }
+    // Surfaced here because a line with no Anki field silently shows nothing,
+    // which otherwise reads as the setting not being applied.
+    return if (inactive > 0) "$lines · $inactive with no field" else lines
+}
 
 private fun sourceSummary(settings: AnkiSettings): String {
     if (!settings.sourcePromptEnabled) return "off"
@@ -2000,9 +2360,12 @@ private fun AnkiDroidAccessRow() {
 private fun SettingsScaffoldLocal(
     title: String,
     onBack: () -> Unit,
+    floatingActionButton: @Composable () -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    androidx.compose.material3.Scaffold { innerPadding ->
+    androidx.compose.material3.Scaffold(
+        floatingActionButton = floatingActionButton
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

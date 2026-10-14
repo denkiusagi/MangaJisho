@@ -231,6 +231,19 @@ class AnkiConnectBackend(
         return (0 until result.length()).mapNotNull { result.optJSONObject(it) }
     }
 
+    /**
+     * `notesInfo` reports a note's card ids but not the deck; `cardsInfo`
+     * resolves the first card's `deckName`.
+     */
+    override suspend fun noteDeckName(noteId: Long): String? {
+        val cards = notesInfo(listOf(noteId)).firstOrNull()?.optJSONArray("cards")
+            ?: return null
+        if (cards.length() == 0) return null
+        val info = invoke("cardsInfo", JSONObject().put("cards", cards)) as? JSONArray
+            ?: return null
+        return info.optJSONObject(0)?.optString("deckName")?.takeIf { it.isNotBlank() }
+    }
+
     override suspend fun storeMediaFile(fileName: String, dataBase64: String): String {
         val params = JSONObject()
             .put("filename", fileName)

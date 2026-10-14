@@ -97,6 +97,25 @@ data class AnkiField(
     val overwriteMode: OverwriteMode = OverwriteMode.OVERWRITE
 )
 
+/**
+ * One line in the duplicate-card preview (Settings → Anki → Preview fields).
+ *
+ * The preview is a list of labelled lines, and each line is fed by the note
+ * type's field names rather than a guess: [label] is what the line is called,
+ * and [fieldNames] are the candidate Anki fields for it. The first candidate
+ * the card actually has is displayed, so one line called "Word" can be
+ * correlated to `Expression`, `Word` or `Vocab` and whichever the note type
+ * happens to use is shown there. A line whose candidates are all absent is
+ * skipped, which is what lets one configuration serve several note types.
+ */
+data class AnkiPreviewField(
+    val label: String = "",
+    val fieldNames: List<String> = emptyList()
+) {
+    /** A row is only useful once it names at least one field. */
+    val isConfigured: Boolean get() = fieldNames.isNotEmpty()
+}
+
 data class AnkiCardFormat(
     val type: CardFormatType = CardFormatType.TERM,
     val name: String = "MangaJisho",

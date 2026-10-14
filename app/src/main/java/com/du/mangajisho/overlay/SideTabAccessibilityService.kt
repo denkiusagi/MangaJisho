@@ -1319,6 +1319,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.onAnkiAction = { entry, format ->
             handleAnkiAdd(entry, format)
         }
+        view.onAnkiDuplicate = { entry, format ->
+            showDuplicateCard(entry, format)
+        }
         view.onAudioAction = { entry ->
             handleAudioPlay(entry)
         }
@@ -1630,6 +1633,42 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupPlainSentence =
             FuriganaCleanup.stripAnnotations(text, app.ocrEngineManager.furiganaBrackets())
         scheduleLookup(JapaneseText.firstJapaneseIndex(popupPlainSentence))
+    }
+
+    /**
+     * Shows the Anki card that duplicates the tapped entry (the ADDED
+     * note-card icon) as a sub-page of the popup WebView, pushed onto the
+     * back-stack so the header back button returns to the results. Stays put
+     * (with a toast) when Anki has no matching card.
+     */
+    private fun showDuplicateCard(entryIndex: Int, formatIndex: Int) {
+        val entry = popupResults.getOrNull(entryIndex) ?: return
+        ocrScope.launch {
+            val card = runCatching {
+                app.ankiManager.findDuplicateCard(
+                    entry, formatIndex, popupNoteContext(popupQuery)
+                )
+            }.getOrNull()
+            if (popupResults.getOrNull(entryIndex) !== entry) return@launch
+            if (card == null) {
+                toast("No duplicate card found")
+                return@launch
+            }
+            val theme = popupPageTheme()
+            val html = withContext(Dispatchers.Default) {
+                com.du.mangajisho.anki.DuplicateCardPageBuilder.build(
+                    record = card.record,
+                    previewFields = app.ankiManager.settings.value.previewFields,
+                    media = card.media,
+                    dark = theme.dark,
+                    backgroundHex = theme.backgroundHex,
+                    textHex = theme.textHex,
+                    mutedHex = theme.mutedHex
+                )
+            }
+            if (popupResults.getOrNull(entryIndex) !== entry) return@launch
+            dictionaryPopupView?.showDebug(html)
+        }
     }
 
     /**

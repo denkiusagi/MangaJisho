@@ -186,6 +186,29 @@ class AnkiPhase1Test {
     }
 
     @Test
+    fun parseAnkiDuplicateAction() {
+        assertEquals(
+            3 to 1,
+            AnkiButtonRenderer.parseAnkiDuplicateAction(
+                "mangajisho-anki://duplicate?entry=3&format=1"
+            )
+        )
+        // The add host is not the duplicate host, and vice versa.
+        assertNull(
+            AnkiButtonRenderer.parseAnkiDuplicateAction(
+                "mangajisho-anki://add?entry=3&format=1"
+            )
+        )
+        assertNull(AnkiButtonRenderer.parseAnkiAction("mangajisho-anki://duplicate?entry=3&format=1"))
+        assertNull(AnkiButtonRenderer.parseAnkiDuplicateAction("https://example.com/?query=x"))
+        assertNull(
+            AnkiButtonRenderer.parseAnkiDuplicateAction(
+                "mangajisho-anki://duplicate?entry=x&format=1"
+            )
+        )
+    }
+
+    @Test
     fun buttonContainerRendersPerFormat() {
         val buttons = listOf(
             AnkiButtonRenderer.Button(
@@ -285,11 +308,13 @@ class AnkiPhase1Test {
             )
         )
         val html = AnkiButtonRenderer.renderContainer(0, buttons)
-        // Note-card icon stack: no link, added mode, distinct title.
+        // Note-card icon stack: a link to the matched duplicate card, added
+        // mode, distinct title.
         assertTrue(html.contains("class=\"mj-anki-stack\""))
         assertTrue(html.contains("data-mode=\"added\""))
         assertTrue(html.contains("Already in Anki (MangaJisho)"))
-        assertTrue(html.contains("<span class=\"mj-anki-button\""))
+        assertTrue(html.contains("<a class=\"mj-anki-button\""))
+        assertTrue(html.contains("mangajisho-anki://duplicate?entry=0&format=0"))
         assertFalse(html.contains("mangajisho-anki://add"))
         assertFalse(html.contains("mj-anki-dots"))
         // Exactly one glyph (the card, not the plus).
@@ -410,6 +435,32 @@ class AnkiPhase1Test {
         val sent = JSONObject(lastBody)
         assertEquals("deckNames", sent.getString("action"))
         assertEquals(6, sent.getInt("version"))
+    }
+
+    @Test
+    fun ankiConnectResolvesNoteDeckViaCardsInfo() = runBlocking {
+        val actions = mutableListOf<String>()
+        val backend = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, body ->
+                val action = JSONObject(body).getString("action")
+                actions.add(action)
+                when (action) {
+                    "notesInfo" -> """{"result":[{"noteId":5,"cards":[10]}],"error":null}"""
+                    "cardsInfo" -> """{"result":[{"deckName":"Japanese::Manga"}],"error":null}"""
+                    else -> """{"result":null,"error":"unexpected $action"}"""
+                }
+            }
+        )
+        assertEquals("Japanese::Manga", backend.noteDeckName(5))
+        assertEquals(listOf("notesInfo", "cardsInfo"), actions)
+
+        // A note with no cards cannot name a deck.
+        val cardless = AnkiConnectBackend(
+            server = { "http://127.0.0.1:8765" },
+            transport = { _, _ -> """{"result":[{"noteId":6,"cards":[]}],"error":null}""" }
+        )
+        assertNull(cardless.noteDeckName(6))
     }
 
     @Test

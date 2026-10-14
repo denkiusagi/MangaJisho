@@ -11,6 +11,7 @@ import com.du.mangajisho.anki.AnkiDuplicateChecker
 import com.du.mangajisho.anki.AnkiManager
 import com.du.mangajisho.anki.AnkiNoteContext
 import com.du.mangajisho.anki.AnkiRenderContext
+import com.du.mangajisho.anki.DuplicateCardPageBuilder
 import com.du.mangajisho.anki.encodeScreenshot
 import com.du.mangajisho.audio.AudioManager
 import com.du.mangajisho.dictionary.DictionaryImportProgress
@@ -400,6 +401,44 @@ fun loadDictionaries() {
     /** Returns from the audio debug view to the results. */
     fun clearDebug() {
         _uiState.value = _uiState.value.copy(debugHtml = null)
+    }
+
+    /**
+     * Shows the Anki card that duplicates the tapped entry (wired through
+     * `DictionaryWebViewClient.onAnkiDuplicate`). The card page replaces the
+     * results in the same WebView; the search field's back arrow returns via
+     * [clearDebug]. Stays on the results (with a toast) when there is no
+     * duplicate.
+     */
+    fun onAnkiDuplicate(entryIndex: Int, formatIndex: Int) {
+        val entry = _uiState.value.results.getOrNull(entryIndex) ?: return
+        val query = _uiState.value.query
+        viewModelScope.launch {
+            val card = runCatching {
+                ankiManager.findDuplicateCard(
+                    entry, formatIndex, AnkiNoteContext(fullQuery = query, sentence = query)
+                )
+            }.getOrNull()
+            if (_uiState.value.results.getOrNull(entryIndex) !== entry) return@launch
+            if (card == null) {
+                ankiManager.reportMessage("No duplicate card found")
+                return@launch
+            }
+            val theme = _pageTheme.value
+            val html = withContext(Dispatchers.Default) {
+                DuplicateCardPageBuilder.build(
+                    record = card.record,
+                    previewFields = ankiManager.settings.value.previewFields,
+                    media = card.media,
+                    dark = theme.dark,
+                    backgroundHex = theme.backgroundHex,
+                    textHex = theme.textHex,
+                    mutedHex = theme.mutedHex
+                )
+            }
+            if (_uiState.value.results.getOrNull(entryIndex) !== entry) return@launch
+            _uiState.value = _uiState.value.copy(debugHtml = html)
+        }
     }
 
     private suspend fun buildAudioDebugHtml(

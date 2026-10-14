@@ -5,6 +5,7 @@ import com.du.mangajisho.anki.AnkiCardRecord
 import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiNoteBuilder
 import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.AnkiPreviewField
 import com.du.mangajisho.anki.AnkiSettings
 import com.du.mangajisho.anki.CardImageState
 import com.du.mangajisho.anki.ScreenshotUpload
@@ -278,6 +279,47 @@ class AnkiScreenshotTest {
         val legacy = AnkiSettings.fromJson("""{"enable":true}""")
         assertFalse(legacy.screenshotPromptInApp)
         assertFalse(legacy.screenshotPromptInPopup)
+    }
+
+    @Test
+    fun previewFieldsRoundTripAndDefaultToAllFields() {
+        val settings = AnkiSettings(
+            previewFields = listOf(
+                AnkiPreviewField("Word", listOf("Expression", "Word")),
+                AnkiPreviewField("Glossary", listOf("Glossary"))
+            )
+        )
+        val restored = AnkiSettings.fromJson(settings.toJson().toString())
+        assertEquals(2, restored.previewFields.size)
+        assertEquals("Word", restored.previewFields[0].label)
+        assertEquals(listOf("Expression", "Word"), restored.previewFields[0].fieldNames)
+        assertEquals("Glossary", restored.previewFields[1].label)
+        assertEquals(listOf("Glossary"), restored.previewFields[1].fieldNames)
+
+        // Default: no rows, which the preview reads as "show every field".
+        val defaults = AnkiSettings.fromJson(AnkiSettings().toJson().toString())
+        assertTrue(defaults.previewFields.isEmpty())
+
+        // Legacy payloads without the key parse as empty.
+        assertTrue(AnkiSettings.fromJson("""{"enable":true}""").previewFields.isEmpty())
+    }
+
+    @Test
+    fun previewRowsWithoutFieldsSurviveLoadButFullyEmptyOnesDoNot() {
+        // A line with no Anki field is a line the user is still setting up;
+        // discarding it made a half-configured preview look like the setting
+        // never saved. Only a completely empty row is dropped.
+        val restored = AnkiSettings.fromJson(
+            """{"previewFields":[
+                {"label":"Word","fieldNames":["Expression"]},
+                {"label":"Sentence","fieldNames":[]},
+                {"label":"","fieldNames":[]}
+            ]}"""
+        )
+        assertEquals(listOf("Word", "Sentence"), restored.previewFields.map { it.label })
+        assertTrue(restored.previewFields[0].isConfigured)
+        // ...and it is visibly inactive rather than silently dropped.
+        assertFalse(restored.previewFields[1].isConfigured)
     }
 
     @Test

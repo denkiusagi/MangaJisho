@@ -36,6 +36,9 @@ class DictionaryWebViewClient(
     // Null (default) = Anki taps are swallowed so the page never blanks;
     // hosts pass a handler to run the add flow.
     private val onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
+    // Null (default) = tapping the ADDED note-card icon is swallowed; hosts
+    // pass a handler to show the matched duplicate card.
+    private val onAnkiDuplicate: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null,
     // Null (default) = audio taps are swallowed; hosts pass a handler to
     // play the entry's pronunciation audio.
     private val onAudioAction: ((entryIndex: Int) -> Unit)? = null,
@@ -61,6 +64,12 @@ class DictionaryWebViewClient(
         val anki = com.du.mangajisho.anki.AnkiButtonRenderer.parseAnkiAction(url)
         if (anki != null) {
             onAnkiAction?.invoke(anki.first, anki.second)
+            return true
+        }
+        val duplicate =
+            com.du.mangajisho.anki.AnkiButtonRenderer.parseAnkiDuplicateAction(url)
+        if (duplicate != null) {
+            onAnkiDuplicate?.invoke(duplicate.first, duplicate.second)
             return true
         }
         when (val debug = com.du.mangajisho.audio.AudioButtonRenderer.parseAudioDebugAction(url)) {

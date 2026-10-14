@@ -85,6 +85,13 @@ data class AnkiSettings(
      * that is refreshed on the only input that can change it.
      */
     val availableMarkers: List<String> = emptyList(),
+    /**
+     * Lines shown in the duplicate-card preview, in order. Empty = the default
+     * "show every field the card has", which is note-type agnostic. Any rows
+     * here take over: each renders the first of its [AnkiPreviewField.fieldNames]
+     * the card actually has, under its own label.
+     */
+    val previewFields: List<AnkiPreviewField> = emptyList(),
     val cardFormats: List<AnkiCardFormat> = defaultCardFormats()
 ) {
     /**
@@ -153,6 +160,14 @@ data class AnkiSettings(
         o.put("universalOverwriteMode", universalOverwriteMode.name)
         o.put("fieldTemplate", fieldTemplate)
         o.put("availableMarkers", JSONArray(availableMarkers))
+        val preview = JSONArray()
+        previewFields.forEach { pf ->
+            val po = JSONObject()
+            po.put("label", pf.label)
+            po.put("fieldNames", JSONArray(pf.fieldNames))
+            preview.put(po)
+        }
+        o.put("previewFields", preview)
         val formats = JSONArray()
         cardFormats.forEach { f ->
             val fo = JSONObject()
@@ -229,6 +244,26 @@ val tags = mutableListOf<String>()
         val markers = mutableListOf<String>()
         o.optJSONArray("availableMarkers")?.let { arr ->
             for (i in 0 until arr.length()) markers.add(arr.optString(i))
+        }
+        val previewFields = mutableListOf<AnkiPreviewField>()
+        o.optJSONArray("previewFields")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val po = arr.optJSONObject(i) ?: continue
+                val names = mutableListOf<String>()
+                po.optJSONArray("fieldNames")?.let { fa ->
+                    for (j in 0 until fa.length()) {
+                        fa.optString(j).trim().takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                    }
+                }
+                val label = po.optString("label", "").trim()
+                // A line with no Anki fields is kept, not dropped: it is a line
+                // the user is still setting up, and silently discarding it made
+                // a half-configured preview look like the setting never saved.
+                // Only a fully empty row (no label *and* no fields) is dropped.
+                if (label.isNotEmpty() || names.isNotEmpty()) {
+                    previewFields.add(AnkiPreviewField(label, names))
+                }
+            }
         }
             val formats = mutableListOf<AnkiCardFormat>()
             o.optJSONArray("cardFormats")?.let { arr ->
@@ -325,6 +360,7 @@ val tags = mutableListOf<String>()
                 ),
                 fieldTemplate = o.optString("fieldTemplate", ""),
                 availableMarkers = markers,
+                previewFields = previewFields,
                 cardFormats = formats.ifEmpty { defaultCardFormats() }.take(5)
             )
         }

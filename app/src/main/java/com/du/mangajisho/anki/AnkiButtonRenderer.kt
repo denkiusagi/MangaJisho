@@ -17,7 +17,8 @@ package com.du.mangajisho.anki
  * `currentColor`); only the container differs. Colors mirror Yomitan's
  * duplicate states: green (add), purple (add-duplicate), orange
  * (overwrite), grayscale (disabled/unknown). [ButtonMode.ADDED] renders a
- * note-card icon (non-clickable; opens the card in a later step) with,
+ * note-card icon that links to `mangajisho-anki://duplicate?...` (intercepted
+ * via [parseAnkiDuplicateAction]) so the host can show the matched card, with,
  * when [Button.addAnyway] is set, a dotted connector down to a small add
  * button that runs the normal add flow (honoring duplicate behavior).
  */
@@ -25,6 +26,9 @@ object AnkiButtonRenderer {
 
     const val SCHEME = "mangajisho-anki"
     const val HOST_ADD = "add"
+
+    /** Opens the card that already exists in Anki (the duplicate match). */
+    const val HOST_DUPLICATE = "duplicate"
 
     /** Shared plus glyph: 2.4px rounded strokes on a 16px grid. */
     private const val PLUS_SVG =
@@ -80,9 +84,15 @@ object AnkiButtonRenderer {
         }
 
     /** Pure URL parsing (JVM-testable, no Android APIs). */
-    fun parseAnkiAction(url: String): Pair<Int, Int>? {
+    fun parseAnkiAction(url: String): Pair<Int, Int>? = parseAction(url, HOST_ADD)
+
+    /** Parses `mangajisho-anki://duplicate?entry=N&format=M` (the ADDED icon). */
+    fun parseAnkiDuplicateAction(url: String): Pair<Int, Int>? =
+        parseAction(url, HOST_DUPLICATE)
+
+    private fun parseAction(url: String, host: String): Pair<Int, Int>? {
         val withoutFragment = url.substringBefore('#')
-        val schemePrefix = "$SCHEME://$HOST_ADD"
+        val schemePrefix = "$SCHEME://$host"
         val qIndex = withoutFragment.indexOf('?')
         val head = if (qIndex < 0) withoutFragment else withoutFragment.substring(0, qIndex)
         if (!head.equals(schemePrefix, ignoreCase = true)) return null
@@ -164,16 +174,19 @@ object AnkiButtonRenderer {
     }
 
     /**
-     * ADDED stack: note-card icon (no click function yet — opens the card in
-     * a later step), a dotted connector, and optionally the small add-anyway
-     * button running the normal add flow (duplicate behavior applies).
+     * ADDED stack: note-card icon linking to the matched duplicate card (the
+     * host shows it in the dictionary WebView), a dotted connector, and
+     * optionally the small add-anyway button running the normal add flow
+     * (duplicate behavior applies).
      */
     private fun renderAdded(entryIndex: Int, button: Button, modeAttr: String): String {
-        val title = "Already in Anki (${escapeAttr(button.formatName)})"
+        val title = "Already in Anki (${escapeAttr(button.formatName)}) — tap to view"
+        val cardHref = "$SCHEME://$HOST_DUPLICATE?entry=$entryIndex&format=${button.formatIndex}"
         val sb = StringBuilder()
         sb.append("<span class=\"mj-anki-stack\">")
-        sb.append("<span class=\"mj-anki-button\" data-mode=\"$modeAttr\"")
-        sb.append(" data-icon=\"${button.icon.name}\" title=\"$title\">$CARD_SVG</span>")
+        sb.append("<a class=\"mj-anki-button\" data-mode=\"$modeAttr\"")
+        sb.append(" data-icon=\"${button.icon.name}\" title=\"$title\"")
+        sb.append(" href=\"$cardHref\">$CARD_SVG</a>")
         button.addAnyway?.let { anyway ->
             if (anyway == ButtonMode.LOADING) {
                 sb.append("<span class=\"mj-anki-dots\"></span>")

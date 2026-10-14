@@ -39,6 +39,22 @@ data class AnkiCardRecord(
 )
 
 /**
+ * The card a dictionary entry matched as a duplicate, ready to render:
+ * [record] is the note itself, [media] holds a `data:` URI for every image the
+ * card's fields reference (keyed by the Anki media filename found in the
+ * field's `<img src>`).
+ *
+ * The bytes are resolved here rather than by the page builder because getting
+ * them can mean an Anki round-trip (AnkiConnect `retrieveMediaFile`) or reading
+ * the local media cache (AnkiDroid), neither of which belongs in a pure HTML
+ * renderer.
+ */
+data class DuplicateCard(
+    val record: AnkiCardRecord,
+    val media: Map<String, String> = emptyMap()
+)
+
+/**
  * Local, persisted screenshot/record cache for cards created through the app,
  * keyed by note id. The Anki tab lists from Anki itself ([AnkiCardBrowser]);
  * this store is what lets a card's local screenshot render without asking Anki

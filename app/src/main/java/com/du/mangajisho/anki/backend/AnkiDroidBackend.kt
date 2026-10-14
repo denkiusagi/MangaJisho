@@ -165,6 +165,11 @@ class AnkiDroidBackend(
         noteIds.mapNotNull { id -> noteInfo(id) }
     }
 
+    override suspend fun noteDeckName(noteId: Long): String? = io {
+        requireUsable()
+        provider.noteDeckName(noteId)
+    }
+
     private fun noteInfo(noteId: Long): JSONObject? {
         val record = provider.getNote(noteId) ?: return null
         val fieldNames = runCatching { provider.modelFieldNames(record.modelId) }.getOrNull()
@@ -415,6 +420,12 @@ interface DroidProvider {
 
     fun getNote(noteId: Long): DroidNote?
 
+    /**
+     * Deck name of [noteId]'s first card, or null when it can't be resolved.
+     * Default null so simple test providers need not implement it.
+     */
+    fun noteDeckName(noteId: Long): String? = null
+
     fun updateNoteFlds(noteId: Long, fldsJoined: String): Boolean
 
     /**
@@ -586,6 +597,23 @@ class ContentResolverDroidProvider(
             )
         }
         return null
+    }
+
+    override fun noteDeckName(noteId: Long): String? {
+        val cardsUri = Uri.withAppendedPath(
+            Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString()),
+            "cards"
+        )
+        val deckId = resolver.query(
+            cardsUri, arrayOf(DroidContract.CardColumns.DECK_ID), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToNext()) {
+                cursor.getLong(cursor.getColumnIndexOrThrow(DroidContract.CardColumns.DECK_ID))
+            } else {
+                null
+            }
+        } ?: return null
+        return deckNames().firstOrNull { it.first == deckId }?.second
     }
 
     override fun updateNoteFlds(noteId: Long, fldsJoined: String): Boolean {
