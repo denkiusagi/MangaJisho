@@ -176,6 +176,7 @@ data class AnkiSettings(
             fo.put("deck", f.deck)
             fo.put("model", f.model)
             fo.put("icon", f.icon.name)
+            fo.put("enabledInBrowser", f.enabledInBrowser)
             val fields = JSONObject()
             f.fields.forEach { (k, v) ->
                 val fieldObj = JSONObject()
@@ -296,7 +297,8 @@ val tags = mutableListOf<String>()
                             deck = fo.optString("deck", ""),
                             model = fo.optString("model", ""),
                             fields = fields,
-                            icon = AddNoteIcon.fromPersistedName(fo.optString("icon", null))
+                            icon = AddNoteIcon.fromPersistedName(fo.optString("icon", null)),
+                            enabledInBrowser = fo.optBoolean("enabledInBrowser", true)
                         )
                     )
                 }

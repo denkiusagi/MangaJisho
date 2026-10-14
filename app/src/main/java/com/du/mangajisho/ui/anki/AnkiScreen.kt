@@ -377,11 +377,7 @@ private fun AnkiCardList(
                     enabled = !loading,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    if (loading) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Reload from Anki")
-                    }
+                    Icon(Icons.Filled.Refresh, contentDescription = "Reload from Anki")
                 }
             }
             if (needsMediaAccess) {

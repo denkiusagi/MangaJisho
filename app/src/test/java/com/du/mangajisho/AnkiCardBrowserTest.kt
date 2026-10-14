@@ -135,6 +135,19 @@ class AnkiCardBrowserTest {
     }
 
     @Test
+    fun formatsDisabledInBrowserAreSkipped() {
+        val formats = listOf(
+            AnkiCardFormat(deck = "Japanese", model = "Jitendex"),
+            AnkiCardFormat(deck = "Names", model = "JMnedict", enabledInBrowser = false),
+            AnkiCardFormat(deck = "Kanji", model = "Kanji", enabledInBrowser = false)
+        )
+        assertEquals(
+            listOf("Japanese" to "Jitendex"),
+            AnkiCardBrowser.uniqueDeckModelPairs(formats)
+        )
+    }
+
+    @Test
     fun refreshBuildsNewestFirstIndexAcrossQueries() = runBlocking {
         val q1 = buildBrowserQuery("Japanese", "Jitendex")
         val q2 = buildBrowserQuery("Names", "JMnedict")

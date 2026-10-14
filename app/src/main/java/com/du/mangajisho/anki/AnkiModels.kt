@@ -122,7 +122,13 @@ data class AnkiCardFormat(
     val deck: String = "",
     val model: String = "",
     val fields: Map<String, AnkiField> = emptyMap(),
-    val icon: AddNoteIcon = AddNoteIcon.FILLED
+    val icon: AddNoteIcon = AddNoteIcon.FILLED,
+    /**
+     * Whether the Anki tab's browser loads the notes this format's deck +
+     * note-type pair resolves to. Purely a browser lens question: sending a
+     * card (dictionary buttons) is gated by [isConfigured], not by this.
+     */
+    val enabledInBrowser: Boolean = true
 ) {
     /** Enabled = has somewhere to send the note (deck + model set). */
     fun isConfigured(): Boolean = deck.isNotBlank() && model.isNotBlank()

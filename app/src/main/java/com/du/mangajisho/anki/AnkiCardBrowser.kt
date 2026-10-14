@@ -269,10 +269,13 @@ class AnkiCardBrowser(
         /**
          * Distinct configured (deck, model) pairs, preserving first-seen order
          * so several formats that share a deck+note-type collapse to one query.
+         * Formats switched off in Card setup are skipped entirely, so the
+         * browser never fetches their notes.
          */
         internal fun uniqueDeckModelPairs(formats: List<AnkiCardFormat>): List<Pair<String, String>> {
             val seen = LinkedHashSet<Pair<String, String>>()
             formats.forEach { format ->
+                if (!format.enabledInBrowser) return@forEach
                 val deck = format.deck.trim()
                 val model = format.model.trim()
                 if (deck.isNotEmpty() && model.isNotEmpty()) seen.add(deck to model)

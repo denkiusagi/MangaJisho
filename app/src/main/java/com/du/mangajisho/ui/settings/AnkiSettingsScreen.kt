@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -316,8 +318,19 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 PasswordVisualTransformation()
                             },
                             trailingIcon = {
-                                OutlinedButton(onClick = { showKey = !showKey }) {
-                                    Text(if (showKey) "Hide" else "Show")
+                                IconButton(onClick = { showKey = !showKey }) {
+                                    Icon(
+                                        imageVector = if (showKey) {
+                                            Icons.Filled.VisibilityOff
+                                        } else {
+                                            Icons.Filled.Visibility
+                                        },
+                                        contentDescription = if (showKey) {
+                                            "Hide API key"
+                                        } else {
+                                            "Show API key"
+                                        }
+                                    )
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -1518,6 +1531,16 @@ private fun CardSetupScreen(
             }
 
             formats.getOrNull(selected)?.let { format ->
+                SwitchPreferenceRow(
+                    title = "Load in Anki browser",
+                    subtitle = "Include this format's deck and note type in the Anki tab",
+                    checked = format.enabledInBrowser,
+                    onCheckedChange = { enabled ->
+                        val list = formats.toMutableList()
+                        list[selected] = list[selected].copy(enabledInBrowser = enabled)
+                        onUpdate(settings.copy(cardFormats = list))
+                    }
+                )
                 CardFormatEditor(
                     format = format,
                     decks = decks,

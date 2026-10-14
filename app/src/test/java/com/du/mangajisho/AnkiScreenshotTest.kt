@@ -766,6 +766,22 @@ class AnkiScreenshotTest {
     }
 
     @Test
+    fun browserEnabledFlagRoundTripsAndDefaultsOn() {
+        val settings = AnkiSettings(
+            cardFormats = listOf(
+                AnkiCardFormat(deck = "Japanese", model = "Basic", enabledInBrowser = false),
+                AnkiCardFormat(deck = "Names", model = "JMnedict")
+            )
+        )
+        val parsed = AnkiSettings.parseOrNull(settings.toJson().toString())!!
+        assertEquals(false, parsed.cardFormats[0].enabledInBrowser)
+        assertEquals(true, parsed.cardFormats[1].enabledInBrowser)
+        // Legacy payloads predate the key; absent means enabled.
+        val legacy = AnkiSettings.fromJson("""{"cardFormats":[{"deck":"A","model":"B"}]}""")
+        assertEquals(true, legacy.cardFormats.first().enabledInBrowser)
+    }
+
+    @Test
     fun fromJsonFallsBackToDefaultsOnlyWhenNothingParses() {
         // fromJson keeps the old contract (never null) for call sites that
         // don't need the distinction.
