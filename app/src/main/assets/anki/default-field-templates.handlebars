@@ -374,7 +374,7 @@
     {{~pronunciation format=format reading=reading pitchPositions=positions nasalPositions=nasalPositions devoicePositions=devoicePositions~}}
 {{/inline}}
 
-{{! <pitch-accent-item-disambiguation> }}
+{{! <- pitch-accent-item-disambiguation -> }}
 {{#*inline "pitch-accent-item-disambiguation"}}
     {{~#scope~}}
         {{~set "exclusive" (spread exclusiveExpressions exclusiveReadings)~}}
@@ -526,7 +526,7 @@
     {{~/if~}}
 {{/inline}}
 
-{{! <frequency-harmonic-occurrence> }}
+{{! <- frequency-harmonic-occurrence -> }}
 {{#*inline "frequency-harmonic-occurrence"}}
     {{~#if (op "===" definition.frequencyHarmonicOccurrence -1) ~}}
         0

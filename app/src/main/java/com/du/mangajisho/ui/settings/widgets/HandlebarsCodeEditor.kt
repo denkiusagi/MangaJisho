@@ -38,8 +38,6 @@ private data class CodePalette(
     val htmlTag: Int,
     val block: Int,
     val mustache: Int,
-    val string: Int,
-    val number: Int,
 )
 
 private val DARK_PALETTE = CodePalette(
@@ -51,8 +49,6 @@ private val DARK_PALETTE = CodePalette(
     htmlTag = 0xFF569CD6.toInt(),
     block = 0xFFC586C0.toInt(),
     mustache = 0xFFDCDCAA.toInt(),
-    string = 0xFFCE9178.toInt(),
-    number = 0xFFB5CEA8.toInt(),
 )
 
 private val LIGHT_PALETTE = CodePalette(
@@ -64,24 +60,30 @@ private val LIGHT_PALETTE = CodePalette(
     htmlTag = 0xFF005CC5.toInt(),
     block = 0xFF6F42C1.toInt(),
     mustache = 0xFF795E26.toInt(),
-    string = 0xFFA31515.toInt(),
-    number = 0xFF098658.toInt(),
 )
 
 /**
- * Handlebars/HTML syntax patterns, in rough specificity order. CodeView stores
- * them in a HashMap so paint order between overlapping matches is not
- * guaranteed — the patterns are therefore kept mostly disjoint.
+ * Handlebars/HTML syntax patterns.
+ *
+ * These must be **mutually exclusive**. CodeView copies them into a `HashMap`,
+ * and when two patterns match the same characters the span applied last wins —
+ * which, with HashMap iteration order over `Pattern` keys (identity hash), is
+ * effectively random per process. Overlapping patterns therefore make a token's
+ * colour change on every app launch. Keeping them disjoint makes paint order
+ * irrelevant, so the colours are stable.
+ *
+ * The mustache pattern deliberately excludes the `!` (comment) and `#/^>` (block)
+ * openers, and the HTML-tag pattern is tempered to stop before any `{{`, so a
+ * `{{...}}` inside a tag is coloured by the mustache pattern only. String and
+ * number literals are not highlighted separately: they only ever occur *inside*
+ * mustaches/tags, so colouring them would overlap by definition.
  */
 private fun syntaxPatterns(p: CodePalette): Map<Pattern, Int> = mapOf(
     Pattern.compile("<!--[\\s\\S]*?-->") to p.htmlComment,
-    Pattern.compile("\\{\\{!--[\\s\\S]*?--\\}\\}") to p.comment,
     Pattern.compile("\\{\\{![\\s\\S]*?\\}\\}") to p.comment,
-    Pattern.compile("</?[a-zA-Z][^>]*>") to p.htmlTag,
-    Pattern.compile("\\{\\{\\s*[#/^>][\\s\\S]*?\\}\\}") to p.block,
-    Pattern.compile("\\{\\{[\\s\\S]*?\\}\\}") to p.mustache,
-    Pattern.compile("\"[^\"]*\"|'[^']*'") to p.string,
-    Pattern.compile("\\b\\d+\\b") to p.number,
+    Pattern.compile("\\{\\{~?\\s*[#/^>][\\s\\S]*?\\}\\}") to p.block,
+    Pattern.compile("\\{\\{(?!!)(?!~?\\s*[#/^>])[\\s\\S]*?\\}\\}") to p.mustache,
+    Pattern.compile("</?[a-zA-Z](?:(?!\\{\\{)[^>])*>") to p.htmlTag,
 )
 
 /**
