@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import java.util.ArrayDeque
 import kotlin.math.abs
@@ -146,6 +147,15 @@ class SideTabAccessibilityService : AccessibilityService() {
     /** The user's expanded popup size, restored when expanding/collapsing. */
     private var popupExpandedWidth = 0
     private var popupExpandedHeight = 0
+    /**
+     * True while the inline OCR editor is open. The soft keyboard covers the
+     * bottom of the screen and an accessibility overlay window is not moved by
+     * it, so the popup is raised to sit above the keyboard (see
+     * [updatePopupImeLift]).
+     */
+    private var popupEditing = false
+    /** The popup's y before it was raised for the keyboard; restored on edit end. */
+    private var popupEditBaseY: Int? = null
     private var selectionLookupJob: Job? = null
     private var toastView: ToastOverlayView? = null
     private var toastParams: WindowManager.LayoutParams? = null
@@ -249,6 +259,11 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // The soft keyboard appearing/disappearing is a window change: keep the
+        // popup above it while its inline editor is open.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            updatePopupImeLift()
+        }
         // Source detection: remember which activity is in front so a detector
         // can recognise a reader by its activity class. No tree is touched
         // here, so this stays free — it just records what the event already
@@ -1306,6 +1321,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.showOcrWord(plainAnchor, page.matchedLength)
         view.onAnchorChanged = { scheduleLookup(currentPopupAnchor()) }
         view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
+        view.onEditModeChanged = { editing -> setPopupEditMode(editing) }
         view.onClose = { dismissDictionaryPopup() }
         view.onBack = {
             // Local back: previous result page, or dismiss when at the first.
@@ -1363,6 +1379,73 @@ class SideTabAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to add dictionary popup", e)
         }
+    }
+
+    /**
+     * Raises the popup while the inline OCR editor is open so the soft keyboard
+     * does not cover it, and restores the original position when editing ends.
+     *
+     * An accessibility overlay window is laid out at an absolute y, so the
+     * keyboard (a separate system window) is drawn straight over it. The IME's
+     * top edge is read from the accessibility window list — the same
+     * [AccessibilityWindowInfo.TYPE_INPUT_METHOD] window the debug inspector
+     * prints — and the popup is moved so its bottom sits just above it. The
+     * keyboard window appears a fraction after focus, so the position is
+     * re-evaluated on a short delay and on every window change (see
+     * [onAccessibilityEvent]).
+     */
+    private fun setPopupEditMode(editing: Boolean) {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        if (editing) {
+            if (!popupEditing) popupEditBaseY = params.y
+            popupEditing = true
+            updatePopupImeLift()
+            mainHandler.postDelayed({ updatePopupImeLift() }, IME_SETTLE_MS)
+            mainHandler.postDelayed({ updatePopupImeLift() }, IME_SETTLE_MS * 2)
+        } else {
+            if (!popupEditing) return
+            popupEditing = false
+            val base = popupEditBaseY
+            popupEditBaseY = null
+            if (base != null && params.y != base) {
+                params.y = base
+                updatePopupLayout(view, params)
+            }
+        }
+    }
+
+    /**
+     * Moves the popup up for the keyboard (if it is visible), relative to the
+     * position it had when editing started so repeated calls never compound.
+     */
+    private fun updatePopupImeLift() {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        if (!popupEditing) return
+        val base = popupEditBaseY ?: return
+        val imeTop = popupImeTopPx()
+        val lift = if (imeTop != null) {
+            ((base + params.height) - imeTop).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val newY = (base - lift).coerceAtLeast(0)
+        if (newY == params.y) return
+        params.y = newY
+        updatePopupLayout(view, params)
+    }
+
+    /** Screen-y of the soft keyboard's top edge, or null when it is not shown. */
+    private fun popupImeTopPx(): Int? {
+        val windowList = runCatching { windows }.getOrNull() ?: return null
+        val bounds = Rect()
+        for (window in windowList) {
+            if (window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            runCatching { window.getBoundsInScreen(bounds) }
+            if (bounds.height() > 0 && bounds.top > 0) return bounds.top
+        }
+        return null
     }
 
     /**
@@ -2236,6 +2319,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupSentenceFurigana = ""
         popupHiddenForScreenshot = false
         popupCollapsed = false
+        popupEditing = false
+        popupEditBaseY = null
         popupDragBaseX = null
         popupDragBaseY = null
         popupDragBaseWidth = null
@@ -3050,6 +3135,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         private const val PERMISSION_TIMEOUT_MS = 20_000L
         private const val HIDE_SETTLE_MS = 150L
         private const val SELECTION_DEBOUNCE_MS = 220L
+        /** Delay before re-checking the keyboard window after the field is focused. */
+        private const val IME_SETTLE_MS = 150L
         private const val TAG = "SideTabAccessibilityService"
 
         var instance: SideTabAccessibilityService? = null

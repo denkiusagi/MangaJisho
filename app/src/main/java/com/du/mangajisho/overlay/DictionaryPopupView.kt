@@ -97,6 +97,12 @@ class DictionaryPopupView(
     /** Fired after the user saves an edit; host re-anchors and re-looks-up. */
     var onTextEdited: ((String) -> Unit)? = null
 
+    /**
+     * Fired when the inline editor opens (true) or closes (false). Hosted here
+     * so the host can move the window up before the soft keyboard covers it.
+     */
+    var onEditModeChanged: ((Boolean) -> Unit)? = null
+
     /** Content column; overlaid by the resize corner / outline. */
     private val content = LinearLayout(context)
     private val webView: WebView
@@ -166,6 +172,9 @@ class DictionaryPopupView(
             // Keeps the kana toggle in step with the field: it has to appear and
             // disappear with the readings, including when an edit drops them.
             onFuriganaStateChanged = { applyFuriganaButton() }
+            onEditModeChanged = { editing ->
+                this@DictionaryPopupView.onEditModeChanged?.invoke(editing)
+            }
         }
         content.addView(
             ocrSelectionView,

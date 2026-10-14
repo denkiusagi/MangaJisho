@@ -70,6 +70,12 @@ class OcrSelectionView(
      */
     var onFuriganaStateChanged: (() -> Unit)? = null
 
+    /**
+     * Fired when the inline editor opens (true) or closes (false). The host
+     * uses it to raise the popup so the soft keyboard does not cover it.
+     */
+    var onEditModeChanged: ((editing: Boolean) -> Unit)? = null
+
     private val box: LinearLayout
     private val scrollView: HorizontalScrollView
     private val textView: TextView
@@ -512,6 +518,7 @@ class OcrSelectionView(
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showSoftInput(editText, 0)
         }
+        onEditModeChanged?.invoke(true)
     }
 
     private fun commitEdit() {
@@ -536,6 +543,7 @@ class OcrSelectionView(
         imm.hideSoftInputFromWindow(editText.windowToken, 0)
         editContainer.visibility = View.GONE
         box.visibility = View.VISIBLE
+        onEditModeChanged?.invoke(false)
     }
 
     private fun boxLayoutParams(): LayoutParams =

@@ -104,7 +104,9 @@ fun PreferenceGroupHeader(
  * long-pressable when [onLongClick] is set.
  *
  * [onLongClick] is a separate gesture (not a longer `onClick`) so rows can offer
- * a destructive action without making the tap target feel sticky.
+ * a destructive action without making the tap target feel sticky. [onDoubleClick]
+ * is likewise separate: it is used where a single tap chooses and a double tap
+ * chooses *and* commits.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -117,6 +119,7 @@ fun BasePreferenceRow(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -125,9 +128,10 @@ fun BasePreferenceRow(
             .fillMaxWidth()
             .sizeIn(minHeight = PreferenceTokens.MinHeight)
             .combinedClickable(
-                enabled = enabled && (onClick != null || onLongClick != null),
+                enabled = enabled && (onClick != null || onLongClick != null || onDoubleClick != null),
                 onClick = { onClick?.invoke() },
                 onLongClick = onLongClick,
+                onDoubleClick = onDoubleClick,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -272,6 +276,7 @@ fun RadioPreferenceRow(
     icon: ImageVector? = null,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     BasePreferenceRow(
@@ -282,6 +287,7 @@ fun RadioPreferenceRow(
         modifier = modifier,
         onClick = onClick,
         onLongClick = onLongClick,
+        onDoubleClick = onDoubleClick,
         content = content,
         trailing = {
             RadioButton(
@@ -289,7 +295,7 @@ fun RadioPreferenceRow(
                 onClick = null,
                 enabled = enabled,
             )
-        },
+        }
     )
 }
 

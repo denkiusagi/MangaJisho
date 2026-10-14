@@ -1079,6 +1079,21 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
             )
         )
     }
+    var accessibilityEnabled by remember {
+        mutableStateOf(SideTabAccessibilityService.isEnabled(context))
+    }
+
+    // Re-read the permission state when returning from the system settings.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                accessibilityEnabled = SideTabAccessibilityService.isEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val options = listOf(
         SideTabAccessibilityService.POPUP_STYLE_FLOATING to Pair(
             "Floating window",
@@ -1118,6 +1133,24 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                 "Opens the popup on the sample word 漫画(まんが), with its furigana, " +
                     "so you can try these settings on it."
             )
+            if (!accessibilityEnabled) {
+                PreferenceGroupHeader("Accessibility permission")
+                InfoPreferenceRow(
+                    "Enable the accessibility permission to let the popup appear over " +
+                        "other apps."
+                )
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            )
+                        }
+                    ) {
+                        Text("Open accessibility settings")
+                    }
+                }
+            }
             PreferenceGroupHeader("Popup style")
             Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 SingleChoiceSegmentedButtonRow(
