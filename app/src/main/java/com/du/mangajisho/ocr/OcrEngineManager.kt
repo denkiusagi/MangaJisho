@@ -12,10 +12,17 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.du.mangajisho.ocr.models.ModelCatalogue
 import com.du.mangajisho.ocr.models.ModelsMissingException
@@ -130,6 +137,107 @@ class OcrEngineManager(
         } else {
             prefs.getString(KEY_TEXT_DETECTOR, DETECTOR_PPOCRV5) ?: DETECTOR_PPOCRV5
         }
+
+    // ------------------------------------------------------------------
+    // Idle model unloading
+    // ------------------------------------------------------------------
+
+    /**
+     * Local OCR models stay loaded until this many milliseconds pass with no
+     * recognition activity, then their sessions are closed so the weights are
+     * not held in RAM for the rest of the process' life. Configurable from
+     * Settings → OCR (10 min – 2 h).
+     *
+     * Google Lens has no on-device weights, so it is never "unloaded".
+     */
+    private val _idleTimeoutMs = MutableStateFlow(modelIdleTimeoutMs())
+    val idleTimeoutMs: StateFlow<Long> = _idleTimeoutMs.asStateFlow()
+
+    private val _modelRevision = MutableStateFlow(0L)
+
+    /**
+     * Bumped whenever a model is loaded or unloaded. `isReady` is not observable,
+     * so Settings reads this to refresh its "Ready" line after an idle unload.
+     */
+    val modelRevision: StateFlow<Long> = _modelRevision.asStateFlow()
+
+    private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val modelLock = Mutex()
+    private var idleUnloadJob: Job? = null
+
+    /** The configured idle-unload timeout, clamped to the supported range. */
+    fun modelIdleTimeoutMs(): Long =
+        clampIdleTimeoutMs(prefs.getLong(KEY_MODEL_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS))
+
+    fun setIdleTimeoutMs(ms: Long) {
+        val clamped = clampIdleTimeoutMs(ms)
+        prefs.edit().putLong(KEY_MODEL_IDLE_TIMEOUT_MS, clamped).apply()
+        _idleTimeoutMs.value = clamped
+        // Re-arm from now so a shorter timeout takes effect immediately.
+        scheduleIdleUnload()
+    }
+
+    /**
+     * Loads [id]'s model and (re)arms the idle-unload timer. Settings warms an
+     * engine when the user selects or downloads it; routing that through here
+     * means a warmed-up model is still released if it is never used.
+     */
+    suspend fun warmUpEngine(id: String) {
+        engineById(id).ensureInitialized()
+        if (anyModelLoaded()) {
+            _modelRevision.value++
+            scheduleIdleUnload()
+        }
+    }
+
+    /** (Re)arms the idle-unload timer, disarming it when nothing is loaded. */
+    private fun scheduleIdleUnload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (!anyModelLoaded()) return
+        idleUnloadJob = modelScope.launch {
+            delay(modelIdleTimeoutMs())
+            unloadIdleModels()
+        }
+    }
+
+    private fun anyModelLoaded(): Boolean =
+        engines().any { it.id != ENGINE_LENS && it.isReady } || detectors().any { it.isReady }
+
+    /** Closes every loaded local model. Never runs under an in-flight recognition. */
+    private suspend fun unloadIdleModels() {
+        // `tryLock` rather than a cancellable lock: if a recognition is somehow
+        // in flight, defers the unload instead of waiting on it.
+        if (!modelLock.tryLock()) {
+            scheduleIdleUnload()
+            return
+        }
+        try {
+            var unloaded = 0
+            engines().forEach { engine ->
+                if (engine.id == ENGINE_LENS || !engine.isReady) return@forEach
+                runCatching { engine.close() }
+                    .onSuccess { unloaded++ }
+                    .onFailure { Log.w(TAG, "Failed to unload ${engine.id}", it) }
+            }
+            detectors().forEach { detector ->
+                if (!detector.isReady) return@forEach
+                runCatching { detector.close() }
+                    .onSuccess { unloaded++ }
+                    .onFailure { Log.w(TAG, "Failed to unload detector ${detector.id}", it) }
+            }
+            if (unloaded > 0) {
+                _modelRevision.value++
+                Log.i(
+                    TAG,
+                    "Unloaded $unloaded idle OCR model(s) after " +
+                        "${modelIdleTimeoutMs() / 60_000} min of inactivity"
+                )
+            }
+        } finally {
+            modelLock.unlock()
+        }
+    }
 
     // ------------------------------------------------------------------
     // Keeping a usable configuration after a model is deleted
@@ -252,6 +360,18 @@ class OcrEngineManager(
         FuriganaBrackets.fromId(prefs.getString(KEY_FURIGANA_BRACKETS, null))
 
     suspend fun recognizeText(image: Bitmap): OcrResult {
+        // Hold [modelLock] so an idle unload can never close a session under an
+        // in-flight recognition (and a recognition can never start mid-unload).
+        return try {
+            modelLock.withLock { recognizeTextLocked(image) }
+        } finally {
+            // Re-arm from completion: a model that just loaded gets its full idle
+            // window, and an already-loaded one rests its timer.
+            scheduleIdleUnload()
+        }
+    }
+
+    private suspend fun recognizeTextLocked(image: Bitmap): OcrResult {
         val engine = activeEngine()
         // Debug/testing aid: persist the exact image handed to the engine when
         // the Debug setting is enabled.
@@ -438,6 +558,19 @@ class OcrEngineManager(
 
         /** Id of the bracket pair wrapped around readings (see [FuriganaBrackets]). */
         const val KEY_FURIGANA_BRACKETS = "ocr_furigana_brackets"
+
+        /** Idle timeout (ms) after which loaded local models are unloaded. */
+        const val KEY_MODEL_IDLE_TIMEOUT_MS = "ocr_model_idle_timeout_ms"
+
+        /** Lower bound of the idle-unload slider: 10 minutes. */
+        const val MIN_IDLE_TIMEOUT_MS = 10 * 60_000L
+
+        /** Upper bound of the idle-unload slider: 2 hours. */
+        const val MAX_IDLE_TIMEOUT_MS = 120 * 60_000L
+
+        /** Default idle-unload timeout: 30 minutes. */
+        const val DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000L
+
         const val DETECTOR_PPOCRV5 = "ppocrv5"
         const val DETECTOR_PPOCRV6_MANGA = "ppocrv6_manga"
 
@@ -488,6 +621,14 @@ internal fun chooseDetectorAfterRemoval(
 
     else -> OcrEngineManager.DETECTOR_NONE
 }
+
+/**
+ * Clamps a configured idle-unload timeout to the supported 10 min – 2 h range.
+ *
+ * Pure so it can be unit-tested without a Context.
+ */
+internal fun clampIdleTimeoutMs(ms: Long): Long =
+    ms.coerceIn(OcrEngineManager.MIN_IDLE_TIMEOUT_MS, OcrEngineManager.MAX_IDLE_TIMEOUT_MS)
 
 /**
  * Testing aid: writes every OCR crop to `Pictures/MangaJishoDebug` so the exact

@@ -841,12 +841,19 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // lives in plain-text coordinates and the popup maps it onto
                 // whichever form is displayed.
                 val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                // Build the dictionary page while source detection is still
+                // running. The lookup + rendering run on Dispatchers.Default,
+                // the reveal/read choreography polls on the main thread, so the
+                // popup appears when the slower of the two finishes instead of
+                // paying source detection's whole cost on top of the lookup.
+                val page = async {
+                    buildResultsHtml(
+                        sentence.plain.substring(lookupStart),
+                        furiganaSuffixAt(result.furigana, lookupStart)
+                    )
+                }
                 popupSource = source.await()
-                val page = buildResultsHtml(
-                    sentence.plain.substring(lookupStart),
-                    furiganaSuffixAt(result.furigana, lookupStart)
-                )
-                showDictionaryPopup(sentence, page, lookupStart, anchor)
+                showDictionaryPopup(sentence, page.await(), lookupStart, anchor)
             } catch (e: Throwable) {
                 Log.e(TAG, "OCR lookup failed", e)
                 toast("OCR lookup failed: ${e.message ?: "unknown error"}")

@@ -1263,6 +1263,7 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     val models = remember { app.modelRepository }
     val selectedEngine by manager.selected.collectAsState()
     val selectedDetector by manager.detector.collectAsState()
+    val idleTimeoutMs by manager.idleTimeoutMs.collectAsState()
     // statusVersion (not the diffable status map) is what invalidates this screen.
     // It MUST be read somewhere in the body: an unused collected State does not
     // invalidate a composable, which froze the rows at their first-composition
@@ -1294,9 +1295,11 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
     }
     var warmingEngine by remember { mutableStateOf<String?>(null) }
     // Observable mirror of each engine's isReady (not itself observable), so the
-    // "Ready" line refreshes after a background warm-up finishes.
-    var readyIds by remember {
-        mutableStateOf(manager.engines().filter { it.isReady }.map { it.id }.toSet())
+    // "Ready" line refreshes after a background warm-up finishes — and after an
+    // idle unload, which the manager announces through [modelRevision].
+    val modelRevision by manager.modelRevision.collectAsState()
+    val readyIds = remember(modelRevision, warmingEngine) {
+        manager.engines().filter { it.isReady }.map { it.id }.toSet()
     }
 
     var showDetectionMenu by remember { mutableStateOf(false) }
@@ -1310,8 +1313,7 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
         if (engine.isReady || warmingEngine == id) return
         warmingEngine = id
         scope.launch {
-            runCatching { engine.ensureInitialized() }
-            readyIds = manager.engines().filter { it.isReady }.map { it.id }.toSet()
+            runCatching { manager.warmUpEngine(id) }
             warmingEngine = null
         }
     }
@@ -1415,6 +1417,31 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
                 subtitle = engineLabel(selectedEngine, manager),
                 onClick = { showRecognitionMenu = true }
             )
+
+            PreferenceGroupHeader("Model Memory")
+            PreferenceContentRow(
+                title = "Unload models after",
+                subtitle = "Closes idle OCR models to free memory — " +
+                    formatIdleMinutes(idleTimeoutMs / 60_000L)
+            ) {
+                var idleMinutes by remember(idleTimeoutMs) {
+                    mutableFloatStateOf(idleTimeoutMs / 60_000f)
+                }
+                val minMinutes = OcrEngineManager.MIN_IDLE_TIMEOUT_MS / 60_000f
+                val maxMinutes = OcrEngineManager.MAX_IDLE_TIMEOUT_MS / 60_000f
+                Slider(
+                    value = idleMinutes,
+                    onValueChange = { idleMinutes = it },
+                    valueRange = minMinutes..maxMinutes,
+                    // 5-minute stops across the 10 min – 2 h range.
+                    steps = ((maxMinutes - minMinutes) / 5f - 1f).toInt(),
+                    onValueChangeFinished = {
+                        scope.launch {
+                            manager.setIdleTimeoutMs(idleMinutes.roundToInt() * 60_000L)
+                        }
+                    }
+                )
+            }
 
             PreferenceGroupHeader(
                 "Furigana",
@@ -1530,6 +1557,13 @@ private fun detectorLabel(id: String, manager: OcrEngineManager): String = when 
 /** Subtitle for the recognition row: just the name of the active model. */
 private fun engineLabel(id: String, manager: OcrEngineManager): String =
     manager.engines().firstOrNull { it.id == id }?.displayName ?: id
+
+/** Human-readable idle-unload timeout, e.g. `30 min`, `1 hour`, `1 h 15 min`. */
+private fun formatIdleMinutes(minutes: Long): String = when {
+    minutes < 60L -> "$minutes min"
+    minutes % 60L == 0L -> if (minutes == 60L) "1 hour" else "${minutes / 60L} hours"
+    else -> "${minutes / 60L} h ${minutes % 60L} min"
+}
 
 /**
  * Popup submenu listing the models for one setting: the same radio rows, download
