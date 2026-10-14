@@ -86,6 +86,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -120,6 +122,7 @@ import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
 import com.du.mangajisho.ui.settings.widgets.HandlebarsCodeEditor
+import com.du.mangajisho.ui.settings.widgets.HandlebarsEditorController
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
@@ -1153,7 +1156,8 @@ private fun screenshotSummary(settings: AnkiSettings): String {
 /**
  * Handlebars sub-screen (Settings → Anki → Handlebars): a full-screen code
  * editor for the Yomitan field template. It opens straight into the editor; the
- * top toolbar carries Save, Load file and Restore defaults (left to right).
+ * top toolbar carries Find, Save, Load file and Restore defaults (left to
+ * right). Find opens a case-insensitive search bar over the editor.
  */
 @Composable
 private fun HandlebarsScreen(
@@ -1172,6 +1176,44 @@ private fun HandlebarsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    // Find (Ctrl+F-style): CodeView holds the match list, this screen owns the
+    // query and the "3 / 12" counter shown next to the search field.
+    val editorController = remember { HandlebarsEditorController() }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var matchCount by remember { mutableStateOf(0) }
+    var matchIndex by remember { mutableStateOf(0) }
+    val searchFocus = remember { FocusRequester() }
+
+    fun runSearch(query: String) {
+        searchQuery = query
+        matchCount = editorController.search(query)
+        matchIndex = if (matchCount > 0) 1 else 0
+    }
+
+    fun stepSearch(forward: Boolean) {
+        if (matchCount == 0) return
+        if (forward) {
+            editorController.next()
+            matchIndex = if (matchIndex >= matchCount) 1 else matchIndex + 1
+        } else {
+            editorController.prev()
+            matchIndex = if (matchIndex <= 1) matchCount else matchIndex - 1
+        }
+    }
+
+    fun closeSearch() {
+        searchOpen = false
+        searchQuery = ""
+        matchCount = 0
+        matchIndex = 0
+        editorController.clear()
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) searchFocus.requestFocus()
+    }
 
     // Save validates first: an invalid template is never persisted and instead
     // surfaces its compile error so the user can fix it.
@@ -1215,6 +1257,9 @@ private fun HandlebarsScreen(
         title = "Handlebars",
         onBack = { if (dirty) showUnsavedDialog = true else onBack() },
         actions = {
+            IconButton(onClick = { if (searchOpen) closeSearch() else searchOpen = true }) {
+                Icon(Icons.Filled.Search, contentDescription = "Find")
+            }
             IconButton(onClick = { save() }) {
                 Icon(Icons.Filled.Save, contentDescription = "Save")
             }
@@ -1229,14 +1274,30 @@ private fun HandlebarsScreen(
             }
         }
     ) {
-        HandlebarsCodeEditor(
-            value = text,
-            onValueChange = { text = it },
-            isDark = isDark,
-            modifier = Modifier
-                .fillMaxSize()
-                .imePadding()
-        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (searchOpen) {
+                HandlebarsSearchBar(
+                    query = searchQuery,
+                    matchIndex = matchIndex,
+                    matchCount = matchCount,
+                    focusRequester = searchFocus,
+                    onQueryChange = { runSearch(it) },
+                    onPrev = { stepSearch(false) },
+                    onNext = { stepSearch(true) },
+                    onClose = { closeSearch() }
+                )
+            }
+            HandlebarsCodeEditor(
+                value = text,
+                onValueChange = { text = it },
+                isDark = isDark,
+                controller = editorController,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .imePadding()
+            )
+        }
     }
 
     warning?.let { message ->
@@ -1294,6 +1355,57 @@ private fun HandlebarsScreen(
                 }
             }
         )
+    }
+}
+
+/**
+ * Find bar for the Handlebars editor: a case-insensitive query field, a
+ * `current / total` counter and previous/next/close buttons. Matches are
+ * highlighted in the editor and the current one is scrolled into view.
+ */
+@Composable
+private fun HandlebarsSearchBar(
+    query: String,
+    matchIndex: Int,
+    matchCount: Int,
+    focusRequester: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            placeholder = { Text("Find") },
+            textStyle = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (matchCount == 0) "0/0" else "$matchIndex/$matchCount",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        IconButton(onClick = onPrev, enabled = matchCount > 0) {
+            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+        }
+        IconButton(onClick = onNext, enabled = matchCount > 0) {
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+        }
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, contentDescription = "Close search")
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import com.du.mangajisho.anki.AnkiCardFormat
 import com.du.mangajisho.anki.AnkiField
 import com.du.mangajisho.anki.AnkiNoteBuilder
 import com.du.mangajisho.anki.AnkiNoteContext
+import com.du.mangajisho.anki.template.AnkiFieldMarkers
 import com.du.mangajisho.anki.template.AnkiTemplateEngine
 import com.du.mangajisho.anki.template.TemplateBuild
 import com.du.mangajisho.anki.template.buildTemplateData
@@ -746,6 +747,34 @@ class AnkiTemplateTest {
         assertTrue(out.contains("plain sense"))
         assertFalse(out.contains("style="))
         assertTrue(out.contains("<span class=\"gloss-sc-span\">hearty</span>"))
+    }
+
+    /**
+     * The user's custom `jp_mining_glossary` was folded into the bundled default
+     * as `glossary-striped`, so a fresh install (or a reset to defaults) has the
+     * style-stripping glossary without pasting anything.
+     */
+    @Test
+    fun bundledDefaultProvidesTheStripedGlossary() {
+        val glossary = """
+            [{"type": "structured-content", "content": [
+              {"tag": "span", "style": {"fontWeight": "bold", "color": "red"}, "content": "hearty"},
+              "plain sense"
+            ]}]
+        """.trimIndent()
+        val entry = singleEntry().copy(
+            term = singleEntry().term.copy(
+                glossaries = arrayOf(GlossaryEntry("Jitendex", glossary, "n", ""))
+            )
+        )
+        val source = defaultSource()
+        assertTrue(AnkiFieldMarkers.available(source).contains("glossary-striped"))
+        val (out, errors) = renderMarker(source, "glossary-striped", build(entry))
+        assertTrue(errors.isEmpty())
+        assertTrue(out.contains("<div class=\"yomitan-glossary\">"))
+        assertTrue(out.contains("hearty"))
+        assertTrue(out.contains("plain sense"))
+        assertFalse(out.contains("style="))
     }
 
     // ------------------------------------------------------------------

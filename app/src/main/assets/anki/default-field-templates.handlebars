@@ -1,4 +1,6 @@
-{{! Provenance: verbatim copy of Yomitan's ext/data/templates/default-anki-field-templates.handlebars (GPL-3.0-or-later). }}
+{{! Based on Yomitan's ext/data/templates/default-anki-field-templates.handlebars (GPL-3.0-or-later), with app-specific partials added. }}
+
+{{! <------- glossary-single --------> }}
 {{#*inline "glossary-single"}}
     {{~#unless brief~}}
         {{~#scope~}}
@@ -31,24 +33,29 @@
     {{~set "previousDictionary" dictionary~}}
 {{/inline}}
 
+{{! <------------ audio -------------> }}
 {{#*inline "audio"}}
     {{~#if (hasMedia "audio")~}}
         [sound:{{getMedia "audio"}}]
     {{~/if~}}
 {{/inline}}
 
+{{! <---------- character -----------> }}
 {{#*inline "character"}}
     {{~definition.character~}}
 {{/inline}}
 
+{{! <---------- dictionary ----------> }}
 {{#*inline "dictionary"}}
     {{~definition.dictionary~}}
 {{/inline}}
 
+{{! <------- dictionary-alias -------> }}
 {{#*inline "dictionary-alias"}}
     {{~definition.dictionaryAlias~}}
 {{/inline}}
 
+{{! <---------- expression ----------> }}
 {{#*inline "expression"}}
     {{~#if merge~}}
         {{~#each definition.expression~}}
@@ -60,6 +67,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <----------- furigana -----------> }}
 {{#*inline "furigana"}}
     {{~#if merge~}}
         {{~#each definition.expressions~}}
@@ -71,6 +79,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <-------- furigana-plain --------> }}
 {{#*inline "furigana-plain"}}
     {{~#if merge~}}
         {{~#each definition.expressions~}}
@@ -82,6 +91,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <----------- glossary -----------> }}
 {{~#*inline "glossary"~}}
     <div style="text-align: left;" class="yomitan-glossary">
     {{~#scope~}}
@@ -116,14 +126,17 @@
     </div>
 {{~/inline~}}
 
+{{! <---- glossary-no-dictionary ----> }}
 {{#*inline "glossary-no-dictionary"}}
     {{~> glossary noDictionaryTag=true ~}}
 {{/inline}}
 
+{{! <-------- glossary-brief --------> }}
 {{#*inline "glossary-brief"}}
     {{~> glossary brief=true ~}}
 {{/inline}}
 
+{{! <-------- glossary-plain --------> }}
 {{~#*inline "glossary-plain"~}}
     {{~#scope~}}
         {{~#if (op "||" (op "===" definition.type "termGrouped") (op "===" definition.type "termMerged"))~}}
@@ -146,10 +159,12 @@
     {{~/scope~}}
 {{~/inline~}}
 
+{{! <- glossary-plain-no-dictionary -> }}
 {{#*inline "glossary-plain-no-dictionary"~}}
     {{~> glossary-plain noDictionaryTag=true ~}}
 {{/inline}}
 
+{{! <-------- glossary-first --------> }}
 {{~#*inline "glossary-first"~}}
     <div style="text-align: left;" class="yomitan-glossary">
     {{~#scope~}}
@@ -179,26 +194,63 @@
     </div>
 {{~/inline~}}
 
+{{! <- glossary-first-no-dictionary -> }}
 {{#*inline "glossary-first-no-dictionary"}}
     {{~> glossary-first noDictionaryTag=true ~}}
 {{/inline}}
 
+{{! <----- glossary-first-brief -----> }}
 {{#*inline "glossary-first-brief"}}
     {{~> glossary-first brief=true ~}}
 {{/inline}}
 
+{{! <------- glossary-striped -------> }}
+{{~#*inline "glossary-striped"~}}
+    <div class="yomitan-glossary">
+    {{~#if (op "===" definition.type "term")~}}
+        {{~#unless (op "&&" selectedDictionary (op "!=" selectedDictionary definition.dictionary))~}}
+            {{~#regexReplace ' style="[^"]*"' '' 'gi'~}}
+            {{~#regexReplace " style='[^']*'" '' 'gi'~}}
+                {{~#each definition.glossary}}{{formatGlossary definition.dictionary .}}{{/each~}}
+            {{~/regexReplace~}}
+            {{~/regexReplace~}}
+        {{~/unless~}}
+    {{~else if (op "||" (op "===" definition.type "termGrouped") (op "===" definition.type "termMerged"))~}}
+        {{~#each definition.definitions~}}
+            {{~#unless (op "&&" ../selectedDictionary (op "!=" ../selectedDictionary dictionary))~}}
+                {{~#regexReplace ' style="[^"]*"' '' 'gi'~}}
+                {{~#regexReplace " style='[^']*'" '' 'gi'~}}
+                    {{~#each glossary}}{{formatGlossary ../dictionary .}}{{/each~}}
+                {{~/regexReplace~}}
+                {{~/regexReplace~}}
+            {{~/unless~}}
+        {{~/each~}}
+    {{~else if (op "===" definition.type "kanji")~}}
+        {{~#if (op ">" definition.glossary.length 1)~}}
+            <ol>{{#each definition.glossary}}<li>{{.}}</li>{{/each}}</ol>
+        {{~else~}}
+            {{~#each definition.glossary~}}{{.}}{{~/each~}}
+        {{~/if~}}
+    {{~/if~}}
+    </div>
+{{~/inline~}}
+
+{{! <----------- kunyomi ------------> }}
 {{#*inline "kunyomi"}}
     {{~#each definition.kunyomi}}{{.}}{{#unless @last}}, {{/unless}}{{/each~}}
 {{/inline}}
 
+{{! <------------ onyomi ------------> }}
 {{#*inline "onyomi"}}
     {{~#each definition.onyomi}}{{.}}{{#unless @last}}, {{/unless}}{{/each~}}
 {{/inline}}
 
+{{! <------- onyomi-hiragana --------> }}
 {{#*inline "onyomi-hiragana"}}
     {{~#each definition.onyomi}}{{hiragana .}}{{#unless @last}}, {{/unless}}{{/each~}}
 {{/inline}}
 
+{{! <----------- reading ------------> }}
 {{#*inline "reading"}}
     {{~#if merge~}}
         {{~#each definition.reading~}}
@@ -210,6 +262,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <----------- sentence -----------> }}
 {{#*inline "sentence"}}
     {{~#if definition.cloze}}{{{definition.cloze.sentence}}}{{/if~}}
 {{/inline}}
@@ -224,6 +277,8 @@
      write handlebars expressions inside this comment: a comment ends at the
      first closing brace pair, so the rest would be parsed as template text
      and leak into every field. }}
+
+{{! <------------ source ------------> }}
 {{#*inline "source"}}
     {{~#if source}}{{{source}}}{{/if~}}
 {{/inline}}
@@ -234,73 +289,92 @@
      page. Do not write handlebars expressions inside this comment: a comment
      ends at the first closing brace pair, so the rest would be parsed as
      template text and leak into every field. }}
+
+{{! <--------- manga-title ----------> }}
 {{#*inline "manga-title"}}
     {{~#if mangaTitle}}{{{mangaTitle}}}{{/if~}}
 {{/inline}}
 
+{{! <-------- chapter-number --------> }}
 {{#*inline "chapter-number"}}
     {{~#if chapterNumber}}{{{chapterNumber}}}{{/if~}}
 {{/inline}}
 
+{{! <--------- chapter-name ---------> }}
 {{#*inline "chapter-name"}}
     {{~#if chapterName}}{{{chapterName}}}{{/if~}}
 {{/inline}}
 
+{{! <------------- page -------------> }}
 {{#*inline "page"}}
     {{~#if page}}{{{page}}}{{/if~}}
 {{/inline}}
 
+{{! <---------- page-count ----------> }}
 {{#*inline "page-count"}}
     {{~#if pageCount}}{{{pageCount}}}{{/if~}}
 {{/inline}}
 
+{{! <---------- reader-app ----------> }}
 {{#*inline "reader-app"}}
     {{~#if readerApp}}{{{readerApp}}}{{/if~}}
 {{/inline}}
 
+{{! <--------- cloze-prefix ---------> }}
 {{#*inline "cloze-prefix"}}
     {{~#if definition.cloze}}{{{definition.cloze.prefix}}}{{/if~}}
 {{/inline}}
 
+{{! <---------- cloze-body ----------> }}
 {{#*inline "cloze-body"}}
     {{~#if definition.cloze}}{{{definition.cloze.body}}}{{/if~}}
 {{/inline}}
 
+{{! <------- cloze-body-kana --------> }}
 {{#*inline "cloze-body-kana"}}
     {{~#if definition.cloze}}{{{definition.cloze.bodyKana}}}{{/if~}}
 {{/inline}}
 
+{{! <--------- cloze-suffix ---------> }}
 {{#*inline "cloze-suffix"}}
     {{~#if definition.cloze}}{{{definition.cloze.suffix}}}{{/if~}}
 {{/inline}}
 
+{{! <------------- tags -------------> }}
 {{#*inline "tags"}}
     {{~#mergeTags definition group merge}}{{this}}{{/mergeTags~}}
 {{/inline}}
 
+{{! <------------- url --------------> }}
 {{~#*inline "url"~}}
     <a href="{{definition.url}}">{{definition.url}}</a>
 {{~/inline~}}
 
+{{! <---------- url-plain -----------> }}
 {{~#*inline "url-plain"~}}
     {{definition.url}}
 {{~/inline~}}
 
+{{! <---------- screenshot ----------> }}
 {{#*inline "screenshot"}}
     {{~#if (hasMedia "screenshot")~}}
         <img src="{{getMedia "screenshot"}}" />
     {{~/if~}}
 {{/inline}}
 
+{{! <-------- document-title --------> }}
 {{#*inline "document-title"}}
     {{~context.document.title~}}
 {{/inline}}
 
 {{! Pitch Accents }}
+
+{{! <------ pitch-accent-item -------> }}
 {{#*inline "pitch-accent-item"}}
     {{~pronunciation format=format reading=reading pitchPositions=positions nasalPositions=nasalPositions devoicePositions=devoicePositions~}}
 {{/inline}}
 
+{{! <pitch-accent-item-disambiguation> }}
 {{#*inline "pitch-accent-item-disambiguation"}}
     {{~#scope~}}
         {{~set "exclusive" (spread exclusiveExpressions exclusiveReadings)~}}
@@ -313,6 +387,7 @@
     {{~/scope~}}
 {{/inline}}
 
+{{! <------ pitch-accent-list -------> }}
 {{#*inline "pitch-accent-list"}}
     {{~#if (op ">" pitchCount 0)~}}
         {{~#if (op ">" pitchCount 1)~}}<ol>{{~/if~}}
@@ -328,27 +403,34 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <-------- pitch-accents ---------> }}
 {{#*inline "pitch-accents"}}
     {{~> pitch-accent-list format='text'~}}
 {{/inline}}
 
+{{! <----- pitch-accent-graphs ------> }}
 {{#*inline "pitch-accent-graphs"}}
     {{~> pitch-accent-list format='graph'~}}
 {{/inline}}
 
+{{! <---- pitch-accent-graphs-jj ----> }}
 {{#*inline "pitch-accent-graphs-jj"}}
     {{~> pitch-accent-list format='graph-jj'~}}
 {{/inline}}
 
+{{! <---- pitch-accent-positions ----> }}
 {{#*inline "pitch-accent-positions"}}
     {{~> pitch-accent-list format='position'~}}
 {{/inline}}
 
+{{! <--- pitch-accent-categories ----> }}
 {{~#*inline "pitch-accent-categories"~}}
     {{~#each (pitchCategories @root)~}}{{~.~}}{{~#unless @last~}},{{~/unless~}}{{~/each~}}
 {{~/inline~}}
+
 {{! End Pitch Accents }}
 
+{{! <--- phonetic-transcriptions ----> }}
 {{#*inline "phonetic-transcriptions"}}
     {{~#if (op ">" definition.phoneticTranscriptions.length 0)~}}
         <ul>
@@ -370,16 +452,19 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <------- clipboard-image --------> }}
 {{#*inline "clipboard-image"}}
     {{~#if (hasMedia "clipboardImage")~}}
         <img src="{{getMedia "clipboardImage"}}" />
     {{~/if~}}
 {{/inline}}
 
+{{! <-------- clipboard-text --------> }}
 {{#*inline "clipboard-text"}}
     {{~#if (hasMedia "clipboardText")}}{{{getMedia "clipboardText"}}}{{/if~}}
 {{/inline}}
 
+{{! <--------- conjugation ----------> }}
 {{#*inline "conjugation"}}
     {{~#if (op ">" definition.inflectionRuleChainCandidates.length 0)~}}
         {{~set "multiple" false~}}
@@ -401,6 +486,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <--------- frequencies ----------> }}
 {{#*inline "frequencies"}}
     {{~#if (op ">" definition.frequencies.length 0)~}}
         <ul style="text-align: left;">
@@ -420,6 +506,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <--- single-frequency-number ----> }}
 {{#*inline "single-frequency-number"}}
     {{~#if (op ">" definition.frequencyNumbers.length 0)~}}
         {{~#each definition.frequencyNumbers~}}
@@ -430,6 +517,7 @@
     {{/if}}
 {{/inline}}
 
+{{! <--- frequency-harmonic-rank ----> }}
 {{#*inline "frequency-harmonic-rank"}}
     {{~#if (op "===" definition.frequencyHarmonicRank -1) ~}}
         9999999
@@ -438,6 +526,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <frequency-harmonic-occurrence> }}
 {{#*inline "frequency-harmonic-occurrence"}}
     {{~#if (op "===" definition.frequencyHarmonicOccurrence -1) ~}}
         0
@@ -446,6 +535,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <---- frequency-average-rank ----> }}
 {{#*inline "frequency-average-rank"}}
     {{~#if (op "===" definition.frequencyAverageRank -1) ~}}
         9999999
@@ -454,6 +544,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <- frequency-average-occurrence -> }}
 {{#*inline "frequency-average-occurrence"}}
     {{~#if (op "===" definition.frequencyAverageOccurrence -1) ~}}
         0
@@ -462,6 +553,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <--------- stroke-count ---------> }}
 {{#*inline "stroke-count"}}
     {{~#scope~}}
         {{~set "found" false~}}
@@ -477,6 +569,7 @@
     {{~/scope~}}
 {{/inline}}
 
+{{! <---- part-of-speech-pretty -----> }}
 {{#*inline "part-of-speech-pretty"}}
     {{~#if (op "===" . "v1")~}}Ichidan verb
     {{~else if (op "===" . "v5")~}}Godan verb
@@ -489,6 +582,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <-------- part-of-speech --------> }}
 {{#*inline "part-of-speech"}}
     {{~#scope~}}
         {{~#if (op "!==" definition.type "kanji")~}}
@@ -508,14 +602,17 @@
     {{~/scope~}}
 {{/inline}}
 
+{{! <--------- search-query ---------> }}
 {{#*inline "search-query"}}
     {{~#multiLine}}{{context.fullQuery}}{{/multiLine~}}
 {{/inline}}
 
+{{! <----- popup-selection-text -----> }}
 {{#*inline "popup-selection-text"}}
     {{~#if (hasMedia "popupSelectionText")}}{{{getMedia "popupSelectionText"}}}{{/if~}}
 {{/inline}}
 
+{{! <------ sentence-furigana -------> }}
 {{#*inline "sentence-furigana"}}
     {{~#if definition.cloze~}}
         {{~#if (hasMedia "textFurigana" definition.cloze.sentence)~}}
@@ -526,6 +623,7 @@
     {{~/if~}}
 {{/inline}}
 
+{{! <--- sentence-furigana-plain ----> }}
 {{#*inline "sentence-furigana-plain"}}
     {{~#if definition.cloze~}}
         {{~#if (hasMedia "textFuriganaPlain" definition.cloze.sentence)~}}
