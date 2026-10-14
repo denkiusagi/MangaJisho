@@ -385,6 +385,37 @@ class FuriganaCleanupTest {
         assertEquals("全校は", sentence.text(showFurigana = false))
     }
 
+    /**
+     * The index maps that [FuriganaSentence] hands the popup must be built from
+     * the *real* annotated string, not just a hand-written fixture. A stray
+     * leading entry in the annotated→plain map used to shift every offset, so a
+     * plain word start mapped into the reading that followed it and the popup's
+     * highlight and picker bar landed on the wrong characters whenever the
+     * readings were shown.
+     */
+    @Test
+    fun producedIndexMapsPointAtTheRightCharacters() {
+        val dict = FakeDict(
+            mapOf("全校朝礼" to listOf("全校", "朝礼")),
+            mapOf("全校" to listOf("ぜんこう"), "朝礼" to listOf("ちょうれい"))
+        )
+        val lines = listOf(vMain("全校朝礼を"), vRuby("ぜんこうちょうれい", a = 0, b = 4))
+        val sentence = runBlocking {
+            FuriganaCleanup.clean(lines, vertical = true, dictionary = dict)
+        }
+        assertEquals("全校(ぜんこう)朝礼(ちょうれい)を", sentence.annotated)
+        assertEquals("全校朝礼を", sentence.plain)
+        // A tap on a kana anchors the lookup on the word that reading annotates.
+        assertEquals("kana over 全校", 0, sentence.plainIndexOf(3))
+        assertEquals("kana over 朝礼", 2, sentence.plainIndexOf(11))
+        // A plain word start maps to the leading kanji, never into its reading.
+        assertEquals(0, sentence.annotatedIndexOf(0))
+        assertEquals(8, sentence.annotatedIndexOf(2))
+        // The highlight covers the word plus its reading, and stops there.
+        assertEquals(0 until 8, sentence.annotatedSpanFor(0, 2))
+        assertEquals(8 until 17, sentence.annotatedSpanFor(2, 4))
+    }
+
     @Test
     fun aPassageWithoutRubyHasNothingToToggle() {
         val dict = FakeDict(emptyMap(), emptyMap())

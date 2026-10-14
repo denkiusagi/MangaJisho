@@ -74,10 +74,12 @@ class FuriganaSentence internal constructor(
          * annotated offset, `0..annotated.length`), deriving the reverse by
          * inversion.
          *
-         * "Last wins" makes [annotatedIndexOf] land on the real character
-         * rather than on the opening bracket of a reading that precedes it, so
-         * `annotatedSpanFor` covers exactly the kanji it was asked about plus
-         * whatever reading surrounds that.
+         * Every offset inside a reading maps back to the **word start**, so a
+         * plain offset is first reached by the word's own first character (which
+         * is emitted before its reading). "First wins" therefore makes
+         * [annotatedIndexOf] land on that real character rather than on a kana
+         * of the reading that follows it, so `annotatedSpanFor` covers exactly
+         * the kanji it was asked about plus the reading that annotates it.
          */
         fun of(
             annotated: String,
@@ -89,7 +91,7 @@ class FuriganaSentence internal constructor(
             val inverse = IntArray(plain.length + 1) { -1 }
             for (a in forward.indices) {
                 val p = forward[a]
-                if (p in 0..plain.length) inverse[p] = a
+                if (p in 0..plain.length && inverse[p] < 0) inverse[p] = a
             }
             return FuriganaSentence(annotated, plain, rubyRanges, forward, inverse)
         }

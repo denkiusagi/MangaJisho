@@ -348,8 +348,12 @@ object FuriganaCleanup {
         val ruby = ArrayList<IntRange>(wordReadings.size)
         var plainPos = 0
         var i = 0
-        // Offset 0 of both forms is offset 0.
-        forward += 0
+        // One entry per annotated offset, `0..annotated.length`: the loop below
+        // appends the mapping of each character as it is emitted (so offset 0 is
+        // mapped by the first character's own append), and the trailing append
+        // maps the end offset. A leading `forward += 0` used to be added here as
+        // well, which shifted every entry by one and made
+        // `annotatedIndexOf`/`annotatedSpanFor` point into the readings.
         while (i < mainText.length) {
             val indexed = byStart[i]
             if (indexed != null) {

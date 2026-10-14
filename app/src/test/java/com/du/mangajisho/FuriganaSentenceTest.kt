@@ -18,7 +18,9 @@ class FuriganaSentenceTest {
      * 全校(ぜんこう)朝礼(ちょうれい)を over 全校朝礼を.
      *
      * Offsets: 0 全 / 1 校 / 2..7 the reading / 8 朝 / 9 礼 / 10..16 the
-     * second reading / 17 を / 18 end.
+     * second reading / 17 を / 18 end. Every offset inside a reading maps back
+     * to the start of the word it annotates (`0` or `2`), which is what lets a
+     * tap on the kana anchor the lookup on the kanji.
      */
     private val sentence = FuriganaSentence.of(
         annotated = "全校(ぜんこう)朝礼(ちょうれい)を",
@@ -27,10 +29,10 @@ class FuriganaSentenceTest {
         plainOfAnnotated = buildList {
             add(0) // 全
             add(1) // 校
-            repeat(6) { add(2) } // (ぜんこう) -> word start
+            repeat(6) { add(0) } // (ぜんこう) -> word start 全校
             add(2) // 朝
             add(3) // 礼
-            repeat(7) { add(4) } // (ちょうれい) -> word start
+            repeat(7) { add(2) } // (ちょうれい) -> word start 朝礼
             add(4) // を
             add(5) // end
         }
@@ -41,10 +43,10 @@ class FuriganaSentenceTest {
         // Tapping the kana must anchor on 全校, not on a position that only
         // exists in the annotated string.
         for (offset in 2..7) {
-            assertEquals("offset $offset", 2, sentence.plainIndexOf(offset))
+            assertEquals("offset $offset", 0, sentence.plainIndexOf(offset))
         }
         for (offset in 10..16) {
-            assertEquals("offset $offset", 4, sentence.plainIndexOf(offset))
+            assertEquals("offset $offset", 2, sentence.plainIndexOf(offset))
         }
         assertEquals(0, sentence.plainIndexOf(0))
         assertEquals(3, sentence.plainIndexOf(9))
@@ -53,7 +55,8 @@ class FuriganaSentenceTest {
 
     @Test
     fun plainOffsetsMapOntoTheKanjiNotOntoItsReading() {
-        // "Last wins" inversion: 2 must land on 朝, not on the `(` before it.
+        // "First wins" inversion: the word's own character is emitted before its
+        // reading, so 2 must land on 朝, not on a kana of `(ちょうれい)`.
         assertEquals(0, sentence.annotatedIndexOf(0))
         assertEquals(1, sentence.annotatedIndexOf(1))
         assertEquals(8, sentence.annotatedIndexOf(2))
