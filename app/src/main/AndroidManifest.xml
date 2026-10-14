@@ -61,6 +61,29 @@
             android:exported="false"
             android:theme="@style/Theme.MangaJisho.Translucent" />
 
+        <!--
+          Text-selection toolbar ("..." overflow beside Copy/Paste): looks the
+          selected text up in the popup dictionary. Android only offers a
+          PROCESS_TEXT action through an Activity, so this one is transparent,
+          hands the text to the accessibility service (which draws the popup as
+          an overlay) and finishes immediately — nothing of it is visible.
+        -->
+        <activity
+            android:name=".overlay.ProcessTextActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/process_text_label"
+            android:noHistory="true"
+            android:theme="@style/Theme.MangaJisho.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".overlay.SideTabAccessibilityService"
             android:exported="false"

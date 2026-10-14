@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import java.util.ArrayDeque
@@ -46,7 +47,9 @@ import com.du.mangajisho.ocr.OcrResult
 import com.du.mangajisho.ocr.models.ModelRepository
 import com.du.mangajisho.ocr.models.ModelsMissingException
 import com.du.mangajisho.source.MangaSourceInfo
+import com.du.mangajisho.source.TreeSnapshot
 import com.du.mangajisho.source.foreignRoot
+import com.du.mangajisho.source.foreignRootOrNull
 import com.du.mangajisho.ui.theme.DictionaryPageTheme
 import com.du.mangajisho.ui.theme.popupPalette
 import com.du.mangajisho.ui.theme.resolveDictionaryPageTheme
@@ -556,6 +559,85 @@ class SideTabAccessibilityService : AccessibilityService() {
         runCatching { app.sourceManager.detect(this) }
             .onFailure { Log.w(TAG, "Source detection failed", it) }
             .getOrNull()
+
+    /**
+     * Entry point for Android's text-selection toolbar (`ACTION_PROCESS_TEXT`),
+     * fired by [ProcessTextActivity] when the user selects text in any app and
+     * picks MangaJisho. The string is already in hand, so this skips capture and
+     * OCR entirely and goes straight to lookup + popup, anchored near the node
+     * the text came from when the tree behind us exposes it.
+     *
+     * Must run on the main thread (it touches [WindowManager]); [ProcessTextActivity]
+     * always calls it from the UI thread.
+     */
+    fun processSelectedText(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        ocrScope.launch {
+            try {
+                val sentence = FuriganaSentence.plain(trimmed)
+                // hoshidicts only matches prefixes, so leading punctuation/quotes
+                // would block every match — start at the first word character.
+                val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                // No capture here, so no source detection: the reader is not
+                // necessarily in front, and a reveal would inject stray taps.
+                popupSource = null
+                val anchor = nodeBoundsForText(trimmed)
+                val page = buildResultsHtml(sentence.plain.substring(lookupStart))
+                showDictionaryPopup(sentence, page, lookupStart, anchor)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Process-text lookup failed", e)
+                toast("Lookup failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /**
+     * Screen bounds of the smallest visible node in the app behind us whose text
+     * contains [needle], for anchoring the popup near the selection. Null when
+     * the tree is unavailable or nothing matches — an image-only page has no
+     * text node, and the popup then just centres.
+     */
+    private fun nodeBoundsForText(needle: String): Rect? {
+        val root = foreignRootOrNull() ?: return null
+        try {
+            val bounds = Rect()
+            var best: Rect? = null
+            var bestArea = Long.MAX_VALUE
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(root)
+            var visited = 0
+            while (stack.isNotEmpty()) {
+                val node = stack.removeLast()
+                try {
+                    if (visited++ >= TreeSnapshot.MAX_NODES) continue
+                    val nodeText = runCatching { node.text }.getOrNull()?.toString()
+                    if (!nodeText.isNullOrEmpty() && nodeText.contains(needle) &&
+                        runCatching { node.isVisibleToUser }.getOrDefault(false) &&
+                        runCatching { node.getBoundsInScreen(bounds) }.isSuccess
+                    ) {
+                        val area = bounds.width().toLong() * bounds.height().toLong()
+                        if (area in 1 until bestArea) {
+                            bestArea = area
+                            best = Rect(bounds)
+                        }
+                    }
+                    val children = runCatching { node.childCount }.getOrDefault(0)
+                    for (i in 0 until children) {
+                        runCatching { node.getChild(i) }.getOrNull()?.let { stack.addLast(it) }
+                    }
+                } finally {
+                    if (node !== root) runCatching { node.recycle() }
+                }
+            }
+            return best
+        } catch (e: Exception) {
+            Log.w(TAG, "Selection anchor lookup failed", e)
+            return null
+        } finally {
+            runCatching { root.recycle() }
+        }
+    }
 
     /** Detects and shows the result card. Never throws into the overlay. */
     private fun showSourceInfo(info: MangaSourceInfo?) {

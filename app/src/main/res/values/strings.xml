@@ -2,4 +2,6 @@
     <string name="app_name">MangaJisho</string>
     <string name="accessibility_service_description">Shows a side tab over other apps. Tap it to start OCR dictionary lookups without leaving the current app. It can also read on-screen window content for the debug window inspector.</string>
     <string name="side_tab_tile">Side tab</string>
+    <string name="process_text_label">MangaJisho</string>
+    <string name="process_text_enable_accessibility">Enable MangaJisho in Accessibility settings to use the popup dictionary</string>
 </resources>
