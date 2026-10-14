@@ -93,6 +93,10 @@ dependencies {
     }
     implementation(libs.litert)
     implementation(libs.onnxruntime)
+    // Handlebars template editor view (Settings -> Anki -> Handlebars) + the
+    // appcompat theme it requires.
+    implementation(libs.androidx.appcompat)
+    implementation(libs.codeview)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests (shadows android.jar's stub so the

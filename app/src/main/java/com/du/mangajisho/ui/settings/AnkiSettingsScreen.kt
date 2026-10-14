@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -35,10 +36,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -84,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -114,6 +119,7 @@ import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
+import com.du.mangajisho.ui.settings.widgets.HandlebarsCodeEditor
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.NavigationPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.PreferenceActionRow
@@ -128,7 +134,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sub-screens reachable from the Anki settings root, for the slide transition. */
-private enum class AnkiSubScreen { Templates, Screenshot, Source, CardSetup, Browser, PreviewFields }
+private enum class AnkiSubScreen { Handlebars, Screenshot, Source, CardSetup, Browser, PreviewFields }
 
 /**
  * Anki settings sub-menu (Settings → Anki). Sections mirror the plan's Phase 1
@@ -242,7 +248,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     LaunchedEffect(settings.backend) { refreshLists() }
 
     val subScreen = when {
-        showTemplates -> AnkiSubScreen.Templates
+        showTemplates -> AnkiSubScreen.Handlebars
         showScreenshot -> AnkiSubScreen.Screenshot
         showSource -> AnkiSubScreen.Source
         showCardSetup -> AnkiSubScreen.CardSetup
@@ -350,9 +356,9 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     onClick = { showCardSetup = true }
                 )
 
-                // Field templates (sub-screen) -------------------------------------------
+                // Handlebars (sub-screen) -----------------------------------------------
                 NavigationPreferenceRow(
-                    title = "Field templates",
+                    title = "Handlebars",
                     subtitle = if (settings.fieldTemplate.isBlank()) {
                         "Yomitan default Handlebars source"
                     } else {
@@ -556,7 +562,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         ) { screen ->
             when (screen) {
                 null -> Unit
-                AnkiSubScreen.Templates -> TemplateScreen(
+                AnkiSubScreen.Handlebars -> HandlebarsScreen(
                     settings = settings,
                     defaultSource = manager.fieldTemplateSource(),
                     onValidate = manager::validateTemplate,
@@ -1145,12 +1151,12 @@ private fun screenshotSummary(settings: AnkiSettings): String {
 }
 
 /**
- * Field template sub-screen (Settings → Anki → Field templates): view/edit
- * the Handlebars source that renders every `{marker}` (Yomitan-compatible —
- * custom configs drop in here), with validation and reset to the default.
+ * Handlebars sub-screen (Settings → Anki → Handlebars): a full-screen code
+ * editor for the Yomitan field template. It opens straight into the editor; the
+ * top toolbar carries Save, Load file and Restore defaults (left to right).
  */
 @Composable
-private fun TemplateScreen(
+private fun HandlebarsScreen(
     settings: AnkiSettings,
     defaultSource: String,
     onValidate: (String) -> String?,
@@ -1159,14 +1165,26 @@ private fun TemplateScreen(
 ) {
     val effectiveSaved = settings.fieldTemplate.ifBlank { defaultSource }
     var text by remember { mutableStateOf(effectiveSaved) }
-    var validation by remember { mutableStateOf<String?>(null) }
-    var validatedOk by remember { mutableStateOf(false) }
+    var warning by remember { mutableStateOf<String?>(null) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
     val dirty = text != effectiveSaved
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val appearance = rememberAppearanceState()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    // Loading a source file replaces the editor text (save explicitly after).
+    // Save validates first: an invalid template is never persisted and instead
+    // surfaces its compile error so the user can fix it.
+    fun save(): Boolean {
+        val error = onValidate(text)
+        if (error != null) {
+            warning = error
+            return false
+        }
+        onUpdate(settings.copy(fieldTemplate = text))
+        return true
+    }
+
     val openDocument = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1176,131 +1194,106 @@ private fun TemplateScreen(
                     context.contentResolver.openInputStream(uri)?.bufferedReader()
                         ?.use { it.readText() }
                 }.getOrNull()
-                if (loaded != null) {
-                    text = loaded
-                    validatedOk = false
-                    validation = null
-                } else {
-                    validation = "Could not read the selected file"
-                    validatedOk = false
+                withContext(Dispatchers.Main) {
+                    if (loaded == null) {
+                        warning = "Could not read the selected file"
+                    } else {
+                        // Loading replaces the editor and immediately saves
+                        // (validating first), so an invalid file is refused with
+                        // its error shown instead of being silently kept.
+                        text = loaded
+                        save()
+                    }
                 }
             }
         }
     }
 
-    // Code editing lives in its own subview; this screen keeps status plus
-    // all the controls (edit entry-point, load-from-file, validate, save,
-    // reset).
-    var showEditor by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = showEditor) { showEditor = false }
+    BackHandler { if (dirty) showUnsavedDialog = true else onBack() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        SettingsScaffoldLocal(title = "Field templates", onBack = onBack) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                PreferenceGroupHeader("Handlebars source")
-                InfoPreferenceRow(
-                    "Each {marker} in a card field renders the same-named inline partial " +
-                            "against the dictionary entry (Yomitan format). The " +
-                            "{{> (lookup . \"marker\")}} dispatch line is added automatically " +
-                            "when missing. Unknown markers render as {name-render-error}.\n" +
-                            (if (settings.fieldTemplate.isBlank()) "Using the Yomitan default" else "Using a custom source") +
-                            " · ${text.lines().size} lines" +
-                            "\n" + settings.availableMarkers.size +
-                            " fields available in Card setup"
+    SettingsScaffoldLocal(
+        title = "Handlebars",
+        onBack = { if (dirty) showUnsavedDialog = true else onBack() },
+        actions = {
+            IconButton(onClick = { save() }) {
+                Icon(Icons.Filled.Save, contentDescription = "Save")
+            }
+            IconButton(onClick = { openDocument.launch(arrayOf("text/plain", "*/*")) }) {
+                Icon(Icons.Filled.FileOpen, contentDescription = "Load file")
+            }
+            IconButton(onClick = { showResetDialog = true }) {
+                Icon(
+                    Icons.Filled.SettingsBackupRestore,
+                    contentDescription = "Restore defaults"
                 )
-                PreferenceActionRow {
-                    FilledTonalButton(onClick = { showEditor = true }) {
-                        Text("Edit code")
-                    }
-                    OutlinedButton(
-                        onClick = { openDocument.launch(arrayOf("text/plain", "*/*")) }
-                    ) {
-                        Text("Load from file")
-                    }
-                }
-                PreferenceActionRow {
-                    FilledTonalButton(
-                        onClick = {
-                            validation = onValidate(text)
-                            validatedOk = validation == null
-                        }
-                    ) {
-                        Text("Validate")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onUpdate(settings.copy(fieldTemplate = text))
-                            validation = null
-                            validatedOk = false
-                        },
-                        enabled = dirty
-                    ) {
-                        Text("Save")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            text = defaultSource
-                            validation = null
-                            validatedOk = false
-                            onUpdate(settings.copy(fieldTemplate = ""))
-                        }
-                    ) {
-                        Text("Reset to default")
-                    }
-                }
-                when {
-                    validatedOk -> Text(
-                        "Template compiles.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-
-                    validation != null -> Text(
-                        "Error: $validation",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                }
-                if (dirty) {
-                    Text(
-                        "Unsaved changes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
             }
         }
+    ) {
+        HandlebarsCodeEditor(
+            value = text,
+            onValueChange = { text = it },
+            isDark = isDark,
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+        )
+    }
 
-        AnimatedScreenContent(
-            targetState = showEditor,
-            forward = showEditor,
-            animationsEnabled = appearance.animationsEnabled,
-            contentKey = { it }
-        ) { editing ->
-            if (editing) {
-                SettingsScaffoldLocal(title = "Edit template", onBack = { showEditor = false }) {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = {
-                            text = it
-                            validatedOk = false
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                        label = { Text("Handlebars source") }
-                    )
+    warning?.let { message ->
+        AlertDialog(
+            onDismissRequest = { warning = null },
+            title = { Text("Template not saved") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { warning = null }) { Text("OK") }
+            }
+        )
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = { Text("Restore defaults?") },
+            text = {
+                Text(
+                    "This replaces the editor with the bundled Yomitan template " +
+                        "and saves it. Any custom source is lost."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        text = defaultSource
+                        onUpdate(settings.copy(fieldTemplate = ""))
+                    }
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showUnsavedDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedDialog = false },
+            title = { Text("Discard changes?") },
+            text = { Text("You have unsaved changes to this template.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnsavedDialog = false
+                        onBack()
+                    }
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnsavedDialog = false }) {
+                    Text("Keep editing")
                 }
             }
-        }
+        )
     }
 }
 
@@ -2003,7 +1996,7 @@ private fun MarkerPickerDialog(
                 if (shown.isEmpty()) {
                     Text(
                         text = if (query.isBlank()) {
-                            "No fields available. Check your Handlebars template in Field templates."
+                            "No fields available. Check your Handlebars template."
                         } else {
                             "No field matches \"$query\"."
                         },
@@ -2380,6 +2373,7 @@ private fun SettingsScaffoldLocal(
     title: String,
     onBack: () -> Unit,
     floatingActionButton: @Composable () -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     androidx.compose.material3.Scaffold(
@@ -2393,7 +2387,11 @@ private fun SettingsScaffoldLocal(
                     bottom = innerPadding.calculateBottomPadding()
                 )
         ) {
-            com.du.mangajisho.ui.ScreenHeader(title = title, onBack = onBack)
+            com.du.mangajisho.ui.ScreenHeader(
+                title = title,
+                onBack = onBack,
+                actions = actions
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -4,4 +4,14 @@
     <style name="Theme.MangaJisho" parent="android:Theme.Material.Light.NoActionBar" />
 
     <style name="Theme.MangaJisho.Translucent" parent="android:Theme.Translucent.NoTitleBar" />
+
+    <!-- Scoped theme for the Handlebars code editor (Settings -> Anki ->
+         Handlebars). CodeView extends AppCompatMultiAutoCompleteTextView, which
+         requires an AppCompat theme on its context, so the editor wraps its
+         Context in this instead of changing the app-wide theme. -->
+    <style name="Theme.MangaJisho.CodeEditor" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#FF6750A4</item>
+        <item name="colorPrimaryDark">#FF6750A4</item>
+        <item name="colorAccent">#FF6750A4</item>
+    </style>
 </resources>
