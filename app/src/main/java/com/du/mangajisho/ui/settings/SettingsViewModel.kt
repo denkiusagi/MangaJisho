@@ -7,6 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.du.mangajisho.MangaJishoApp
+import com.du.mangajisho.dictionary.DictionaryCatalogue
+import com.du.mangajisho.dictionary.DictionaryDownloadProgress
+import com.du.mangajisho.dictionary.DictionaryDownloader
 import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryImportProgress
 import com.du.mangajisho.dictionary.DictionaryManager
@@ -23,6 +26,8 @@ data class DictionarySettingsUiState(
     val loading: Boolean = false,
     val importing: Boolean = false,
     val importProgress: DictionaryImportProgress? = null,
+    val downloading: Boolean = false,
+    val downloadProgress: DictionaryDownloadProgress? = null,
     val error: String? = null,
     val dictionaries: List<ImportedDictionary> = emptyList(),
     val importFailures: List<DictionaryImportFailure> = emptyList(),
@@ -49,6 +54,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             manager.importProgress.collect { progress ->
                 _uiState.value = _uiState.value.copy(importProgress = progress)
+            }
+        }
+        viewModelScope.launch {
+            manager.downloadProgress.collect { progress ->
+                _uiState.value = _uiState.value.copy(downloadProgress = progress)
             }
         }
         viewModelScope.launch {
@@ -102,6 +112,29 @@ class SettingsViewModel(
                 _uiState.value = _uiState.value.copy(
                     importing = false,
                     error = e.message
+                )
+            }
+        }
+    }
+
+    /**
+     * Downloads the recommended dictionaries with the given catalogue [ids]
+     * into the zip directory, then imports them. Progress is reported through
+     * [DictionarySettingsUiState.downloadProgress] (fetch) and
+     * [DictionarySettingsUiState.importProgress] (import).
+     */
+    fun downloadRecommended(ids: Set<String>) {
+        val specs = DictionaryCatalogue.recommended.filter { it.id in ids }
+        if (specs.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(downloading = true, error = null)
+            try {
+                val dicts = manager.downloadRecommended(zipDir().apply { mkdirs() }, specs)
+                _uiState.value = _uiState.value.copy(downloading = false, dictionaries = dicts)
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(
+                    downloading = false,
+                    error = DictionaryDownloader.userMessage(e)
                 )
             }
         }

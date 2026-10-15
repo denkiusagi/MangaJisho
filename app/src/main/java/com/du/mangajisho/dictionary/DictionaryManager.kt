@@ -83,6 +83,22 @@ data class DictionaryImportFailure(
 )
 
 /**
+ * Live progress of a "download recommended dictionaries" run, or null when
+ * idle. Distinct from [DictionaryImportProgress], which covers the blocking
+ * import that follows once the zips are on disk.
+ */
+data class DictionaryDownloadProgress(
+    val currentName: String? = null,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val fraction: Float = 0f,
+    /** Bytes of the specs before [currentName] (fully downloaded). */
+    val bytesDownloaded: Long = 0L,
+    /** Total bytes across all specs in this run. */
+    val totalBytes: Long = 0L
+)
+
+/**
  * Manages Yomitan dictionaries via hoshidicts.
  *
  * Dictionaries are loaded from a directory of Yomitan `.zip` files on disk.
@@ -120,6 +136,7 @@ class DictionaryManager(
 
     private val _importProgress = MutableStateFlow<DictionaryImportProgress?>(null)
     private val _importFailures = MutableStateFlow<List<DictionaryImportFailure>>(emptyList())
+    private val _downloadProgress = MutableStateFlow<DictionaryDownloadProgress?>(null)
 
     /** Active dictionaries in priority order (index 0 = highest priority). */
     val dictionaries: StateFlow<List<ImportedDictionary>> = _dictionaries.asStateFlow()
@@ -136,6 +153,9 @@ class DictionaryManager(
 
     /** Zips that failed to import during the last scan. */
     val importFailures: StateFlow<List<DictionaryImportFailure>> = _importFailures.asStateFlow()
+
+    /** Live progress of a recommended-dictionary download, or null when idle. */
+    val downloadProgress: StateFlow<DictionaryDownloadProgress?> = _downloadProgress.asStateFlow()
 
     /** Resolves a tag name against a dictionary's tag bank (null when unknown). */
     fun getTag(dictName: String, tagName: String): DictionaryTagInfo? =
@@ -356,6 +376,50 @@ class DictionaryManager(
                 _dictionaries.value
             }
         }
+
+    /**
+     * Downloads [specs] into [zipDir] (verifying each against its pinned
+     * SHA-256) and imports them like any user-picked zip. Progress is reported
+     * through [downloadProgress] while fetching and [importProgress] while
+     * importing. A failure in any download aborts the run and propagates to the
+     * caller; already-verified zips stay on disk for a later retry.
+     */
+    suspend fun downloadRecommended(
+        zipDir: File,
+        specs: List<RecommendedDictionary>
+    ): List<ImportedDictionary> {
+        if (specs.isEmpty()) return _dictionaries.value
+        zipDir.mkdirs()
+        val total = specs.sumOf { it.sizeBytes }
+        val dests = mutableListOf<File>()
+        try {
+            var done = 0L
+            specs.forEachIndexed { index, spec ->
+                val dest = File(zipDir, spec.fileName)
+                fun publish(bytes: Long) {
+                    _downloadProgress.value = DictionaryDownloadProgress(
+                        currentName = spec.name,
+                        completed = index,
+                        total = specs.size,
+                        fraction = if (total > 0) {
+                            (bytes.toFloat() / total).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        },
+                        bytesDownloaded = done + bytes,
+                        totalBytes = total
+                    )
+                }
+                publish(0L)
+                DictionaryDownloader.download(spec, dest) { written -> publish(written) }
+                done += spec.sizeBytes
+                dests.add(dest)
+            }
+        } finally {
+            _downloadProgress.value = null
+        }
+        return importZipFiles(zipDir, dests)
+    }
 
     /** Removes a reported import failure for [fileName] from the UI. */
     fun dismissImportFailure(fileName: String) {

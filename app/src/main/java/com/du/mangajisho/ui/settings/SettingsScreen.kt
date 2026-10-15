@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
@@ -52,10 +53,12 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -119,6 +122,7 @@ import com.du.mangajisho.ocr.models.ModelRepository
 import com.du.mangajisho.ocr.models.ModelStatus
 import com.du.mangajisho.ocr.models.guardModelDownload
 import com.du.mangajisho.audio.AudioSourceState
+import com.du.mangajisho.dictionary.DictionaryCatalogue
 import com.du.mangajisho.dictionary.DictionaryImportFailure
 import com.du.mangajisho.dictionary.DictionaryKind
 import com.du.mangajisho.dictionary.ImportedDictionary
@@ -311,9 +315,10 @@ private fun SettingsRoot(
 internal fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
+    floatingActionButton: @Composable () -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    Scaffold { innerPadding ->
+    Scaffold(floatingActionButton = floatingActionButton) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -348,6 +353,7 @@ private fun DictionariesScreen(
     var pendingDelete by remember { mutableStateOf<ImportedDictionary?>(null) }
     var pendingScripts by remember { mutableStateOf<ImportedDictionary?>(null) }
     var pendingRename by remember { mutableStateOf<ImportedDictionary?>(null) }
+    var showDownloadDialog by remember { mutableStateOf(false) }
 
     val openZip = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -425,37 +431,64 @@ private fun DictionariesScreen(
         }
     }
 
-    SettingsScaffold(title = "Dictionaries", onBack = onBack) {
+    SettingsScaffold(
+        title = "Dictionaries",
+        onBack = onBack,
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    openZip.launch(
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/octet-stream"
+                        )
+                    )
+                },
+                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                text = { Text("Load Dictionaries") }
+            )
+        }
+    ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(bottom = 96.dp),
             userScrollEnabled = !dragging
         ) {
-            item(key = "import") {
-                PreferenceGroupHeader(
-                    title = "Yomitan .zip dictionaries",
-                    subtitle = "Higher up means higher priority. The ⋮ menu holds rename, script trust (JS, off by default — only enable for dictionaries you trust) and remove."
+            item(key = "info") {
+                InfoPreferenceRow(
+                    "MangaJisho only supports yomitan compatible .zip dictionaries"
                 )
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            openZip.launch(
-                                arrayOf(
-                                    "application/zip",
-                                    "application/x-zip-compressed",
-                                    "application/octet-stream"
-                                )
-                            )
-                        },
-                        enabled = !state.importing
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (state.importing) "Importing…" else "Load dictionaries (.zip)")
+            }
+
+            item(key = "recommended") {
+                NavigationPreferenceRow(
+                    icon = Icons.Filled.CloudDownload,
+                    title = "Download recommended dictionaries",
+                    subtitle = DictionaryCatalogue.recommended.joinToString(", ") { it.name },
+                    onClick = { showDownloadDialog = true }
+                )
+            }
+
+            val download = state.downloadProgress
+            if (state.downloading || download != null) {
+                item(key = "download-progress") {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        val current = download?.currentName ?: "dictionary"
+                        val fraction = download?.fraction ?: 0f
+                        Text(
+                            "Downloading \"$current\"… ${(fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
-                PreferenceGroupSpacer()
             }
 
             val progress = state.importProgress
@@ -523,8 +556,8 @@ private fun DictionariesScreen(
                 if (localOrder.isNotEmpty()) {
                     item(key = "enabled-header") {
                         PreferenceGroupHeader(
-                            title = "Priority (top = highest)",
-                            subtitle = "Drag the dotted handle to reorder. Disabled dictionaries sink to the bottom."
+                            title = "Available Dictionaries",
+                            subtitle = "Higher dictionaries have priority"
                         )
                     }
                     items(localOrder, key = { it.storagePath }) { dict ->
@@ -663,6 +696,79 @@ private fun DictionariesScreen(
                 }
             }
         )
+    }
+
+    if (showDownloadDialog) {
+        RecommendedDictionariesDialog(
+            installedNames = state.dictionaries.map { it.name }.toSet(),
+            onDismiss = { showDownloadDialog = false },
+            onDownload = { ids ->
+                showDownloadDialog = false
+                viewModel.downloadRecommended(ids)
+            }
+        )
+    }
+}
+
+/**
+ * Checkbox picker for the [DictionaryCatalogue.recommended] dictionaries.
+ *
+ * A checkbox (not the single-choice radio used by the OCR model pickers) is
+ * deliberate: these downloads compose, so the user can queue several at once.
+ * A dictionary whose file name is already imported is labelled as installed but
+ * stays selectable, so re-downloading to update is still possible.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecommendedDictionariesDialog(
+    installedNames: Set<String>,
+    onDismiss: () -> Unit,
+    onDownload: (Set<String>) -> Unit,
+) {
+    val options = DictionaryCatalogue.recommended
+    val selected = remember { mutableStateListOf(*options.map { it.id }.toTypedArray()) }
+    CompactAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "Download recommended dictionaries",
+        confirmButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                TextButton(
+                    onClick = { onDownload(selected.toSet()) },
+                    enabled = selected.isNotEmpty()
+                ) {
+                    Text("Download")
+                }
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            options.forEach { dict ->
+                val checked = dict.id in selected
+                val installed = dict.fileName.substringBeforeLast('.') in installedNames
+                BasePreferenceRow(
+                    title = dict.name,
+                    subtitle = buildString {
+                        append(dict.description)
+                        append('\n')
+                        append(ModelRepository.formatBytes(dict.sizeBytes))
+                        if (installed) append(" · installed")
+                    },
+                    onClick = {
+                        if (checked) selected.remove(dict.id) else selected.add(dict.id)
+                    },
+                    trailing = {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                    }
+                )
+            }
+        }
     }
 }
 
