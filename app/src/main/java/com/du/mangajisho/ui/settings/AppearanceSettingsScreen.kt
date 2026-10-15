@@ -53,7 +53,7 @@ import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
 import com.du.mangajisho.ui.theme.AppTheme
 import com.du.mangajisho.ui.theme.MangaJishoTheme
-import com.du.mangajisho.ui.theme.TabTransition
+import com.du.mangajisho.ui.theme.ScreenTransition
 import com.du.mangajisho.ui.theme.ThemeMode
 
 /**
@@ -156,19 +156,19 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                 onCheckedChange = { manager.setAnimationsEnabled(it) }
             )
             PreferenceContentRow(
-                title = "Tab transition",
-                subtitle = "Slide moves in the direction of the selected tab"
+                title = "Screen transition",
+                subtitle = "Applies to tabs and every sub-screen. Slide moves in the direction of travel"
             ) {
                 MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val options = TabTransition.entries
+                    val options = ScreenTransition.entries
                     options.forEachIndexed { index, transition ->
                         SegmentedButton(
-                            checked = transition == state.tabTransition,
-                            onCheckedChange = { manager.setTabTransition(transition) },
+                            checked = transition == state.transition,
+                            onCheckedChange = { manager.setTransition(transition) },
                             enabled = state.animationsEnabled,
                             shape = SegmentedButtonDefaults.itemShape(index, options.size),
                             icon = {
-                                SegmentedButtonDefaults.Icon(transition == state.tabTransition) {}
+                                SegmentedButtonDefaults.Icon(transition == state.transition) {}
                             }
                         ) {
                             Text(transition.displayName, maxLines = 1)

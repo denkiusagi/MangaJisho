@@ -144,7 +144,6 @@ import com.du.mangajisho.source.MangaSourceInfo
 import com.du.mangajisho.overlay.SideTabView
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
-import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.BasePreferenceRow
 import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
 import com.du.mangajisho.ui.settings.widgets.InfoPreferenceRow
@@ -246,12 +245,10 @@ fun SettingsScreen(
         runCatching { SettingsCategory.valueOf(name) }.getOrNull()
     }
     val goBack = { openCategory = null }
-    val appearance = rememberAppearanceState()
 
     AnimatedScreenContent(
         targetState = category,
         forward = category != null,
-        animationsEnabled = appearance.animationsEnabled,
         contentKey = { it?.name ?: "root" }
     ) { current ->
         when (current) {

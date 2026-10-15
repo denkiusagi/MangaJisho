@@ -98,7 +98,6 @@ import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.overlay.SideTabAccessibilityService
 import com.du.mangajisho.ui.AnimatedScreenContent
 import com.du.mangajisho.ui.ScreenHeader
-import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.search.AnkiScreenshotOverlay
 import com.du.mangajisho.ui.search.SCREENSHOT_HIDE_SETTLE_MS
 import com.du.mangajisho.ui.search.captureWindowRegion
@@ -164,7 +163,6 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     val selected = selectedId?.let { id -> cards.firstOrNull { it.noteId == id } }
     val viewer = viewerId?.let { id -> cards.firstOrNull { it.noteId == id } }
     val unavailable = unavailableId?.let { id -> cards.firstOrNull { it.noteId == id } }
-    val appearance = rememberAppearanceState()
 
     BackHandler(enabled = pickingScreenshot) {
         pickingScreenshot = false
@@ -200,7 +198,6 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
         AnimatedScreenContent(
             targetState = selected,
             forward = selected != null,
-            animationsEnabled = appearance.animationsEnabled,
             contentKey = { it?.noteId ?: -1L }
         ) { record ->
             if (record != null) {

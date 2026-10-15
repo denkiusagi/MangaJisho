@@ -1,14 +1,6 @@
 package com.du.mangajisho.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,13 +42,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.ui.anki.AnkiScreen
 import com.du.mangajisho.ui.search.SearchScreen
 import com.du.mangajisho.ui.settings.SettingsScreen
-import com.du.mangajisho.ui.theme.TabTransition
 
 enum class MainTab(
     val label: String,
@@ -94,29 +84,13 @@ fun MainScreen() {
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
-                    if (!appearance.animationsEnabled) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        when (appearance.tabTransition) {
-                            TabTransition.FADE -> {
-                                val spec = tween<Float>(ScreenAnimationDurationMs)
-                                fadeIn(spec) togetherWith fadeOut(spec)
-                            }
-                            TabTransition.SLIDE -> {
-                                // Forward (higher-index tab) enters from the right,
-                                // backward enters from the left — like a pager.
-                                val direction =
-                                    if (targetState.ordinal > initialState.ordinal) 1 else -1
-                                val slideSpec = tween<IntOffset>(ScreenAnimationDurationMs)
-                                (slideInHorizontally(slideSpec) { it * direction } +
-                                    fadeIn(tween(ScreenAnimationDurationMs)))
-                                    .togetherWith(
-                                        slideOutHorizontally(slideSpec) { it * -direction } +
-                                            fadeOut(tween(ScreenAnimationDurationMs))
-                                    )
-                            }
-                        }
-                    }
+                    // Forward (higher-index tab) enters from the right,
+                    // backward enters from the left — like a pager.
+                    screenTransitionSpec(
+                        animationsEnabled = appearance.animationsEnabled,
+                        transition = appearance.transition,
+                        forward = targetState.ordinal > initialState.ordinal,
+                    )
                 },
                 label = "tabContent"
             ) { tab ->

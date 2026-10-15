@@ -121,7 +121,6 @@ import com.du.mangajisho.anki.OverwriteMode
 import com.du.mangajisho.anki.template.AnkiFieldMarkers
 import com.du.mangajisho.overlay.AppToast
 import com.du.mangajisho.ui.AnimatedScreenContent
-import com.du.mangajisho.ui.rememberAppearanceState
 import com.du.mangajisho.ui.settings.widgets.CompactAlertDialog
 import com.du.mangajisho.ui.settings.widgets.HandlebarsCodeEditor
 import com.du.mangajisho.ui.settings.widgets.HandlebarsEditorController
@@ -157,7 +156,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     val settings by manager.settings.collectAsState()
     val status by manager.status.collectAsState()
     val scope = rememberCoroutineScope()
-    val appearance = rememberAppearanceState()
 
     var decks by remember { mutableStateOf<List<String>?>(null) }
     var models by remember { mutableStateOf<List<String>?>(null) }
@@ -573,7 +571,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         AnimatedScreenContent(
             targetState = subScreen,
             forward = subScreen != null,
-            animationsEnabled = appearance.animationsEnabled,
             contentKey = { it?.name ?: "root" }
         ) { screen ->
             when (screen) {

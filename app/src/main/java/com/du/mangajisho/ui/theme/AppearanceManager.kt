@@ -5,8 +5,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** How the bottom-nav tabs swap when [AppearanceState.animationsEnabled]. */
-enum class TabTransition(val displayName: String) {
+/**
+ * How every screen transition animates when [AppearanceState.animationsEnabled]
+ * is on — both the bottom-nav tab swaps and push/pop navigation.
+ */
+enum class ScreenTransition(val displayName: String) {
     FADE("Fade"),
     SLIDE("Slide"),
 }
@@ -23,8 +26,8 @@ data class AppearanceState(
     val dictionaryOutline: Boolean = false,
     /** Master switch for view/tab transition animations. */
     val animationsEnabled: Boolean = true,
-    /** Transition used when swapping bottom-nav tabs. */
-    val tabTransition: TabTransition = TabTransition.FADE,
+    /** Transition used for every screen swap (tabs and push/pop alike). */
+    val transition: ScreenTransition = ScreenTransition.FADE,
 )
 
 /**
@@ -44,7 +47,12 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         popupUseAppBackground = prefs.getBoolean(KEY_POPUP_APP_BACKGROUND, true),
         dictionaryOutline = prefs.getBoolean(KEY_DICTIONARY_OUTLINE, false),
         animationsEnabled = prefs.getBoolean(KEY_ANIMATIONS_ENABLED, true),
-        tabTransition = enumOrDefault(prefs.getString(KEY_TAB_TRANSITION, null), TabTransition.FADE),
+        // The key was `tab_transition` while this only drove the bottom nav;
+        // read it so an existing choice survives the rename to a global setting.
+        transition = enumOrDefault(
+            prefs.getString(KEY_TRANSITION, null) ?: prefs.getString(KEY_LEGACY_TAB_TRANSITION, null),
+            ScreenTransition.FADE,
+        ),
     )
 
     fun setThemeMode(mode: ThemeMode) {
@@ -82,9 +90,9 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         _state.value = _state.value.copy(animationsEnabled = enabled)
     }
 
-    fun setTabTransition(transition: TabTransition) {
-        prefs.edit().putString(KEY_TAB_TRANSITION, transition.name).apply()
-        _state.value = _state.value.copy(tabTransition = transition)
+    fun setTransition(transition: ScreenTransition) {
+        prefs.edit().putString(KEY_TRANSITION, transition.name).apply()
+        _state.value = _state.value.copy(transition = transition)
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, fallback: T): T =
@@ -99,6 +107,7 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         private const val KEY_POPUP_APP_BACKGROUND = "popup_app_background"
         private const val KEY_DICTIONARY_OUTLINE = "dictionary_outline"
         private const val KEY_ANIMATIONS_ENABLED = "animations_enabled"
-        private const val KEY_TAB_TRANSITION = "tab_transition"
+        private const val KEY_TRANSITION = "screen_transition"
+        private const val KEY_LEGACY_TAB_TRANSITION = "tab_transition"
     }
 }
