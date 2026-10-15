@@ -35,31 +35,22 @@ class LensDetectorIsolationTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val prefs get() = context.getSharedPreferences(OcrEngineManager.PREFS_NAME, 0)
 
-    private lateinit var saved: Map<String, Any?>
+    private lateinit var snapshot: OcrPrefsSnapshot
     private lateinit var manager: OcrEngineManager
 
     @Before
     fun capturePrefs() {
-        saved = mapOf(
-            OcrEngineManager.KEY_OCR_ENGINE to prefs.getString(OcrEngineManager.KEY_OCR_ENGINE, null),
-            OcrEngineManager.KEY_TEXT_DETECTOR to prefs.getString(OcrEngineManager.KEY_TEXT_DETECTOR, null),
-            OcrEngineManager.KEY_TEXT_DETECTION_ENABLED to
-                prefs.getBoolean(OcrEngineManager.KEY_TEXT_DETECTION_ENABLED, false)
-        )
+        // Snapshot/restore is shared with the other OCR tests, and exact: reading
+        // the keys with a default and writing that back turned an absent
+        // `ocr_detect_lines` into an explicit `false`, silently switching text
+        // detection off on the device. See OcrPrefsSnapshot.
+        snapshot = OcrPrefsSnapshot.take(prefs)
         manager = OcrEngineManager(context, prefs)
     }
 
     @After
     fun restorePrefs() {
-        @Suppress("UNCHECKED_CAST")
-        val editor = prefs.edit()
-            .putString(OcrEngineManager.KEY_OCR_ENGINE, saved[OcrEngineManager.KEY_OCR_ENGINE] as String?)
-            .putString(OcrEngineManager.KEY_TEXT_DETECTOR, saved[OcrEngineManager.KEY_TEXT_DETECTOR] as String?)
-            .putBoolean(
-                OcrEngineManager.KEY_TEXT_DETECTION_ENABLED,
-                saved[OcrEngineManager.KEY_TEXT_DETECTION_ENABLED] as Boolean
-            )
-        editor.apply()
+        snapshot.restore()
     }
 
     @Test

@@ -9,6 +9,10 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -96,6 +100,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -115,6 +124,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.du.mangajisho.MangaJishoApp
 import com.du.mangajisho.ocr.FuriganaBrackets
+import com.du.mangajisho.ocr.ModelBadgeTone
+import com.du.mangajisho.ocr.ModelBadges
+import com.du.mangajisho.ocr.ModelRole
 import com.du.mangajisho.ocr.OcrEngineManager
 import com.du.mangajisho.ocr.models.ModelCatalogue
 import com.du.mangajisho.ocr.models.ModelPack
@@ -1472,7 +1484,7 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             selected = selectedEngine == engine.id,
             warming = warmingEngine == engine.id,
             ready = engine.id in readyIds,
-            recommended = engine.id == OcrEngineManager.ENGINE_PPOCRV6,
+            role = ModelRole.RECOGNITION,
             onSelect = {
                 manager.setSelected(engine.id)
                 if (engine.id != OcrEngineManager.ENGINE_LENS) warmUp(engine.id)
@@ -1494,7 +1506,7 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             selected = selectedDetector == detector.id,
             warming = false,
             ready = manager.isDetectorReady(detector.id),
-            recommended = detector.id == OcrEngineManager.DETECTOR_PPOCRV6_MANGA,
+            role = ModelRole.DETECTION,
             onSelect = {
                 manager.setDetector(detector.id)
                 showDetectionMenu = false
@@ -1525,16 +1537,21 @@ private fun OcrSettingsScreen(onBack: () -> Unit) {
             )
 
             PreferenceGroupHeader("Model Memory")
+            // Hoisted above the row so the subtitle can read the live drag value.
+            // It used to read `idleTimeoutMs`, which is only written on
+            // onValueChangeFinished — so the "30 min" label sat frozen at the old
+            // value for the whole drag and only snapped once the finger came up,
+            // which reads as the slider not working at all.
+            var idleMinutes by remember(idleTimeoutMs) {
+                mutableFloatStateOf(idleTimeoutMs / 60_000f)
+            }
+            val minMinutes = OcrEngineManager.MIN_IDLE_TIMEOUT_MS / 60_000f
+            val maxMinutes = OcrEngineManager.MAX_IDLE_TIMEOUT_MS / 60_000f
             PreferenceContentRow(
                 title = "Unload models after",
                 subtitle = "Closes idle OCR models to free memory — " +
-                    formatIdleMinutes(idleTimeoutMs / 60_000L)
+                    formatIdleMinutes(idleMinutes.roundToInt().toLong())
             ) {
-                var idleMinutes by remember(idleTimeoutMs) {
-                    mutableFloatStateOf(idleTimeoutMs / 60_000f)
-                }
-                val minMinutes = OcrEngineManager.MIN_IDLE_TIMEOUT_MS / 60_000f
-                val maxMinutes = OcrEngineManager.MAX_IDLE_TIMEOUT_MS / 60_000f
                 Slider(
                     value = idleMinutes,
                     onValueChange = { idleMinutes = it },
@@ -1672,12 +1689,69 @@ private fun formatIdleMinutes(minutes: Long): String = when {
 }
 
 /**
+ * A scroll thumb for [state], drawn as an overlay on the right edge of the calling
+ * `Box`.
+ *
+ * Hand-drawn because this project has **no** Compose scrollbar API: neither
+ * `androidx.compose.foundation` 1.10.4 nor `material3` 1.4.0 ships
+ * `Modifier.verticalScrollbar` / `Scrollbar` any more, so the usual one-liner does
+ * not compile here.
+ *
+ * The thumb's length is the visible fraction of the content and its position
+ * tracks the scroll offset, so the bar communicates both "there is more" and
+ * "how much". It renders nothing at all when the content fits, which is the part
+ * that matters: a permanent bar on a list with nothing to scroll implies content
+ * is hidden when none is.
+ *
+ * The offset is read inside the `offset {}` lambda so scrolling updates only the
+ * placement phase — reading `state.value` during composition would recompose the
+ * whole dialog body on every pixel of the drag.
+ */
+@Composable
+private fun BoxScope.ModelListScrollbar(
+    state: ScrollState,
+    modifier: Modifier = Modifier,
+) {
+    val maxValue = state.maxValue
+    if (maxValue <= 0) return
+
+    BoxWithConstraints(
+        modifier = modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .width(10.dp)
+    ) {
+        val viewportPx = with(LocalDensity.current) { maxHeight.toPx() }
+        val contentPx = viewportPx + maxValue
+        // Never let the thumb vanish on a long list, or it stops reading as a
+        // scrollbar and starts reading as a stray mark.
+        val visible = (viewportPx / contentPx).coerceIn(0.18f, 1f)
+        val travelPx = viewportPx * (1f - visible)
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .offset { IntOffset(0, (travelPx * (state.value / maxValue.toFloat())).roundToInt()) }
+                .fillMaxWidth()
+                .fillMaxHeight(visible)
+                .background(
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    RoundedCornerShape(3.dp)
+                )
+        )
+    }
+}
+
+/**
  * Popup submenu listing the models for one setting: the same radio rows, download
  * buttons and long-press delete as the model list itself, so the main screen stays
  * a quiet two-row summary.
  *
  * The body scrolls and is height-capped: a dialog measures its content
- * unconstrained, and an unbounded Column inside one overflows the screen.
+ * unconstrained, and an unbounded Column inside one overflows the screen. The
+ * scrollbar is deliberate — with five models (plus the "None" row for detection)
+ * the list is taller than the cap, and without a visible thumb the last row reads
+ * as the end of the list when it is simply off-screen, which is how people end up
+ * convinced a model they wanted does not exist.
  */
 @Composable
 private fun ModelPickerDialog(
@@ -1689,25 +1763,30 @@ private fun ModelPickerDialog(
     noneDescription: String? = null,
     onSelectNone: (() -> Unit)? = null,
 ) {
+    val scrollState = rememberScrollState()
     CompactAlertDialog(
         onDismissRequest = onDismiss,
         title = title,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     ) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 460.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            if (noneLabel != null && onSelectNone != null) {
-                RadioPreferenceRow(
-                    title = noneLabel,
-                    subtitle = noneDescription,
-                    selected = noneSelected,
-                    onClick = onSelectNone
-                )
+        Box(Modifier.heightIn(max = 460.dp)) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(scrollState)
+                    // Room for the thumb so it never sits on top of a row's text.
+                    .padding(end = 6.dp)
+            ) {
+                if (noneLabel != null && onSelectNone != null) {
+                    RadioPreferenceRow(
+                        title = noneLabel,
+                        subtitle = noneDescription,
+                        selected = noneSelected,
+                        onClick = onSelectNone
+                    )
+                }
+                rows.forEach { row -> row.Render() }
             }
-            rows.forEach { row -> row.Render() }
+            ModelListScrollbar(scrollState, Modifier.padding(end = 2.dp))
         }
     }
 }
@@ -1746,8 +1825,8 @@ private fun FuriganaBracketsDialog(
 }
 
 /**
- * A selectable OCR model row, held as data so the picker can sort it, mark the
- * recommended option and build its tags before rendering.
+ * A selectable OCR model row, held as data so the picker can sort it and build
+ * its tags before rendering.
  */
 private data class OcrModelRow(
     val id: String,
@@ -1758,7 +1837,11 @@ private data class OcrModelRow(
     val selected: Boolean,
     val warming: Boolean,
     val ready: Boolean,
-    val recommended: Boolean,
+    /**
+     * Which picker this row is in. Needed for the badges: `ppocrv6_manga` is the
+     * same id in both lists but is not badged the same way in both.
+     */
+    val role: ModelRole,
     val onSelect: () -> Unit,
     val onDownload: () -> Unit,
     val onRequestDelete: () -> Unit,
@@ -1767,15 +1850,10 @@ private data class OcrModelRow(
     val sortableUp: Boolean
         get() = status is ModelStatus.Installed || status is ModelStatus.Downloading
 
-    /**
-     * Tags shown under the description. Placeholder descriptor for now; the
-     * highlighted one marks the recommended model. Values are temporary and will
-     * be replaced with real capability tags later.
-     */
+    /** Badges for this model, straight from [ModelBadges] so they cannot drift. */
     val tags: List<ModelTag>
-        get() = buildList {
-            add(ModelTag("Temp"))
-            if (recommended) add(ModelTag("Recommended", TagStyle.HIGHLIGHTED))
+        get() = ModelBadges.badgesFor(role, id).map { badge ->
+            ModelTag(badge.label, toneToTagStyle(badge.tone))
         }
 
     @Composable
@@ -1794,6 +1872,16 @@ private data class OcrModelRow(
             onRequestDelete = onRequestDelete
         )
     }
+}
+
+/**
+ * Semantic badge tone to chip colour. The only place the two vocabularies meet;
+ * `when` is exhaustive so a new [ModelBadgeTone] cannot be forgotten silently.
+ */
+private fun toneToTagStyle(tone: ModelBadgeTone): TagStyle = when (tone) {
+    ModelBadgeTone.NEUTRAL -> TagStyle.DESCRIPTOR
+    ModelBadgeTone.EMPHASIS -> TagStyle.HIGHLIGHTED
+    ModelBadgeTone.CAUTION -> TagStyle.CAUTION
 }
 
 /**
@@ -1821,18 +1909,23 @@ private fun ModelOptionRow(
     onRequestDelete: () -> Unit,
 ) {
     val size = pack?.let { ModelRepository.formatBytes(it.sizeBytes) }
+    // Null for "installed but idle": the weights are there and nothing is wrong,
+    // which is all the user needs to know. The old text there was "Loads on first
+    // use", which described our internal warm-up policy rather than anything the
+    // reader could act on — and it sat on the row of every model not yet touched,
+    // so almost every row in the picker carried a line of noise.
     val statusLine = when (status) {
         is ModelStatus.Installed -> when {
             warming -> "Loading…"
             ready -> "Ready"
-            else -> "Loads on first use"
+            else -> null
         }
         is ModelStatus.Downloading ->
             "Downloading ${ModelRepository.formatBytes(status.bytes)} / $size"
         is ModelStatus.Failed -> "Download failed: ${status.message}"
         is ModelStatus.Absent -> "Not downloaded · $size"
     }
-    val detail = if (pack == null) subtitle else "$subtitle\n$statusLine"
+    val detail = if (pack == null || statusLine == null) subtitle else "$subtitle\n$statusLine"
     // Matches BasePreferenceRow's title inset, so tags line up with the name.
     val tagModifier = Modifier.padding(start = PreferenceTokens.HorizontalPadding)
 

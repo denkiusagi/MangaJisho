@@ -43,7 +43,8 @@ import java.util.Locale
  *
  * Only engines that cannot detect lines themselves use it: PP-OCRv6 Manga is a
  * det+rec pipeline, and Google Lens returns per-line geometry in its response,
- * so neither ever loads a detector — see [usesTextDetection].
+ * so neither ever loads a detector — see [usesTextDetection]. Hayai is the other
+ * kind of recogniser: no detector of its own, so it always runs behind this one.
  */
 class OcrEngineManager(
     context: Context,
@@ -57,6 +58,7 @@ class OcrEngineManager(
     val mangaEngine: MangaOcrEngine by lazy { MangaOcrEngine(appContext) }
     val baberuEngine: BaberuOcrEngine by lazy { BaberuOcrEngine(appContext) }
     val ppocrv6Engine: Ppocrv6MangaOcrEngine by lazy { Ppocrv6MangaOcrEngine(appContext) }
+    val hayaiEngine: HayaiOcrEngine by lazy { HayaiOcrEngine(appContext) }
     val lensEngine: LensOcrEngine by lazy { LensOcrEngine() }
 
     private val ppocrv5Detector: DbTextDetector by lazy {
@@ -69,11 +71,20 @@ class OcrEngineManager(
     private val _selected = MutableStateFlow(selectedId())
     val selected: StateFlow<String> = _selected.asStateFlow()
 
-    fun engines(): List<OcrEngine> = listOf(mangaEngine, baberuEngine, ppocrv6Engine, lensEngine)
+    /**
+     * All engines, in the order the Settings picker shows them.
+     *
+     * The order comes from [ModelBadges.recognitionOrder] rather than being
+     * written out here, so the list and the badges it renders from are one
+     * definition. Lens leads because it is the only model usable on a fresh
+     * install; the rest ascend by weight.
+     */
+    fun engines(): List<OcrEngine> = ModelBadges.recognitionOrder.map { engineById(it) }
 
     fun engineById(id: String): OcrEngine = when (id) {
         ENGINE_BABERU -> baberuEngine
         ENGINE_PPOCRV6 -> ppocrv6Engine
+        ENGINE_HAYAI -> hayaiEngine
         ENGINE_LENS -> lensEngine
         else -> mangaEngine
     }
@@ -84,6 +95,7 @@ class OcrEngineManager(
         val normalized = when (id) {
             ENGINE_BABERU -> ENGINE_BABERU
             ENGINE_PPOCRV6 -> ENGINE_PPOCRV6
+            ENGINE_HAYAI -> ENGINE_HAYAI
             ENGINE_LENS -> ENGINE_LENS
             else -> ENGINE_MANGA
         }
@@ -275,8 +287,8 @@ class OcrEngineManager(
      * Repairs the OCR configuration after a model pack is deleted, so the app is
      * never left pointing at a model that cannot run.
      *
-     * Engine: keep the current one if it survived, else the **recommended** engine
-     * (PP-OCRv6 Manga), else any other installed engine, else Google Lens.
+     * Engine: keep the current one if it survived, else an installed local engine
+     * (a recommended one first, see [chooseEngineAfterRemoval]), else Google Lens.
      *
      * Detector: keep the current one if it survived, else the **recommended**
      * detector, else **None**. It deliberately does *not* silently substitute a
@@ -579,6 +591,7 @@ class OcrEngineManager(
         const val ENGINE_MANGA = "manga_ocr"
         const val ENGINE_BABERU = "baberu"
         const val ENGINE_PPOCRV6 = "ppocrv6_manga"
+const val ENGINE_HAYAI = "hayai"
         const val ENGINE_LENS = "lens"
     }
 }
@@ -586,24 +599,44 @@ class OcrEngineManager(
 /**
  * Picks the engine to use after a model was deleted.
  *
- * Prefers [OcrEngineManager.ENGINE_PPOCRV6] (the "Recommended" tag in Settings)
- * whenever it survived the deletion, then any other still-downloaded engine, and
- * finally Google Lens, which needs no on-device weights. Keeping the current
- * engine when it is still usable means deleting an unrelated model never moves
- * the user's choice.
+ * Keeping the current engine when it is still usable means deleting an unrelated
+ * model never moves the user's choice. Otherwise, in order:
+ *
+ *  1. an installed local engine we recommend,
+ *  2. any other installed local engine, in [ModelBadges.recognitionOrder],
+ *  3. Google Lens, which needs no weights,
+ *  4. whatever is left, then Lens as an absolute floor.
+ *
+ * Local-before-cloud is not a preference, it is a correctness requirement:
+ * [availableEngineIds] filters [engines] and Lens is *always* available, so with
+ * Lens at the top of the list a bare `available.first()` returned Lens in almost
+ * every case. That would upload the user's screen to Google while a working local
+ * model sat right there — after deleting the recommended engine, which is exactly
+ * when the user still needs OCR to work.
+ *
+ * The recommendation list is read from [ModelBadges] rather than hardcoded, so the
+ * "Recommended" badge the picker renders and the model this lands on cannot
+ * disagree. They used to be separate `if` expressions over different ids.
  *
  * Pure so it can be unit-tested without a Context.
  */
 internal fun chooseEngineAfterRemoval(current: String, available: Set<String>): String = when {
     current in available -> current
-    OcrEngineManager.ENGINE_PPOCRV6 in available -> OcrEngineManager.ENGINE_PPOCRV6
-    OcrEngineManager.ENGINE_LENS in available -> OcrEngineManager.ENGINE_LENS
-    else -> available.firstOrNull() ?: OcrEngineManager.ENGINE_LENS
+    else -> {
+        // `available` arrives in `engines()` order, so preserving it preserves the
+        // picker's light-to-heavy ordering within each tier.
+        val local = available.filter { ModelCatalogue.pack(it) != null }
+        val recommendedLocal = ModelBadges.recommendedEngines.filter { it in local }
+        (recommendedLocal + local).firstOrNull()
+            ?: ModelBadges.recommendedEngines.firstOrNull { it in available }
+            ?: available.firstOrNull()
+            ?: OcrEngineManager.ENGINE_LENS
+    }
 }
 
 /**
  * Picks the line detector after a model was deleted: keep it if it survived, else
- * the recommended detector, else [OcrEngineManager.DETECTOR_NONE].
+ * [ModelBadges.RECOMMENDED_DETECTOR], else [OcrEngineManager.DETECTOR_NONE].
  *
  * Unlike the engine fallback this never substitutes a *different* real detector.
  * Switching someone onto PP-OCRv5 because PP-OCRv6 was deleted would silently
@@ -616,9 +649,7 @@ internal fun chooseDetectorAfterRemoval(
 ): String = when {
     current == OcrEngineManager.DETECTOR_NONE -> OcrEngineManager.DETECTOR_NONE
     isAvailable(current) -> current
-    isAvailable(OcrEngineManager.DETECTOR_PPOCRV6_MANGA) ->
-        OcrEngineManager.DETECTOR_PPOCRV6_MANGA
-
+    isAvailable(ModelBadges.RECOMMENDED_DETECTOR) -> ModelBadges.RECOMMENDED_DETECTOR
     else -> OcrEngineManager.DETECTOR_NONE
 }
 

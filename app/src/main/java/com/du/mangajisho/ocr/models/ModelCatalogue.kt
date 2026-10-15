@@ -51,6 +51,8 @@ data class ModelPack(
  * - `genshiai-daichi/baberu-ocr` @ d9cc1315 — Baberu OCR (ONNX, INT4/INT8)
  * - `Kellenok/PP-OCRv6_manga` @ ba1d479e — PP-OCRv6 manga det + rec
  * - `RapidAI/RapidOCR` @ v3.9.2 (ModelScope) — PP-OCRv5 line detector
+ * - `JustANormalTinkerer/hayai-ocr-v2-tflite` @ f73d1c1b — Hayai OCR v2.1
+ *   (LiteRT, dynamic int4), `litert_exports/dynamic_wi4`
  *
  * Baberu is pinned *before* upstream's v1.1 decoder retrain (cc74c997): the v1.1
  * `decoder_step_int8.onnx` is a different graph, and this app's I/O names and
@@ -66,6 +68,12 @@ object ModelCatalogue {
 
     private const val V6_REPO = "Kellenok/PP-OCRv6_manga"
     private const val V6_REV = "ba1d479e8a61a20e8318c9758c73fbbbd290b98d"
+
+    private const val HAYAI_REPO = "JustANormalTinkerer/hayai-ocr-v2-tflite"
+    private const val HAYAI_REV = "f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21"
+
+    /** Quantisation tier inside the Hayai repo. See the pack notes below. */
+    private const val HAYAI_TIER = "litert_exports/dynamic_wi4"
 
     private fun hf(repo: String, revision: String, path: String): String =
         "https://huggingface.co/$repo/resolve/$revision/$path"
@@ -198,6 +206,81 @@ object ModelCatalogue {
         assetPath = "ocr_det/ch_PP-OCRv5_mobile_det.onnx"
     )
 
+    // --- Hayai OCR v2.1 (JustANormalTinkerer/hayai-ocr-v2-tflite, Apache-2.0) ---
+    //
+    // SigLIP2 encoder + 12-layer causal decoder, split into three KV-cache graphs
+    // (encoder / prefill / decode). The graphs take their RoPE tables and position
+    // embeddings as inputs, so `position_base.npy` is part of the pack and is read
+    // at load time — the encoder output is wrong without it.
+    //
+    // `dynamic_wi4` is standard dynamic quantisation (int8 activations x int8
+    // weights), which is the tier LiteRT actually ships kernels for. The sibling
+    // `wi4` / `wi8_afp32` tiers are weight-only, produced by a custom quantiser, and
+    // are deliberately not used. The repo's README for this export is "not yet
+    // polished, but works", and it does not ship model.safetensors, so the revision
+    // pin plus these hashes are what stand behind the weights.
+
+    val HAYAI_ENCODER = ModelSpec(
+        id = "hayai_encoder",
+        fileName = "hayai_encoder_dynamic_wi4.tflite",
+        label = "Hayai OCR v2.1 encoder",
+        url = hf(HAYAI_REPO, HAYAI_REV, "$HAYAI_TIER/hayai_encoder_dynamic_wi4.tflite"),
+        sha256 = "c435262fad7f1747229f4db7e9cdb55b056ed875fc71c539c98f919aed669cb5",
+        sizeBytes = 44_375_232,
+        assetPath = "ocr_hayai/hayai_encoder_dynamic_wi4.tflite"
+    )
+
+    val HAYAI_PREFILL = ModelSpec(
+        id = "hayai_prefill",
+        fileName = "hayai_decoder_prefill_dynamic_wi4.tflite",
+        label = "Hayai OCR v2.1 decoder prefill",
+        url = hf(
+            HAYAI_REPO, HAYAI_REV,
+            "$HAYAI_TIER/hayai_decoder_prefill_dynamic_wi4.tflite"
+        ),
+        sha256 = "297c758cffcc22d36e0587660db26e7990fc37a2858b4b83280ae2b4eb273e55",
+        sizeBytes = 28_680_656,
+        assetPath = "ocr_hayai/hayai_decoder_prefill_dynamic_wi4.tflite"
+    )
+
+    val HAYAI_DECODE = ModelSpec(
+        id = "hayai_decode",
+        fileName = "hayai_decoder_decode_dynamic_wi4.tflite",
+        label = "Hayai OCR v2.1 decoder step",
+        url = hf(
+            HAYAI_REPO, HAYAI_REV,
+            "$HAYAI_TIER/hayai_decoder_decode_dynamic_wi4.tflite"
+        ),
+        sha256 = "7f73c1f11550fbb501db10b9a3d2f1f417afe3624dd48db6abdfe3c6a1242321",
+        sizeBytes = 28_244_048,
+        assetPath = "ocr_hayai/hayai_decoder_decode_dynamic_wi4.tflite"
+    )
+
+    /**
+     * The 16x16x768 SigLIP2 position grid the encoder resamples to each crop's patch
+     * layout. Model file, not a build artefact: without it the encoder gets zeros
+     * where it expects positional structure.
+     */
+    val HAYAI_POSITION_BASE = ModelSpec(
+        id = "hayai_position_base",
+        fileName = "position_base.npy",
+        label = "Hayai OCR position-embedding grid",
+        url = hf(HAYAI_REPO, HAYAI_REV, "$HAYAI_TIER/position_base.npy"),
+        sha256 = "86b9f944334a3c6227c2898daecb90a521753aa1bdbac620b66027e54b0fcf4b",
+        sizeBytes = 786_560,
+        assetPath = "ocr_hayai/position_base.npy"
+    )
+
+    val HAYAI_TOKENIZER = ModelSpec(
+        id = "hayai_tokenizer",
+        fileName = "tokenizer.json",
+        label = "Hayai OCR vocabulary",
+        url = hf(HAYAI_REPO, HAYAI_REV, "$HAYAI_TIER/tokenizer.json"),
+        sha256 = "f8a0a909c628a684fe463094614e236a8b1d3609e7770f77e7beafaf1056bf13",
+        sizeBytes = 1_247_253,
+        assetPath = "ocr_hayai/tokenizer.json"
+    )
+
     val MANGA_OCR = ModelPack(
         id = OcrEngineManager.ENGINE_MANGA,
         title = "Manga OCR Lite",
@@ -234,8 +317,31 @@ object ModelCatalogue {
         specs = listOf(V5_DETECTOR)
     )
 
+    /**
+     * Hayai OCR v2.1: a SigLIP2 encoder plus a 12-layer causal decoder (155M), the
+     * most accurate of the bundled recognisers on manga text (3.2% CER / 79.7% exact
+     * match on JMangaBench_Mixed, against 4.6% for Baberu and 4.7% for Manga OCR).
+     *
+     * The accuracy is bought with speed and size: ~0.6 s per detected line on a
+     * mid-range phone (the fastest of the local engines is roughly 10x quicker) and
+     * the second largest download here. It is a **recogniser only** — no detector —
+     * so it needs line detection on, and it cannot do furigana cleanup. It also
+     * always emits *something*: a blank crop comes back as a plausible sentence, so
+     * "no text" is decided by the detector.
+     */
+    val HAYAI = ModelPack(
+        id = OcrEngineManager.ENGINE_HAYAI,
+        title = "Hayai OCR v2.1",
+        description = "SigLIP2 encoder + transformer decoder (155M, INT4 LiteRT). " +
+            "The most accurate on manga crops, and the slowest - about 0.6s per line. " +
+            "Needs line detection.",
+        specs = listOf(
+            HAYAI_ENCODER, HAYAI_PREFILL, HAYAI_DECODE, HAYAI_POSITION_BASE, HAYAI_TOKENIZER
+        )
+    )
+
     /** Every downloadable pack, in the order the Settings screens list them. */
-    val packs: List<ModelPack> = listOf(MANGA_OCR, BABERU, PPOCRV6_MANGA, PPOCRV5)
+    val packs: List<ModelPack> = listOf(MANGA_OCR, BABERU, PPOCRV6_MANGA, HAYAI, PPOCRV5)
 
     /** All distinct specs across all packs (the PP-OCRv6 detector is shared). */
     val allSpecs: List<ModelSpec> = packs.flatMap { it.specs }.distinctBy { it.id }

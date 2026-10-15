@@ -128,12 +128,39 @@ class ModelCatalogueTest {
             "baberu_step" to 33_929_034L,
             "ppocrv6_detector" to 1_816_954L,
             "ppocrv6_recognizer" to 10_632_516L,
-            "ppocrv5_detector" to 4_819_576L
+            "ppocrv5_detector" to 4_819_576L,
+            "hayai_encoder" to 44_375_232L,
+            "hayai_prefill" to 28_680_656L,
+            "hayai_decode" to 28_244_048L,
+            "hayai_position_base" to 786_560L,
+            "hayai_tokenizer" to 1_247_253L
         )
         for ((id, size) in expected) {
             val spec: ModelSpec = ModelCatalogue.spec(id) ?: error("missing spec $id")
             assertEquals(id, size, spec.sizeBytes)
         }
+    }
+
+    @Test
+    fun `hayai uses the standard dynamic quant tier, not the weight-only one`() {
+        // The repo also ships wi4 / wi8_afp32 tiers produced by a custom quantiser;
+        // only dynamic_wi4 / dynamic_wi8 are ordinary dynamic quant, which is what
+        // LiteRT actually has kernels for.
+        val pack = ModelCatalogue.HAYAI
+        assertEquals("hayai", pack.id)
+        for (spec in pack.specs) {
+            assertTrue(
+                "${spec.id} must come from the dynamic_wi4 tier: ${spec.url}",
+                spec.url.contains("/litert_exports/dynamic_wi4/")
+            )
+            assertTrue(
+                "${spec.id} must not reference a weight-only tier: ${spec.url}",
+                !spec.url.contains("/wi4/") && !spec.url.contains("/wi8_afp32/")
+            )
+        }
+        // The encoder needs its position grid and a vocabulary to produce text at all.
+        assertTrue(pack.specs.any { it.id == "hayai_position_base" })
+        assertTrue(pack.specs.any { it.id == "hayai_tokenizer" })
     }
 
     @Test

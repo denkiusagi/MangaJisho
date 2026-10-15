@@ -72,11 +72,24 @@ class ModelsMissingException(
  *
  * A file that is already installed is never overwritten, which is what lets the
  * bundled copy act as a plain fallback without clobbering a user's own download.
+ *
+ * @param rootOverride directory to keep packs in, instead of `filesDir/models`.
+ *   Only tests pass this. It exists so a test that has to exercise "the model is
+ *   gone" can create and delete packs somewhere disposable, rather than in the
+ *   user's real model directory — the earlier version of `OcrSelectionReconcileTest`
+ *   faked packs in place and its teardown deleted every pack, which silently wiped
+ *   ~250 MB of real weights off the device it ran on.
  */
-class ModelRepository(context: Context) {
+class ModelRepository(
+    context: Context,
+    rootOverride: File? = null
+) {
 
     private val appContext = context.applicationContext
-    private val root = File(appContext.filesDir, DIR_NAME)
+    private val root = rootOverride ?: File(appContext.filesDir, DIR_NAME)
+
+    /** Directory this repository reads and writes packs in. */
+    val rootDirectory: File get() = root
 
     private val states = MutableStateFlow<Map<String, ModelStatus>>(emptyMap())
     private val locks = HashMap<String, Mutex>()
@@ -123,7 +136,10 @@ class ModelRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
-        migrateLegacyLayout()
+        // Only for the real model directory: the legacy-layout migration deletes
+        // pre-download directories in `filesDir`, which has nothing to do with a
+        // scratch root a test passes in.
+        if (rootOverride == null) migrateLegacyLayout()
     }
 
     /**

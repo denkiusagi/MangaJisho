@@ -299,8 +299,11 @@ fun RadioPreferenceRow(
     )
 }
 
-/** Visual weight of a [ModelTag]: a muted descriptor or a bright highlight. */
-enum class TagStyle { DESCRIPTOR, HIGHLIGHTED }
+/**
+ * Visual weight of a [ModelTag]: a muted descriptor, a bright highlight, or a
+ * caution colour.
+ */
+enum class TagStyle { DESCRIPTOR, HIGHLIGHTED, CAUTION }
 
 /**
  * A small label attached to a model (e.g. a capability or "Recommended"). Kept as
@@ -315,8 +318,11 @@ data class ModelTag(
  * Tiny, icon-free chip for one [ModelTag]. Colours come from the theme in both
  * light and dark: descriptors use `surfaceContainerHighest`, which is one step
  * away from the dialog's `surfaceContainerHigh` background in every scheme (so
- * it stays visible instead of blending), and highlights use the brighter
- * `primaryContainer` (e.g. the "Recommended" marker).
+ * it stays visible instead of blending), highlights use the brighter
+ * `primaryContainer` (e.g. the "Recommended" marker), and cautions use
+ * `tertiaryContainer` ("Heavy"), which reads as a warning without resorting to
+ * red — red on a row the user can still pick is an error message, and these are
+ * not errors.
  */
 @Composable
 fun ModelTagChip(
@@ -329,6 +335,8 @@ fun ModelTagChip(
                 MaterialTheme.colorScheme.onSurfaceVariant
         TagStyle.HIGHLIGHTED ->
             MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        TagStyle.CAUTION ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
     }
     Surface(
         modifier = modifier,

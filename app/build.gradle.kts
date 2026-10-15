@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// OCR model weights (~152 MB) normally live outside the APK and are downloaded
+// OCR model weights (~251 MB) normally live outside the APK and are downloaded
 // on demand (see ModelRepository). A dev build can instead package them from
 // src/models/assets so nothing has to be downloaded while testing:
 //
@@ -11,7 +11,7 @@ plugins {
 //   .\gradlew.bat assembleDebug -PmjBundleModels=false   (download-only, small APK)
 //
 // The release build type always unbundles them, so a shipping APK can never
-// accidentally carry 152 MB of weights.
+// accidentally carry 251 MB of weights.
 val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
 
 android {

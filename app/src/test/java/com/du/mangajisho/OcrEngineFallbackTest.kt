@@ -17,6 +17,7 @@ class OcrEngineFallbackTest {
     private val manga = OcrEngineManager.ENGINE_MANGA
     private val baberu = OcrEngineManager.ENGINE_BABERU
     private val ppocrv6 = OcrEngineManager.ENGINE_PPOCRV6
+    private val hayai = OcrEngineManager.ENGINE_HAYAI
     private val lens = OcrEngineManager.ENGINE_LENS
 
     @Test
@@ -28,14 +29,24 @@ class OcrEngineFallbackTest {
 
     @Test
     fun `falls back to the recommended engine when it is available`() {
-        assertEquals(ppocrv6, chooseEngineAfterRemoval(baberu, setOf(manga, ppocrv6, lens)))
+        // Manga OCR Lite was deleted. Hayai is recommended, and beats Baberu
+        // even though it is second in availability order.
+        assertEquals(hayai, chooseEngineAfterRemoval(manga, setOf(baberu, hayai)))
     }
 
     @Test
     fun `prefers the recommended engine over other local engines`() {
-        // Baberu was deleted; Manga OCR Lite and PP-OCRv6 are both available.
-        // Availability order must not decide it.
-        assertEquals(ppocrv6, chooseEngineAfterRemoval(baberu, setOf(manga, ppocrv6)))
+        // Hayai was deleted; Manga OCR Lite, Baberu and PP-OCRv6 are also available.
+        // Availability order must not decide it — Hayai comes last and wins.
+        assertEquals(hayai, chooseEngineAfterRemoval(manga, setOf(baberu, ppocrv6, hayai)))
+    }
+
+    @Test
+    fun `falls back to the first local engine when none is recommended`() {
+        // Hayai is gone and Lens is the only other recommended model, so any local
+        // model beats Lens, and availability order breaks the tie.
+        assertEquals(manga, chooseEngineAfterRemoval(hayai, setOf(manga, ppocrv6, lens)))
+        assertEquals(ppocrv6, chooseEngineAfterRemoval(hayai, setOf(ppocrv6, manga, lens)))
     }
 
     @Test
