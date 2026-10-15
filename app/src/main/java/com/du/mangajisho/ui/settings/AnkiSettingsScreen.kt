@@ -1,5 +1,6 @@
 package com.du.mangajisho.ui.settings
 
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -80,6 +81,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -133,7 +135,9 @@ import com.du.mangajisho.ui.settings.widgets.PreferenceGroupSpacer
 import com.du.mangajisho.ui.settings.widgets.RadioPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import com.du.mangajisho.ui.settings.widgets.secondaryItemAlpha
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -163,15 +167,27 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     var listsLoading by remember { mutableStateOf(false) }
     var listsError by remember { mutableStateOf<String?>(null) }
 
-    fun refreshLists() {
-        scope.launch {
-            listsLoading = true
-            listsError = null
+    var listsJob by remember { mutableStateOf<Job?>(null) }
+
+    fun refreshLists(force: Boolean = false) {
+        // Paint instantly from the last fetch so re-opening never flashes an
+        // empty picker, then refresh in the background.
+        manager.cachedDeckAndModelLists()?.let { (cachedDecks, cachedModels) ->
+            decks = cachedDecks
+            models = cachedModels
+        }
+        listsJob?.cancel()
+        listsJob = scope.launch {
+            listsLoading = decks == null
             try {
-                decks = manager.getDecks()
-                models = manager.getModels()
+                val (fetchedDecks, fetchedModels) = manager.deckAndModelLists(force)
+                decks = fetchedDecks
+                models = fetchedModels
+                listsError = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                listsError = e.message
+                if (decks == null) listsError = e.message
             } finally {
                 listsLoading = false
             }
@@ -246,8 +262,9 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     var showPreviewFields by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showPreviewFields) { showPreviewFields = false }
 
-    // Decks/models always refresh when this page opens and whenever the
-    // backend switches (each backend has its own deck/model space).
+    // Decks/models refresh when this page opens and whenever the backend
+    // switches (each backend has its own deck/model space). Cached results
+    // paint instantly; the fetch itself is off the UI thread and cancellable.
     LaunchedEffect(settings.backend) { refreshLists() }
 
     val subScreen = when {
@@ -286,7 +303,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 selected = settings.backend == value,
                                 onClick = { update(settings.copy(backend = value)) },
                                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.backend == value) {} }
+                                icon = {}
                             ) {
                                 Text(label, maxLines = 1)
                             }
@@ -429,7 +446,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 selected = settings.duplicateScope == value,
                                 onClick = { update(settings.copy(duplicateScope = value)) },
                                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.duplicateScope == value) {} }
+                                icon = {}
                             ) {
                                 Text(label, maxLines = 1)
                             }
@@ -448,7 +465,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 selected = settings.duplicateBehavior == value,
                                 onClick = { update(settings.copy(duplicateBehavior = value)) },
                                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.duplicateBehavior == value) {} }
+                                icon = {}
                             ) {
                                 Text(label, maxLines = 1)
                             }
@@ -493,7 +510,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 selected = settings.displayTagsAndFlags == value,
                                 onClick = { update(settings.copy(displayTagsAndFlags = value)) },
                                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.displayTagsAndFlags == value) {} }
+                                icon = {}
                             ) {
                                 Text(label, maxLines = 1)
                             }
@@ -526,7 +543,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                                 selected = settings.noteGuiMode == value,
                                 onClick = { update(settings.copy(noteGuiMode = value)) },
                                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = { SegmentedButtonDefaults.Icon(settings.noteGuiMode == value) {} }
+                                icon = {}
                             ) {
                                 Text(label)
                             }
@@ -603,7 +620,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     listsLoading = listsLoading,
                     listsError = listsError,
                     onUpdate = ::update,
-                    onRefreshLists = ::refreshLists,
+                    onRefreshLists = { refreshLists(force = true) },
                     onRefreshFields = ::refreshFields,
                     onBack = { showCardSetup = false }
                 )
@@ -671,7 +688,7 @@ private fun ScreenshotScreen(
                             selected = settings.screenshotFormat == value,
                             onClick = { onUpdate(settings.copy(screenshotFormat = value)) },
                             shape = SegmentedButtonDefaults.itemShape(index, 2),
-                            icon = { SegmentedButtonDefaults.Icon(settings.screenshotFormat == value) {} }
+                            icon = {}
                         ) {
                             Text(value)
                         }
@@ -2374,6 +2391,30 @@ private fun NamePicker(
 }
 
 /**
+ * AnkiDroid access state, always probed off the main thread: the checks hit
+ * `PackageManager` and `ContentResolver.persistedUriPermissions`, both binder
+ * round-trips into `system_server`, and doing four of them inline during
+ * composition was a measurable part of the Settings → Anki stutter.
+ */
+private data class AnkiDroidAccessState(
+    val installed: Boolean = false,
+    val granted: Boolean = false,
+    val mediaGranted: Boolean = false,
+    val safGranted: Boolean = false
+)
+
+private fun probeAnkiDroidAccess(context: Context): AnkiDroidAccessState {
+    if (!AnkiDroidBackend.isAnkiDroidInstalled(context)) return AnkiDroidAccessState()
+    val safGranted = AnkiDroidMediaAccess.isGranted(context)
+    return AnkiDroidAccessState(
+        installed = true,
+        granted = AnkiDroidBackend.hasReadWritePermission(context),
+        mediaGranted = AnkiDroidBackend.canReadExternalMedia(context),
+        safGranted = safGranted
+    )
+}
+
+/**
  * AnkiDroid access status + runtime permission request. The flashcard
  * provider needs `READ_WRITE_DATABASE` (runtime-granted on M+) and the user
  * must enable Settings → Advanced → AnkiDroid API inside AnkiDroid itself.
@@ -2391,22 +2432,16 @@ private fun AnkiDroidAccessRow() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val installed = remember(refreshTick) {
-        refreshTick
-        AnkiDroidBackend.isAnkiDroidInstalled(context)
+    val access by produceState<AnkiDroidAccessState?>(null, refreshTick) {
+        value = withContext(Dispatchers.IO) { probeAnkiDroidAccess(context) }
     }
-    val granted = remember(refreshTick) {
-        refreshTick
-        installed && AnkiDroidBackend.hasReadWritePermission(context)
-    }
-    val mediaGranted = remember(refreshTick) {
-        refreshTick
-        installed && AnkiDroidBackend.canReadExternalMedia(context)
-    }
-    val safGranted = remember(refreshTick) {
-        refreshTick
-        installed && AnkiDroidMediaAccess.isGranted(context)
-    }
+    // Render nothing until the (off-thread) probe lands, so a first frame never
+    // flashes "AnkiDroid is not installed".
+    val state = access ?: return
+    val installed = state.installed
+    val granted = state.granted
+    val mediaGranted = state.mediaGranted
+    val safGranted = state.safGranted
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {

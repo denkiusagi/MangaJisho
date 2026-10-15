@@ -44,7 +44,14 @@ fun resolveDictionaryPageTheme(
             (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
     }
-    val scheme = appColorScheme(appearance.appTheme, dark, appearance.amoled, context)
+    val scheme = appColorScheme(
+        appTheme = appearance.appTheme,
+        isDark = dark,
+        amoled = appearance.amoled,
+        context = context,
+        customSeed = appearance.customColor,
+        customStyle = appearance.customThemeStyle,
+    )
     val background = if (useAppBackground) {
         scheme.background
     } else if (dark) {

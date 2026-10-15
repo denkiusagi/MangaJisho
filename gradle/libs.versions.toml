@@ -17,6 +17,15 @@ litert = "2.2.0"
 onnxruntime = "1.30.0"
 appcompat = "1.7.0"
 codeview = "1.3.9"
+# Material Design 3 dynamic-color generation from a seed colour, for the
+# Custom theme (Settings -> Appearance). Pure Kotlin `material-color-utilities`
+# only - the `material-kolor` Compose wrapper would drag in the JetBrains
+# Compose Multiplatform artifacts and bump the Compose version past the BOM.
+materialColorUtilities = "3.0.1"
+# HSV colour wheel/slider used by the custom-theme seed picker. 1.1.2 is the
+# last release built against a Kotlin/Compose version this project's toolchain
+# (Kotlin 2.2.10, Compose BOM 2026.02.01) can consume.
+colorpickerCompose = "1.1.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -51,6 +60,8 @@ onnxruntime = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android
 # scoped theme that satisfies its AppCompat-theme check.
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 codeview = { group = "io.github.amrdeveloper", name = "codeview", version.ref = "codeview" }
+material-color-utilities = { group = "com.materialkolor", name = "material-color-utilities", version.ref = "materialColorUtilities" }
+colorpicker-compose = { group = "com.github.skydoves", name = "colorpicker-compose", version.ref = "colorpickerCompose" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

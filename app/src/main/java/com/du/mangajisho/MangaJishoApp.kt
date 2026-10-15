@@ -72,6 +72,10 @@ class MangaJishoApp : Application() {
         // engine (it used to happen only on an engine's first initialise, which
         // left every unused pack looking undownloaded).
         modelRepository.preinstallBundledModels()
+
+        // Parse the Anki settings and wire the singleton off the main thread so
+        // the first visit to Settings → Anki does not pay for it mid-composition.
+        Thread({ ankiManager }, "mj-anki-warmup").apply { isDaemon = true }.start()
     }
 
     companion object {

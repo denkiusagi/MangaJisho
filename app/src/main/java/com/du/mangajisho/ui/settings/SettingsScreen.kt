@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
@@ -206,6 +207,11 @@ private enum class SettingsCategory(
         "Read the manga and chapter from reader apps",
         Icons.Filled.Extension
     ),
+    ABOUT(
+        "About",
+        "App version and open-source licenses",
+        Icons.Filled.Info
+    ),
     // Debug-only: hidden from the list in non-debuggable builds.
     DEBUG(
         "Debug",
@@ -267,6 +273,7 @@ fun SettingsScreen(
             SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
             SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
             SettingsCategory.INTEGRATIONS -> IntegrationsScreen(onBack = goBack)
+            SettingsCategory.ABOUT -> AboutSettingsScreen(onBack = goBack)
             // Unreachable in release builds (no entry shown); fall back to root.
             SettingsCategory.DEBUG -> if (debuggable) {
                 DebugSettingsScreen(onBack = goBack)
@@ -1284,7 +1291,7 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                                 index = index,
                                 count = options.size
                             ),
-                            icon = { SegmentedButtonDefaults.Icon(active = popupStyle == value) {} }
+                            icon = {}
                         ) {
                             Text(labels.first)
                         }
@@ -2107,7 +2114,7 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                                 index = index,
                                 count = handleShapes.size
                             ),
-                            icon = { SegmentedButtonDefaults.Icon(active = tabShape == shape) {} }
+                            icon = {}
                         ) {
                             Text(
                                 when (shape) {
@@ -2568,21 +2575,10 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
             contentPadding = PaddingValues(bottom = 16.dp),
             userScrollEnabled = !dragging
         ) {
-            item(key = "about") {
-                PreferenceGroupHeader(
-                    title = "Pronunciation audio",
-                    subtitle = "Higher up means higher priority. The play button and Anki {audio} use the first source with a recording."
-                )
-                InfoPreferenceRow(
-                    "Word recordings via Jotoba (jotoba.de), which re-hosts WaniKani " +
-                        "(CC BY-SA 4.0) and KanjiAlive (CC BY 4.0) audio."
-                )
-                PreferenceGroupSpacer()
-            }
             item(key = "priority-header") {
                 PreferenceGroupHeader(
-                    title = "Priority (top = highest)",
-                    subtitle = "Drag the dotted handle to reorder"
+                    title = "Audio Sources",
+                    subtitle = "Higher sources have priority"
                 )
             }
             items(localOrder, key = { it.type.id }) { source ->

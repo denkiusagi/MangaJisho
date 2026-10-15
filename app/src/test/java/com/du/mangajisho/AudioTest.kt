@@ -104,102 +104,6 @@ class AudioTest {
         assertNull(AudioDownloader.parseJishoAudio("<div>no audio</div>", "猫", "ねこ", "https://jisho.org/"))
     }
 
-    // ---- Wikimedia Commons ----
-
-    @Test
-    fun linguaLibreSearchTargetsJpnCategory() {
-        val url = AudioDownloader.linguaLibreSearchUrl("ねこ")
-        assertTrue(url.startsWith("https://commons.wikimedia.org/w/api.php"))
-        assertTrue(url.contains("Lingua_Libre_pronunciation-jpn"))
-        assertTrue(url.contains(".wav"))
-    }
-
-    @Test
-    fun wiktionarySearchTargetsJaOgg() {
-        val url = AudioDownloader.wiktionarySearchUrl("ねこ")
-        assertTrue(url.startsWith("https://commons.wikimedia.org/w/api.php"))
-        assertTrue(url.contains(".ogg"))
-    }
-
-    @Test
-    fun linguaLibreFilenameValidation() {
-        assertTrue(
-            AudioDownloader.isValidLinguaLibreFile(
-                "File:LL-Q5287 (jpn)-User123-ねこ.wav", "User123", "ねこ"
-            )
-        )
-        assertFalse(
-            AudioDownloader.isValidLinguaLibreFile(
-                "File:LL-Q5287 (jpn)-User123-ねこ.wav", "Other", "ねこ"
-            )
-        )
-        assertFalse(
-            AudioDownloader.isValidLinguaLibreFile(
-                "File:LL-Q5287 (fra)-User123-ねこ.wav", "User123", "ねこ"
-            )
-        )
-    }
-
-    @Test
-    fun wiktionaryFilenameValidation() {
-        assertTrue(AudioDownloader.isValidWiktionaryFile("File:Ja-ねこ.ogg", "ねこ"))
-        assertTrue(AudioDownloader.isValidWiktionaryFile("File:Ja-US-ねこ1.ogg", "ねこ"))
-        assertFalse(AudioDownloader.isValidWiktionaryFile("File:Ja-いぬ.ogg", "ねこ"))
-        assertFalse(AudioDownloader.isValidWiktionaryFile("File:En-ねこ.ogg", "ねこ"))
-    }
-
-    @Test
-    fun wiktionaryDisplayNamePortsRegion() {
-        // Region code becomes a parenthesised display name (Yomitan parity).
-        val named = AudioDownloader.wiktionaryDisplayName("File:Ja-US-ねこ.ogg", "ねこ", "SomeUser")
-        assertNotNull(named)
-        assertTrue(named!!.contains("SomeUser"))
-        assertEquals("SomeUser", AudioDownloader.wiktionaryDisplayName("File:Ja-ねこ.ogg", "ねこ", "SomeUser"))
-        assertNull(AudioDownloader.wiktionaryDisplayName("File:Ja-いぬ.ogg", "ねこ", "SomeUser"))
-    }
-
-    @Test
-    fun commonsSearchParsesTitles() {
-        val json = """{"query":{"search":[{"title":"File:Ja-ねこ.ogg"},{"title":"File:Ja-いぬ.ogg"}]}}"""
-        assertEquals(
-            listOf("File:Ja-ねこ.ogg", "File:Ja-いぬ.ogg"),
-            AudioDownloader.parseCommonsSearch(json)
-        )
-        assertTrue(AudioDownloader.parseCommonsSearch("not json").isEmpty())
-    }
-
-    @Test
-    fun commonsFileInfoParsesBatchedTitles() {
-        val json = """{"query":{"pages":{
-            "1":{"title":"File:Ja-ねこ.ogg","imageinfo":[{"url":"https://u/x.ogg","user":"A"}]},
-            "2":{"title":"File:Ja-いぬ.ogg","imageinfo":[{"url":"https://u/y.ogg","user":"B"}]},
-            "3":{"title":"File:Missing.ogg","missing":""}
-        }}}"""
-        val infos = AudioDownloader.parseCommonsFileInfos(json)
-        assertEquals(2, infos.size)
-        assertEquals("https://u/x.ogg" to "A", infos["File:Ja-ねこ.ogg"])
-        assertEquals("https://u/y.ogg" to "B", infos["File:Ja-いぬ.ogg"])
-    }
-
-    @Test
-    fun commonsSearchLimitsResults() {
-        assertTrue(AudioDownloader.linguaLibreSearchUrl("x").contains("srlimit=20"))
-        assertTrue(AudioDownloader.wiktionarySearchUrl("x").contains("srlimit=20"))
-        val batch = AudioDownloader.commonsFileInfoUrl(listOf("File:A", "File:B"))
-        assertTrue(batch.contains("prop=imageinfo"))
-        assertTrue(batch.contains("%7C"))
-    }
-
-    @Test
-    fun commonsFileInfoParsesUrlAndUser() {
-        val json = """{"query":{"pages":{"123":{"title":"File:Ja-ねこ.ogg","imageinfo":[{"url":"https://upload.wikimedia.org/x.ogg","user":"SomeUser"}]}}}}"""
-        assertEquals(
-            "https://upload.wikimedia.org/x.ogg" to "SomeUser",
-            AudioDownloader.parseCommonsFileInfo(json)
-        )
-        assertNull(AudioDownloader.parseCommonsFileInfo("{}"))
-    }
-
     // ---- Button scheme ----
 
     @Test
@@ -265,9 +169,7 @@ class AudioTest {
             listOf(
                 AudioSourceType.JPOD101,
                 AudioSourceType.JISHO,
-                AudioSourceType.JOTOBA,
-                AudioSourceType.LINGUA_LIBRE,
-                AudioSourceType.WIKTIONARY
+                AudioSourceType.JOTOBA
             ),
             AudioSourceType.DEFAULT_ORDER
         )
@@ -494,11 +396,6 @@ class AudioTest {
 
     // ---- Per-source resolution (canned fetch, no network) ----
 
-    private fun commonsFetch(searchJson: String, fileJson: String): suspend (String) -> String =
-        { url ->
-            if ("prop=imageinfo" in url) fileJson else searchJson
-        }
-
     @Test
     fun jishoSourceResolvesSingleUrl() = runBlocking {
         val html = """<audio id="audio_猫:ねこ"><source src="//audio.jisho.org/x.mp3"></audio>"""
@@ -506,31 +403,6 @@ class AudioTest {
         assertEquals(listOf("https://audio.jisho.org/x.mp3"), infos.map { it.url })
         val miss = AudioDownloader.resolveSourceInfos("猫", "いぬ", AudioSourceType.JISHO, fetch = { html })
         assertTrue(miss.isEmpty())
-    }
-
-    @Test
-    fun linguaLibreSourceResolvesUploader() = runBlocking {
-        val search = """{"query":{"search":[{"title":"File:LL-Q5287 (jpn)-User123-ねこ.wav"}]}}"""
-        val file = """{"query":{"pages":{"1":{"title":"File:LL-Q5287 (jpn)-User123-ねこ.wav","imageinfo":[{"url":"https://upload.wikimedia.org/ねこ.wav","user":"User123"}]}}}}"""
-        val infos = AudioDownloader.resolveSourceInfos(
-            "ねこ", "ねこ", AudioSourceType.LINGUA_LIBRE, fetch = commonsFetch(search, file)
-        )
-        assertEquals(1, infos.size)
-        assertEquals("https://upload.wikimedia.org/ねこ.wav", infos[0].url)
-        assertEquals("User123", infos[0].name)
-    }
-
-    @Test
-    fun wiktionarySourceResolvesRegionName() = runBlocking {
-        val search = """{"query":{"search":[{"title":"File:Ja-US-ねこ.ogg"},{"title":"File:Ja-いぬ.ogg"}]}}"""
-        val file = """{"query":{"pages":{"1":{"title":"File:Ja-US-ねこ.ogg","imageinfo":[{"url":"https://upload.wikimedia.org/ねこ.ogg","user":"SomeUser"}]}}}}"""
-        val infos = AudioDownloader.resolveSourceInfos(
-            "ねこ", "ねこ", AudioSourceType.WIKTIONARY, fetch = commonsFetch(search, file)
-        )
-        // Only the ねこ file validates; the いぬ title is rejected.
-        assertEquals(1, infos.size)
-        assertEquals("https://upload.wikimedia.org/ねこ.ogg", infos[0].url)
-        assertTrue(infos[0].name!!.contains("SomeUser"))
     }
 
     // ---- Jotoba (keyless JSON API) ----
@@ -615,7 +487,7 @@ class AudioTest {
             "mangajisho_audio_jpod101_19700101_000000_000",
             audioBaseName("jpod101", 0L)
         )
-        assertTrue(audioBaseName("lingua-libre").startsWith("mangajisho_audio_lingua-libre_"))
+        assertTrue(audioBaseName("jisho").startsWith("mangajisho_audio_jisho_"))
     }
 
     // ---- Audio debug view ----

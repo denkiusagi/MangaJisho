@@ -97,6 +97,10 @@ dependencies {
     // appcompat theme it requires.
     implementation(libs.androidx.appcompat)
     implementation(libs.codeview)
+    // Custom theme (Settings -> Appearance): M3 scheme generation from a seed
+    // colour + the HSV picker used to choose that seed.
+    implementation(libs.material.color.utilities)
+    implementation(libs.colorpicker.compose)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests (shadows android.jar's stub so the

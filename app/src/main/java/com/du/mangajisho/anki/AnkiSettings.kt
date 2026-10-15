@@ -373,19 +373,32 @@ val tags = mutableListOf<String>()
          * When the primary is missing/corrupt but another copy is good, the
          * primary is repaired from that copy (self-healing) so a single bad
          * blob can never wipe decks/models/fields/templates.
+         *
+         * Slots are tried lazily and short-circuit on the first hit: the blob
+         * embeds the whole Handlebars template, so parsing it is not cheap, and
+         * eagerly reading both mirror files meant four disk reads plus up to
+         * five full parses even when the primary was perfectly fine. This runs
+         * on the caller's thread during construction, so it is the first thing
+         * that made opening Settings → Anki stutter.
          */
         fun load(prefs: SharedPreferences, mirrorFile: File? = null): AnkiSettings {
             val primary = prefs.getString(KEY_JSON, null)
-            val backup = prefs.getString(KEY_JSON_BACKUP, null)
-            val mirror = mirrorFile?.let { readFile(it) }
-            val mirrorBackup = mirrorFile?.let { readFile(File(it.parentFile, it.name + ".bak")) }
-            val candidates = listOf(primary, backup, mirror, mirrorBackup)
-            val chosen = candidates.firstOrNull { parseOrNull(it) != null } ?: return AnkiSettings()
-            if (chosen != primary) {
-                prefs.edit().putString(KEY_JSON, chosen).apply()
-                mirrorFile?.let { writeMirror(it, chosen) }
+            val candidates = sequenceOf(
+                { primary },
+                { prefs.getString(KEY_JSON_BACKUP, null) },
+                { mirrorFile?.let { readFile(it) } },
+                { mirrorFile?.let { readFile(File(it.parentFile, it.name + ".bak")) } }
+            )
+            for (candidate in candidates) {
+                val raw = candidate() ?: continue
+                val parsed = parseOrNull(raw) ?: continue
+                if (raw != primary) {
+                    prefs.edit().putString(KEY_JSON, raw).apply()
+                    mirrorFile?.let { writeMirror(it, raw) }
+                }
+                return parsed
             }
-            return fromJson(chosen)
+            return AnkiSettings()
         }
 
         private fun readFile(file: File): String? =

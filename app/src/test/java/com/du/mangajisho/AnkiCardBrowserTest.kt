@@ -97,7 +97,7 @@ class AnkiCardBrowserTest {
         val b = AnkiCardBrowser(
             settings = { settings },
             backendProvider = { backend },
-            localStore = store,
+            localStoreProvider = { store },
             pageSize = pageSize
         )
         return b to store

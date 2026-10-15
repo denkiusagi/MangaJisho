@@ -148,6 +148,74 @@ class DictionaryManager(
     @Volatile
     private var tagSnapshot: Map<String, Map<String, DictionaryTagInfo>> = emptyMap()
 
+    /**
+     * Parsed `index.json` title + `tag_bank_*.json` per source zip, keyed by
+     * absolute path and validated by the zip's size/mtime.
+     *
+     * A scan used to open every zip twice and re-parse every tag bank on every
+     * settings visit; Jitendex's tag banks are hundreds of KB of JSON, so that
+     * was real CPU stolen from the screen being opened. Nothing about a zip
+     * changes unless the file does, which the stamp catches.
+     */
+    private data class ZipMeta(val title: String?, val tags: Map<String, DictionaryTagInfo>)
+
+    private val zipMetaCache = HashMap<String, Pair<Long, ZipMeta>>()
+
+    /** Paths last registered with hoshidicts, so a no-op rebuild can be skipped. */
+    private var lastQueryTerms: List<String>? = null
+    private var lastQueryFreqs: List<String>? = null
+    private var lastQueryPitches: List<String>? = null
+
+    private fun zipMeta(zip: File): ZipMeta {
+        val key = zip.absolutePath
+        val stamp = (zip.lastModified() shl 20) xor zip.length()
+        synchronized(zipMetaCache) {
+            zipMetaCache[key]?.let { (cachedStamp, meta) -> if (cachedStamp == stamp) return meta }
+        }
+        val meta = parseZipMeta(zip)
+        synchronized(zipMetaCache) {
+            if (zipMetaCache.size > 64) zipMetaCache.clear()
+            zipMetaCache[key] = stamp to meta
+        }
+        return meta
+    }
+
+    private fun parseZipMeta(zip: File): ZipMeta = try {
+        ZipFile(zip).use { zf ->
+            // Some dictionaries nest banks under a subfolder; index.json is at root.
+            val title = zf.getEntry("index.json")?.let { entry ->
+                val content = zf.getInputStream(entry).bufferedReader().use { it.readText() }
+                JSONObject(content).optString("title").takeIf { it.isNotBlank() }
+            }
+            val tags = HashMap<String, DictionaryTagInfo>()
+            zf.entries().asSequence()
+                .filter { !it.isDirectory }
+                .filter {
+                    val base = it.name.substringAfterLast('/')
+                    base.startsWith("tag_bank_") && base.endsWith(".json")
+                }
+                .forEach { bank ->
+                    val content = zf.getInputStream(bank).bufferedReader().use { it.readText() }
+                    val arr = JSONArray(content)
+                    for (i in 0 until arr.length()) {
+                        val entry = arr.optJSONArray(i) ?: continue
+                        val name = entry.optString(0).takeIf { it.isNotEmpty() } ?: continue
+                        tags[name] = DictionaryTagInfo(
+                            name = name,
+                            category = entry.optString(1),
+                            order = entry.optInt(2),
+                            notes = entry.optString(3),
+                            score = entry.optInt(4)
+                        )
+                    }
+                }
+            ZipMeta(title, tags)
+        }
+    } catch (e: Exception) {
+        // A missing/invalid index.json or unreadable bank yields null/empty.
+        ZipMeta(null, emptyMap())
+    }
+
     /** Live import progress, or null when no import is running. */
     val importProgress: StateFlow<DictionaryImportProgress?> = _importProgress.asStateFlow()
 
@@ -619,55 +687,16 @@ class DictionaryManager(
     }
 
     /** Reads the dictionary title from a zip's `index.json` (null when invalid). */
-    private fun readIndexTitle(zip: File): String? {
-        return try {
-            ZipFile(zip).use { zf ->
-                // Some dictionaries nest banks under a subfolder; index.json is at root.
-                val entry = zf.getEntry("index.json") ?: return null
-                val content = zf.getInputStream(entry).bufferedReader().use { it.readText() }
-                JSONObject(content).optString("title").takeIf { it.isNotBlank() }
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
+    private fun readIndexTitle(zip: File): String? = zipMeta(zip).title
 
     /**
      * Parses a zip's `tag_bank_*.json` files into [tagSnapshot] under [title].
      * Entry format is Yomitan's `[name, category, order, notes, score]`.
      */
     private fun loadTagBanks(zip: File, title: String) {
-        try {
-            ZipFile(zip).use { zf ->
-                val banks = zf.entries().asSequence()
-                    .filter { !it.isDirectory }
-                    .filter {
-                        val base = it.name.substringAfterLast('/')
-                        base.startsWith("tag_bank_") && base.endsWith(".json")
-                    }
-                    .toList()
-                if (banks.isEmpty()) return
-                val tags = HashMap<String, DictionaryTagInfo>()
-                for (bank in banks) {
-                    val content = zf.getInputStream(bank).bufferedReader().use { it.readText() }
-                    val arr = JSONArray(content)
-                    for (i in 0 until arr.length()) {
-                        val entry = arr.optJSONArray(i) ?: continue
-                        val name = entry.optString(0).takeIf { it.isNotEmpty() } ?: continue
-                        tags[name] = DictionaryTagInfo(
-                            name = name,
-                            category = entry.optString(1),
-                            order = entry.optInt(2),
-                            notes = entry.optString(3),
-                            score = entry.optInt(4)
-                        )
-                    }
-                }
-                tagSnapshot = tagSnapshot + (title to tags)
-            }
-        } catch (e: Exception) {
-            // Tag metadata is best-effort; unknown tags render with defaults.
-        }
+        val tags = zipMeta(zip).tags
+        if (tags.isEmpty()) return
+        tagSnapshot = tagSnapshot + (title to tags)
     }
 
     /** Drops cached tag metadata for a removed dictionary title. */
@@ -705,12 +734,23 @@ class DictionaryManager(
                 DictionaryKind.PITCH -> pitchPaths.add(d.storagePath)
             }
         }
+        // Re-registering is a native call that re-opens the dictionaries. Every
+        // Settings visit triggers a scan and therefore a rebuild, even when
+        // nothing changed, so skip it when the enabled paths are identical —
+        // otherwise this competes with the screen the user just opened.
+        val terms = termPaths.toList()
+        val freqs = freqPaths.toList()
+        val pitches = pitchPaths.toList()
+        if (terms == lastQueryTerms && freqs == lastQueryFreqs && pitches == lastQueryPitches) return
         hoshi.rebuildQuery(
             session,
-            termPaths.toTypedArray(),
-            freqPaths.toTypedArray(),
-            pitchPaths.toTypedArray()
+            terms.toTypedArray(),
+            freqs.toTypedArray(),
+            pitches.toTypedArray()
         )
+        lastQueryTerms = terms
+        lastQueryFreqs = freqs
+        lastQueryPitches = pitches
     }
 
     /** Yomitan-style lookup (deinflection, substring scan). */

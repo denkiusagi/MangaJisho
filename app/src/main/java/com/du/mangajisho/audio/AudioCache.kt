@@ -15,7 +15,7 @@ import org.json.JSONObject
  *
  * - Resolved URLs (`resolved.json`): term+reading+source → URL list with a
  *   timestamp. Hits avoid the expensive step entirely (jisho HTML scrape,
- *   Commons search + file-info round-trips). Positive hits live
+ *   Jotoba search round-trips). Positive hits live
  *   [RESOLVED_TTL_MS]; confirmed misses (no audio anywhere) live
  *   [EMPTY_TTL_MS] so words without recordings don't hammer the APIs.
  * - Audio bytes (`<sha256(url)>.<ext>`): downloaded files shared by playback

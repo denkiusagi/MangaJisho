@@ -11,6 +11,8 @@ fun MangaJishoTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     appTheme: AppTheme = AppTheme.MONET,
     amoled: Boolean = false,
+    customColor: Int = DefaultCustomSeedColor,
+    customThemeStyle: CustomThemeStyle = CustomThemeStyle.TONAL_SPOT,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeMode) {
@@ -19,8 +21,8 @@ fun MangaJishoTheme(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
     val context = LocalContext.current
-    val colorScheme = remember(appTheme, darkTheme, amoled) {
-        appColorScheme(appTheme, darkTheme, amoled, context)
+    val colorScheme = remember(appTheme, darkTheme, amoled, customColor, customThemeStyle) {
+        appColorScheme(appTheme, darkTheme, amoled, context, customColor, customThemeStyle)
     }
 
     MaterialTheme(

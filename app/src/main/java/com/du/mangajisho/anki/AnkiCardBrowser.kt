@@ -31,9 +31,15 @@ import org.json.JSONObject
 class AnkiCardBrowser(
     private val settings: () -> AnkiSettings,
     private val backendProvider: suspend () -> AnkiBackend,
-    private val localStore: AnkiCardStore,
+    /**
+     * Resolved lazily: the local store parses the whole card history in its
+     * constructor, and the Anki tab is the only thing that needs it, so taking
+     * the instance eagerly would make opening Settings → Anki pay for it.
+     */
+    private val localStoreProvider: () -> AnkiCardStore,
     private val pageSize: Int = DEFAULT_PAGE_SIZE
 ) {
+    private val localStore: AnkiCardStore get() = localStoreProvider()
     private val _cards = MutableStateFlow<List<AnkiCardRecord>>(emptyList())
     val cards: StateFlow<List<AnkiCardRecord>> = _cards.asStateFlow()
 

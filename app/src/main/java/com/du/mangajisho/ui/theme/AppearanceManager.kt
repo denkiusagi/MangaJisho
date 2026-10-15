@@ -17,6 +17,10 @@ enum class ScreenTransition(val displayName: String) {
 data class AppearanceState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appTheme: AppTheme = AppTheme.MONET,
+    /** Seed colour (ARGB) for [AppTheme.CUSTOM]. */
+    val customColor: Int = DefaultCustomSeedColor,
+    /** Palette style used to generate [AppTheme.CUSTOM]'s scheme. */
+    val customThemeStyle: CustomThemeStyle = CustomThemeStyle.TONAL_SPOT,
     val amoled: Boolean = false,
     /** Search tab: paint the app theme background instead of the dictionary's. */
     val mainUseAppBackground: Boolean = true,
@@ -42,6 +46,11 @@ class AppearanceManager(private val prefs: SharedPreferences) {
     private fun load(): AppearanceState = AppearanceState(
         themeMode = enumOrDefault(prefs.getString(KEY_THEME_MODE, null), ThemeMode.SYSTEM),
         appTheme = enumOrDefault(prefs.getString(KEY_APP_THEME, null), AppTheme.MONET),
+        customColor = prefs.getInt(KEY_CUSTOM_COLOR, DefaultCustomSeedColor),
+        customThemeStyle = enumOrDefault(
+            prefs.getString(KEY_CUSTOM_STYLE, null),
+            CustomThemeStyle.TONAL_SPOT,
+        ),
         amoled = prefs.getBoolean(KEY_AMOLED, false),
         mainUseAppBackground = prefs.getBoolean(KEY_MAIN_APP_BACKGROUND, true),
         popupUseAppBackground = prefs.getBoolean(KEY_POPUP_APP_BACKGROUND, true),
@@ -63,6 +72,16 @@ class AppearanceManager(private val prefs: SharedPreferences) {
     fun setAppTheme(theme: AppTheme) {
         prefs.edit().putString(KEY_APP_THEME, theme.name).apply()
         _state.value = _state.value.copy(appTheme = theme)
+    }
+
+    fun setCustomColor(argb: Int) {
+        prefs.edit().putInt(KEY_CUSTOM_COLOR, argb).apply()
+        _state.value = _state.value.copy(customColor = argb)
+    }
+
+    fun setCustomThemeStyle(style: CustomThemeStyle) {
+        prefs.edit().putString(KEY_CUSTOM_STYLE, style.name).apply()
+        _state.value = _state.value.copy(customThemeStyle = style)
     }
 
     fun setAmoled(enabled: Boolean) {
@@ -102,6 +121,8 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         const val PREFS_NAME = "mangajisho_appearance"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_APP_THEME = "app_theme"
+        private const val KEY_CUSTOM_COLOR = "custom_theme_color"
+        private const val KEY_CUSTOM_STYLE = "custom_theme_style"
         private const val KEY_AMOLED = "amoled"
         private const val KEY_MAIN_APP_BACKGROUND = "main_app_background"
         private const val KEY_POPUP_APP_BACKGROUND = "popup_app_background"

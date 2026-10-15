@@ -21,6 +21,7 @@ import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -70,19 +71,69 @@ class AnkiManager(
     /** For maintenance that must not run on the caller's (often UI) thread. */
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Shared template engine (compiled templates are cached inside). */
-    val templateEngine = AnkiTemplateEngine()
+    /**
+     * Coalescing settings-write queue. Typing in a settings text field calls
+     * [updateSettings] once per keystroke, and each write serializes the whole
+     * blob (which embeds the Handlebars template), re-parses the previous blob,
+     * `commit()`s prefs synchronously and rewrites the disk mirror. Doing that
+     * on the UI thread between keystrokes was visible lag, so writes are handed
+     * to a single background drain that always writes the newest snapshot.
+     */
+    private val saveLock = Any()
+    private var pendingSave: AnkiSettings? = null
+    private var saveJob: Job? = null
+
+    private fun persistAsync(snapshot: AnkiSettings) {
+        synchronized(saveLock) {
+            pendingSave = snapshot
+            if (saveJob?.isActive == true) return
+            saveJob = ioScope.launch {
+                while (true) {
+                    val next = synchronized(saveLock) {
+                        pendingSave.also { pendingSave = null }
+                    } ?: break
+                    next.save(prefs, settingsMirror)
+                }
+            }
+        }
+    }
+
+    /**
+     * Flushes any queued settings write and waits for it to land on disk.
+     * Called when the app is stopped so a queued edit cannot be lost if the
+     * process is killed; normal edits never wait.
+     */
+    suspend fun awaitSettingsPersisted() {
+        persistAsync(_settings.value)
+        synchronized(saveLock) { saveJob }?.join()
+    }
+
+    /**
+     * Shared template engine (compiled templates are cached inside).
+     *
+     * Lazy on purpose: constructing it instantiates Handlebars and registers 29
+     * helpers, and [AnkiManager] itself is built the first time any screen or the
+     * accessibility service touches Anki. Opening Settings → Anki does not render
+     * a single field, so paying for the engine there was pure jank.
+     */
+    val templateEngine: AnkiTemplateEngine by lazy { AnkiTemplateEngine() }
 
     /**
      * Local record + screenshot cache for cards created through the app.
      * Persisted next to the settings mirror; screenshots are copied into
      * `anki/cards`. The Anki tab lists from [browser] (Anki is the source of
      * truth), so this is only read for local screenshots and field HTML.
+     *
+     * Lazy because its `init` reads and JSON-parses the *entire* card history —
+     * every card's rendered field HTML — which grows without bound with card
+     * count, and Settings → Anki never looks at it.
      */
-    val cardStore = AnkiCardStore(
-        cardsFile = File(File(context.filesDir, "anki"), "created_cards.json"),
-        mediaDir = File(File(context.filesDir, "anki"), "cards")
-    )
+    val cardStore: AnkiCardStore by lazy {
+        AnkiCardStore(
+            cardsFile = File(File(context.filesDir, "anki"), "created_cards.json"),
+            mediaDir = File(File(context.filesDir, "anki"), "cards")
+        )
+    }
 
     /**
      * Anki-as-source-of-truth browser for the Anki tab: lists every note that
@@ -93,7 +144,7 @@ class AnkiManager(
     val browser = AnkiCardBrowser(
         settings = { _settings.value },
         backendProvider = { backendFor(_settings.value).first },
-        localStore = cardStore
+        localStoreProvider = { cardStore }
     )
 
     private val audioManager: AudioManager by lazy {
@@ -168,7 +219,7 @@ class AnkiManager(
                 if (current.availableMarkers.isNotEmpty()) return@launch
                 val refreshed = withFreshMarkers(current)
                 _settings.value = refreshed
-                refreshed.save(prefs, settingsMirror)
+                persistAsync(refreshed)
             }
         }
     }
@@ -186,7 +237,7 @@ class AnkiManager(
         // disagree for the same note), so a scope change must drop the cache or
         // the next lookup serves stale button states.
         if (scopeChanged) probeCache.clear()
-        updated.save(prefs, settingsMirror)
+        persistAsync(updated)
         browser.markStale()
     }
 
@@ -229,6 +280,9 @@ class AnkiManager(
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
         private const val KEY_LAST_SOURCE = "anki_last_source"
         private const val TAG = "AnkiProbe"
+
+        /** How long a fetched deck/model list is reused before a background refetch. */
+        private const val LISTS_CACHE_TTL_MS = 30_000L
     }
 
     private fun backendFor(settings: AnkiSettings): Pair<AnkiBackend, AnkiBackendKind> {
@@ -262,13 +316,44 @@ class AnkiManager(
         next
     }
 
-    suspend fun getDecks(): List<String> = withContext(Dispatchers.IO) {
-        backendFor(_settings.value).first.deckNames()
+    /**
+     * Deck + model names for the settings pickers, fetched **in parallel** and
+     * cached per backend. Opening Settings → Anki used to fire the two requests
+     * back-to-back on every entry (up to 5 s + 15 s of AnkiConnect timeouts
+     * with nothing on screen). Both lists only change when the user edits their
+     * collection, so a cache younger than [LISTS_CACHE_TTL_MS] is returned
+     * without touching the backend at all. Pass `force = true` to always
+     * re-fetch (the picker's retry button).
+     */
+    suspend fun deckAndModelLists(force: Boolean = false): Pair<List<String>, List<String>> {
+        val requestedKind = _settings.value.backend
+        listsCache[requestedKind]?.let { cached ->
+            if (!force && System.currentTimeMillis() - cached.fetchedAtMs < LISTS_CACHE_TTL_MS) {
+                return cached.decks to cached.models
+            }
+        }
+        val (backend, kind) = backendFor(_settings.value)
+        val fetched = coroutineScope {
+            val decks = async(Dispatchers.IO) { backend.deckNames() }
+            val models = async(Dispatchers.IO) { backend.modelNames() }
+            DeckModelLists(decks.await(), models.await(), System.currentTimeMillis())
+        }
+        listsCache = listsCache + (kind to fetched)
+        return fetched.decks to fetched.models
     }
 
-    suspend fun getModels(): List<String> = withContext(Dispatchers.IO) {
-        backendFor(_settings.value).first.modelNames()
-    }
+    /** Last fetched deck/model names for the current backend, or null. */
+    fun cachedDeckAndModelLists(): Pair<List<String>, List<String>>? =
+        listsCache[_settings.value.backend]?.let { it.decks to it.models }
+
+    private data class DeckModelLists(
+        val decks: List<String>,
+        val models: List<String>,
+        val fetchedAtMs: Long
+    )
+
+    @Volatile
+    private var listsCache: Map<AnkiBackendKind, DeckModelLists> = emptyMap()
 
     suspend fun getModelFields(model: String): List<String> = withContext(Dispatchers.IO) {
         backendFor(_settings.value).first.modelFieldNames(model)
