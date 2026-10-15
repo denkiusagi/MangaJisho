@@ -15,13 +15,13 @@ plugins {
 val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
 
 android {
-    namespace = "com.du.mangajisho"
+    namespace = "app.mangajisho"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.du.mangajisho"
+        applicationId = "app.mangajisho"
         minSdk = 26
         targetSdk = 37
         versionCode = 1

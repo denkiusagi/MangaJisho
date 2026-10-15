@@ -19,7 +19,7 @@ get definitions in a floating window over any app.
 
 ## Build
 
-Gradle (Kotlin DSL), single `:app` module, package `com.du.mangajisho`.
+Gradle (Kotlin DSL), single `:app` module, package `app.mangajisho`.
 
 ```sh
 ./gradlew assembleDebug
