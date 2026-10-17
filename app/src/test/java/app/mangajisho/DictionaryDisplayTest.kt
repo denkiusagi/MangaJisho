@@ -436,6 +436,99 @@ class DictionaryDisplayTest {
         assertEquals(null, history.goBack())
     }
 
+    // ---- Untrusted dictionary CSS / titles ----
+    //
+    // Yomitan assigns dictionary CSS with `node.textContent = css`
+    // (references/yomitan/ext/js/display/display.js:544-556), which is never
+    // HTML-parsed, so a stylesheet cannot terminate its own <style> element.
+    // This app builds each page as one HTML string, so the same CSS is parsed
+    // as markup and needs the token removed explicitly.
+
+    @Test
+    fun dictionaryCssCannotCloseTheStyleElement() {
+        val html = buildPageWithCss(
+            "Jitendex",
+            "span{color:red}</style><script>alert(1)</script>"
+        )
+        assertFalse(
+            "dictionary CSS must not emit a </style> end tag",
+            html.contains("</style><script")
+        )
+        // The payload survives only as inert RAWTEXT, still inside the block.
+        val styleEnd = html.indexOf("</style>")
+        val scriptAt = html.indexOf("<script>alert(1)")
+        assertTrue("the script must stay inside the style block", scriptAt in 0 until styleEnd)
+    }
+
+    @Test
+    fun dictionaryCssCannotCloseTheStyleElementInAnyCase() {
+        // The HTML tokenizer matches the RAWTEXT end tag case-insensitively.
+        for (variant in listOf("</STYLE>", "</StYlE>", "</style ")) {
+            val html = buildPageWithCss("Jitendex", "span{color:red}$variant><script>alert(1)</script>")
+            val styleEnd = html.indexOf("</style>")
+            val scriptAt = html.indexOf("<script>alert(1)")
+            assertTrue(
+                "variant $variant must not break out of the style block",
+                scriptAt in 0 until styleEnd
+            )
+        }
+    }
+
+    @Test
+    fun aDictionaryTitleCannotCloseTheStyleElement() {
+        // The title comes from the same untrusted index.json and lands in the
+        // same <style> block via the [data-dictionary="…"] selector. It is
+        // escaped with the CSS `<` escape, so the payload never even reaches
+        // the parser as markup.
+        val html = buildPageWithCss(
+            "Evil\"></style><script>alert(1)</script><span data-x=\"",
+            "span{color:red}"
+        )
+        assertFalse(
+            "a dictionary title must not emit literal markup",
+            html.contains("<script>alert(1)")
+        )
+        assertFalse(
+            "a dictionary title must not emit a </style> end tag",
+            html.contains("</style><script")
+        )
+        // The `<` really was escaped (rather than the payload being dropped).
+        assertTrue(html.contains("\\3c script"))
+    }
+
+    @Test
+    fun sanitisingDictionaryCssIsANoOpForRealStylesheets() {
+        // Jitendex's shipped styles.css contains none of the dangerous tokens,
+        // so legitimate dictionary CSS must pass through byte-identical.
+        val realCss = "span[title] {\n    cursor: help;\n}\n\n[data-sc-content=\"glossary\"] {\n    color: #333;\n}"
+        assertEquals(realCss, GlossaryHtmlRenderer.sanitizeDictionaryCss(realCss))
+    }
+
+    @Test
+    fun theShippedJitendexStylesheetSurvivesSanitising() {
+        // Guards the real dictionary, not a synthetic one: if a future upstream
+        // release ever did use </style, this is where we would want to know.
+        val zip = findDictionaryZip() ?: return
+        var css: String? = null
+        ZipFile(zip).use { zf ->
+            zf.getEntry("styles.css")?.let { zf.getInputStream(it).use { css = it.readBytes().toString(Charsets.UTF_8) } }
+        }
+        val text = css ?: return
+        assertEquals(text, GlossaryHtmlRenderer.sanitizeDictionaryCss(text))
+    }
+
+    private fun buildPageWithCss(dictName: String, css: String): String = runBlocking {
+        ResultPageBuilder.build(
+            listOf(sampleResult()),
+            mapOf(dictName to css),
+            { _, _ -> null },
+            { title -> listOf(title) },
+            darkMode = true,
+            backgroundColor = "#1E1E1E",
+            mediaLoader = { _, _ -> null }
+        )
+    }
+
     private fun findDictionaryZip(): File? {        val candidates = listOf(
             File("../dictionaries/jitendex-yomitan.zip"),
             File("dictionaries/jitendex-yomitan.zip")

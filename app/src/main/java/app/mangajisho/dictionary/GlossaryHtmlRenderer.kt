@@ -414,6 +414,35 @@ object GlossaryHtmlRenderer {
     }
 
     /**
+     * Neutralises the one sequence that can terminate a `<style>` element.
+     *
+     * `<style>` is an HTML RAWTEXT element: its content is *only* ended by the
+     * literal sequence `</style` (case-insensitive), and no other `<` has any
+     * meaning inside it. Yomitan never has to care because
+     * `Display.setCustomCss` assigns the CSS with `node.textContent = css`
+     * (`references/yomitan/ext/js/display/display.js:544-556`), which is never
+     * HTML-parsed. This app builds each result page as one HTML *string*, so
+     * the same CSS interpolated into a `<style>` block is parsed as markup —
+     * and a dictionary `styles.css` containing `</style><script>…` would close
+     * the element and run script in a JS-enabled WebView that also has
+     * `mangajisho-anki://` / `mangajisho-audio://` handlers bound.
+     *
+     * Removing the token restores the invariant Yomitan gets for free. Any
+     * `<script>` left behind stays inert, because it is still RAWTEXT.
+     *
+     * Legitimate stylesheets never contain `</style` (Jitendex's shipped
+     * `styles.css` has zero occurrences of `</style`, `url(` and `@import`),
+     * so this is a no-op for real dictionaries.
+     */
+    fun sanitizeDictionaryCss(css: String): String = css.replace(STYLE_CLOSE, "")
+
+    /**
+     * A `<style>` element's RAWTEXT end tag. Matched case-insensitively, as the
+     * HTML tokenizer does.
+     */
+    private val STYLE_CLOSE = Regex("</style", RegexOption.IGNORE_CASE)
+
+    /**
      * Mirrors `_setElementDataset`: every `data` key becomes `data-sc-*`
      * (`content` -> `data-sc-content`, `class` -> `data-sc-class`,
      * anything else -> `data-sc-<key>`).

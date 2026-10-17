@@ -268,8 +268,14 @@ suspend fun buildTemplateData(
         emptyList()
     }
 
+    // Dictionary CSS is untrusted (it ships inside the .zip), and a card template
+    // that places this inside a <style> block would otherwise let it close the
+    // element and run script — on AnkiDroid, Anki desktop and AnkiWeb, i.e.
+    // after the card has synced off the device. Sanitised for the same reason as
+    // the in-app result page; see GlossaryHtmlRenderer.sanitizeDictionaryCss.
     val scopedStyles = sections.map { it.dictName }.distinct().mapNotNull { dictionaryCss[it] }
         .filter { it.isNotBlank() }
+        .map(GlossaryHtmlRenderer::sanitizeDictionaryCss)
         .joinToString("\n")
 
     val definition: Map<String, Any?> = mapOf(

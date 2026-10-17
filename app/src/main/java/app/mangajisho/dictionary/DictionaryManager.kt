@@ -254,7 +254,8 @@ class DictionaryManager(
      */
     fun getDictionaryMeta(title: String): List<String> {
         return try {
-            val file = File(File(storageDir, title), "index.json")
+            val dir = DictionaryStoragePath.resolve(storageDir, title) ?: return listOf(title)
+            val file = File(dir, "index.json")
             if (!file.isFile) return listOf(title)
             val o = JSONObject(file.readText())
             buildList {
@@ -574,9 +575,13 @@ class DictionaryManager(
                 ?.map { it.name }
                 ?.toSet() ?: emptySet()
 
-            // Delete hoshidicts' materialized output for this dictionary.
-            runCatching { File(storagePath).deleteRecursively() }
-            forgetTags(File(storagePath).name)
+            // Delete hoshidicts' materialized output for this dictionary. Guarded:
+            // a path persisted by a build predating DictionaryStoragePath could
+            // point outside storageDir, and this is the one destructive call.
+            if (DictionaryStoragePath.isDirectChild(storageDir, File(storagePath))) {
+                runCatching { File(storagePath).deleteRecursively() }
+                forgetTags(File(storagePath).name)
+            }
 
             // Forget any recorded failure for the removed zip(s).
             if (removedNames.isNotEmpty()) {
@@ -620,7 +625,16 @@ class DictionaryManager(
                 "Not a valid Yomitan dictionary (missing or invalid index.json)"
             )
         }
-        val expectedPath = File(storageDir, title).normalize().absolutePath
+        // The title is untrusted (it ships in the zip) and hoshidicts derives its
+        // own storage directory from the same raw string, so it has to be a safe
+        // single path segment before the native import runs at all. A title such
+        // as `../..` would otherwise make the import write outside storageDir and
+        // register a path that removeDictionary later deletes recursively.
+        val expectedDir = DictionaryStoragePath.resolve(storageDir, title)
+            ?: return ImportOutcome.Failed(
+                "Dictionary title is not a valid folder name: \"${title.take(64)}\""
+            )
+        val expectedPath = expectedDir.absolutePath
         // Tag banks are tiny; (re)load them on every scan so the renderer can
         // resolve definition/headword tags exactly like Yomitan does.
         loadTagBanks(zip, title)
@@ -683,7 +697,7 @@ class DictionaryManager(
     /** Deterministic storage path for a zip: `storageDir/<index.json title>`. */
     private fun storagePathFor(zip: File): String? {
         val title = readIndexTitle(zip) ?: return null
-        return File(storageDir, title).normalize().absolutePath
+        return DictionaryStoragePath.resolve(storageDir, title)?.absolutePath
     }
 
     /** Reads the dictionary title from a zip's `index.json` (null when invalid). */

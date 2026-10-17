@@ -56,7 +56,7 @@ object ResultPageBuilder {
         dictionaryCss.forEach { (dictName, css) ->
             if (css.isBlank()) return@forEach
             scopedCss.append("[data-dictionary=\"").append(escapeCssString(dictName)).append("\"] {\n")
-            scopedCss.append(css)
+            scopedCss.append(GlossaryHtmlRenderer.sanitizeDictionaryCss(css))
             scopedCss.append("\n}\n")
         }
 
@@ -1782,6 +1782,16 @@ object ResultPageBuilder {
 
     private fun escape(s: String): String = GlossaryHtmlRenderer.escape(s)
 
+    /**
+     * Escapes a dictionary title for the `[data-dictionary="…"]` selector.
+     *
+     * `\` and `"` are the CSS string escapes; `<` becomes the CSS escape
+     * `\3c `. Yomitan escapes only the first two, which is safe there because
+     * it never HTML-parses its stylesheet. The title comes from the same
+     * untrusted `index.json` as the CSS itself, and this app does parse the
+     * block, so the literal `<` has to go too — otherwise a title of
+     * `x"></style><script>…` breaks out of the `<style>` element.
+     */
     private fun escapeCssString(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"")
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\3c ")
 }
