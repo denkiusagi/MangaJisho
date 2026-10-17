@@ -181,10 +181,18 @@ object DuplicateCardPageBuilder {
      * survive. A value with no tag at all is plain text and is escaped, so a
      * word containing `<` can't break the page.
      */
-    internal fun renderFieldValue(value: String, media: Map<String, String>): String {
-        if (!HTML_TAG.containsMatchIn(value)) return escape(value)
-        return inlineImages(sanitizeGlossary(value), media)
-    }
+    internal fun renderFieldValue(value: String, media: Map<String, String>): String =
+        inlineImages(sanitizeFieldValue(value), media)
+
+    /**
+     * Sanitises a stored card field for rendering: an HTML value has its active
+     * content stripped, a plain-text value is escaped. Shared with
+     * [AnkiCardPageBuilder], which hosts the detail preview in a JS-enabled
+     * WebView with file access — the same untrusted card HTML reaches both, so
+     * both must apply the same rule.
+     */
+    internal fun sanitizeFieldValue(value: String): String =
+        if (!HTML_TAG.containsMatchIn(value)) escape(value) else sanitizeGlossary(value)
 
     /**
      * Rewrites `<img src="…">` references to inline `data:` URIs.

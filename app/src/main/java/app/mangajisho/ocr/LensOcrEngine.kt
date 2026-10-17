@@ -68,10 +68,15 @@ class LensOcrEngine(
         // Nothing to load: resolution happens per request over HTTPS.
     }
 
-    override suspend fun recognizeText(image: Bitmap): String {
+    override suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.IO) {
+        // Whole-image fallback (the response carried no per-line geometry, so
+        // recognizeLines returned null). This does a blocking HttpURLConnection
+        // upload, and the OCR host runs lookups on Dispatchers.Main, so it has
+        // to switch dispatchers here exactly as recognizeLines does — otherwise
+        // it is NetworkOnMainThreadException/ANR on the fallback path.
         val cached = fallbackLayout.getAndSet(null)
         val paragraphs = cached ?: requestLayout(image).first
-        return postprocessor.postprocess(LensProto.fullText(paragraphs))
+        postprocessor.postprocess(LensProto.fullText(paragraphs))
     }
 
     /**

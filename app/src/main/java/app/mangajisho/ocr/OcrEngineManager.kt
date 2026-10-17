@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -194,7 +195,11 @@ class OcrEngineManager(
      * engine when the user selects or downloads it; routing that through here
      * means a warmed-up model is still released if it is never used.
      */
-    suspend fun warmUpEngine(id: String) {
+    suspend fun warmUpEngine(id: String) = withContext(Dispatchers.Default) {
+        // ensureInitialized does the native session creation and buffer
+        // allocation on the calling dispatcher (only the file resolution inside
+        // it switches to IO), and Settings calls this from a Main-scoped
+        // coroutine — so without this the UI thread blocks for the whole load.
         engineById(id).ensureInitialized()
         if (anyModelLoaded()) {
             _modelRevision.value++
@@ -420,10 +425,12 @@ class OcrEngineManager(
             } ?: DbPostProcess.isVerticalOrientation(
                 lines.map { it.box.toDbBox() }, pagePortrait
             )
-            val cleaned = runCatching {
+            val cleaned = try {
                 FuriganaCleanup.clean(lines, vertical, furiganaDictionary, furiganaBrackets())
-            }.getOrElse {
-                Log.w(TAG, "Furigana cleanup failed; using raw text", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Furigana cleanup failed; using raw text", e)
                 null
             }
             // Both forms are kept even when only one is displayed, so the popup
@@ -466,8 +473,17 @@ class OcrEngineManager(
         if (!usesTextDetection(engine.id)) return engine.recognizeLines(image)
 
         val detector = activeDetector()
-        val boxes = runCatching { detector.detect(image) }.getOrElse {
-            Log.w(TAG, "Text detection failed; falling back to whole-image OCR", it)
+        val boxes = try {
+            detector.detect(image)
+        } catch (e: ModelsMissingException) {
+            // Actionable ("download the model"), so surface it rather than
+            // falling back to whole-image OCR: for a recogniser-only engine
+            // (Hayai, Baberu, manga-ocr) that fallback reads one crop of the
+            // whole page and emits plausible but wrong text, which looks like a
+            // successful lookup. Mirrors the per-line re-throw below.
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Text detection failed; falling back to whole-image OCR", e)
             return null
         }
         if (boxes.isEmpty()) return emptyList()

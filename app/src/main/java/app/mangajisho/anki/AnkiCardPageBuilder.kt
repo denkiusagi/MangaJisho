@@ -28,7 +28,13 @@ object AnkiCardPageBuilder {
             if (value.isBlank()) {
                 body.append("<span class=\"empty\">(empty)</span>")
             } else {
-                body.append(value)
+                // Card fields are stored HTML that may have been authored in
+                // AnkiDroid / imported from a shared deck, and this page is
+                // loaded into a JS-enabled WebView with file access, so the
+                // active-content vectors are stripped exactly as the duplicate
+                // preview does. Legitimate markup (ruby, tables, img, inline
+                // styles) is untouched.
+                body.append(DuplicateCardPageBuilder.sanitizeFieldValue(value))
             }
             body.append("</div></div>")
         }

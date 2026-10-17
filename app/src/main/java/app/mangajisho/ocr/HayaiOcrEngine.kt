@@ -74,6 +74,14 @@ class HayaiOcrEngine(
     private lateinit var prefillModel: CompiledModel
     private lateinit var decodeModel: CompiledModel
 
+    /**
+     * The LiteRT runtime handle the models were compiled from. `CompiledModel`
+     * retains it, so it must outlive them: kept here and closed in
+     * [closeInternal] after the models, otherwise every load/unload cycle (the
+     * idle-unload timer does exactly that) leaks a native environment.
+     */
+    private var environment: Environment? = null
+
     // --- Encoder buffers (3 in, 1 out) ---
     private lateinit var encPixelValues: TensorBuffer
     private lateinit var encAttentionMask: TensorBuffer
@@ -170,22 +178,23 @@ class HayaiOcrEngine(
         val options = CompiledModel.Options(Accelerator.CPU).apply {
             cpuOptions = CompiledModel.CpuOptions(cpuThreads, null, null)
         }
-        val environment = Environment.create()
+        val env = Environment.create()
+        environment = env
 
         encoderModel = CompiledModel.create(
             models.requireFile(HAYAI_PACK_ID, ModelCatalogue.HAYAI_ENCODER).absolutePath,
             options,
-            environment
+            env
         )
         prefillModel = CompiledModel.create(
             models.requireFile(HAYAI_PACK_ID, ModelCatalogue.HAYAI_PREFILL).absolutePath,
             options,
-            environment
+            env
         )
         decodeModel = CompiledModel.create(
             models.requireFile(HAYAI_PACK_ID, ModelCatalogue.HAYAI_DECODE).absolutePath,
             options,
-            environment
+            env
         )
 
         // These graphs carry no signature_defs, so I/O is addressed by tensor order.
@@ -417,6 +426,11 @@ class HayaiOcrEngine(
             if (::decodeModel.isInitialized) decodeModel.close()
         } catch (e: Throwable) {
             Log.e(TAG, "Error closing Hayai OCR models", e)
+        } finally {
+            // After the models: CompiledModel holds a reference to the
+            // environment, so it must not be destroyed while they are alive.
+            runCatching { environment?.close() }
+            environment = null
         }
     }
 

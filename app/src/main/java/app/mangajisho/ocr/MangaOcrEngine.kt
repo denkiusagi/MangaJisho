@@ -64,6 +64,14 @@ class MangaOcrEngine(
     // Encoder buffers
     private lateinit var encoderModel: CompiledModel
     private lateinit var decoderModel: CompiledModel
+
+    /**
+     * The LiteRT runtime handle the models were compiled from. `CompiledModel`
+     * retains it, so it must outlive them: kept here and closed in
+     * [closeInternal] after the models, otherwise every load/unload cycle (the
+     * idle-unload timer does exactly that) leaks a native environment.
+     */
+    private var environment: Environment? = null
     private lateinit var encoderImageInput: TensorBuffer
     private lateinit var encoderHiddenStatesOutput: TensorBuffer
 
@@ -192,16 +200,17 @@ class MangaOcrEngine(
             cpuOptions = CompiledModel.CpuOptions(cpuThreads, null, null)
         }
 
-        val environment = Environment.create()
+        val env = Environment.create()
+        environment = env
         encoderModel = CompiledModel.create(
             models.requireFile(MANGA_PACK_ID, ModelCatalogue.MANGA_ENCODER).absolutePath,
             encoderOptions,
-            environment
+            env
         )
         decoderModel = CompiledModel.create(
             models.requireFile(MANGA_PACK_ID, ModelCatalogue.MANGA_DECODER).absolutePath,
             decoderOptions,
-            environment
+            env
         )
 
         val encInputs = encoderModel.createInputBuffers()
@@ -493,6 +502,11 @@ class MangaOcrEngine(
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Error closing OCR models", e)
+        } finally {
+            // After the models: CompiledModel holds a reference to the
+            // environment, so it must not be destroyed while they are alive.
+            runCatching { environment?.close() }
+            environment = null
         }
     }
 }

@@ -379,10 +379,17 @@ class AudioManager(
             runCatching { player?.release() }
             player = null
             try {
-                val mp = MediaPlayer().apply {
-                    setDataSource(file.absolutePath)
-                    prepare()
-                    start()
+                val mp = MediaPlayer()
+                try {
+                    mp.setDataSource(file.absolutePath)
+                    mp.prepare()
+                    mp.start()
+                } catch (e: Exception) {
+                    // setDataSource/prepare can throw on a corrupt or
+                    // unsupported cached file; release before propagating so a
+                    // failed playback does not leak a native MediaPlayer.
+                    runCatching { mp.release() }
+                    throw e
                 }
                 mp.setOnCompletionListener { runCatching { it.release() } }
                 mp.setOnErrorListener { errored, _, _ -> runCatching { errored.release() }; true }

@@ -22,6 +22,7 @@ import app.mangajisho.ui.theme.DictionaryPageTheme
 import app.mangajisho.ui.theme.resolveDictionaryPageTheme
 import de.manhhao.hoshi.LookupResult
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -198,6 +199,8 @@ fun loadDictionaries() {
                     dictionaries = dicts
                 )
                 search(_uiState.value.query)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 _uiState.value = _uiState.value.copy(
                     loadingDictionaries = false,
@@ -377,6 +380,8 @@ fun loadDictionaries() {
         viewModelScope.launch {
             try {
                 _uiState.value = _uiState.value.copy(debugHtml = buildAudioDebugHtml(entry, entryIndex))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 if (_uiState.value.results.getOrNull(entryIndex) === entry) {
                     onPatchDebug(false)

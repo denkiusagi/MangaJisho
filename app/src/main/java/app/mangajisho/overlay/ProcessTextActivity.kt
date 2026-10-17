@@ -22,11 +22,22 @@ class ProcessTextActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+        // The activity is exported (it has to be, to appear in the selection
+        // toolbar) and carries no permission, so any app can start it. Only act
+        // on a genuine PROCESS_TEXT delivery: without this check an arbitrary
+        // intent could force the dictionary overlay in front of the foreground
+        // app. The text itself is handed to the service as untrusted data.
+        if (intent?.action != Intent.ACTION_PROCESS_TEXT) {
+            finish()
+            return
+        }
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
         if (!text.isNullOrBlank()) {
             val service = SideTabAccessibilityService.instance
             if (service != null) {
-                service.processSelectedText(text)
+                // A selection is a word or a sentence; cap it so a hostile caller
+                // cannot hand the overlay an unbounded string to render.
+                service.processSelectedText(text.take(MAX_TEXT_LENGTH))
             } else {
                 promptEnableAccessibility()
             }
@@ -34,6 +45,11 @@ class ProcessTextActivity : Activity() {
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    private companion object {
+        /** Far above any real text selection, far below a memory hazard. */
+        const val MAX_TEXT_LENGTH = 100_000
     }
 
     /**

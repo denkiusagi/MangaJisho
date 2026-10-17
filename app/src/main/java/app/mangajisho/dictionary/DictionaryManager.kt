@@ -6,6 +6,7 @@ import de.manhhao.hoshi.ImportResult
 import de.manhhao.hoshi.LookupResult
 import java.io.File
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -675,7 +676,14 @@ class DictionaryManager(
                 blocking.await()
             }
             job
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            // Let cancellation propagate: it must not become an "import failed"
+            // outcome, which deletes the user's source zip below.
+            throw e
+        } catch (e: Exception) {
+            // `Exception`, not `Throwable`: an OutOfMemoryError/StackOverflowError
+            // is a system condition, and downgrading it to a normal failure made
+            // the caller delete the user's only copy of the dictionary.
             return ImportOutcome.Failed("Import failed: ${e.message ?: "unknown error"}")
         }
         if (!imp.success) {

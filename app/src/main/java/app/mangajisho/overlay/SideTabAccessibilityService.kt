@@ -43,6 +43,7 @@ import app.mangajisho.audio.AudioSourceType
 import app.mangajisho.capture.CapturePermissionActivity
 import app.mangajisho.capture.ScreenCaptureService
 import app.mangajisho.dictionary.DictionaryFuriganaDictionary
+import app.mangajisho.dictionary.GlossaryHtmlRenderer
 import app.mangajisho.dictionary.JapaneseText
 import app.mangajisho.dictionary.ResultPageBuilder
 import app.mangajisho.ocr.FuriganaCleanup
@@ -63,6 +64,7 @@ import de.manhhao.hoshi.LookupResult
 import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -591,6 +593,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                 val anchor = nodeBoundsForText(trimmed)
                 val page = buildResultsHtml(sentence.plain.substring(lookupStart))
                 showDictionaryPopup(sentence, page, lookupStart, anchor)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Process-text lookup failed", e)
                 toast("Lookup failed: ${e.message ?: "unknown error"}")
@@ -860,6 +864,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                 }
                 popupSource = source.await()
                 showDictionaryPopup(sentence, page.await(), lookupStart, anchor)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "OCR lookup failed", e)
                 toast("OCR lookup failed: ${e.message ?: "unknown error"}")
@@ -1295,6 +1301,11 @@ class SideTabAccessibilityService : AccessibilityService() {
     /** Minimal page showing the OCR'd text when no dictionary matches. */
     private fun buildFallbackHtml(text: String): String {
         val theme = popupPageTheme()
+        // `text` is untrusted: it is OCR output, the selected string handed in by
+        // ProcessTextActivity, or a link query. The popup WebView runs JavaScript
+        // and has `mangajisho-anki://` / `mangajisho-audio://` handlers bound, so
+        // it must be HTML-escaped rather than interpolated raw.
+        val escaped = GlossaryHtmlRenderer.escape(text)
         return """
         <!DOCTYPE html>
         <html>
@@ -1316,8 +1327,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         </style>
         </head>
         <body>
-        <div class="mj-ocr">$text</div>
-        <div>No dictionary results for "$text".</div>
+        <div class="mj-ocr">$escaped</div>
+        <div>No dictionary results for "$escaped".</div>
         </body>
         </html>
         """.trimIndent()
