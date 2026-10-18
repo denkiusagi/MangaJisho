@@ -71,8 +71,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -81,6 +79,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -338,7 +337,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 }
                 if (settings.backend != AnkiBackendKind.ANKIDROID) {
                     PreferenceContentRow(title = "AnkiConnect server") {
-                        OutlinedTextField(
+                        TextField(
                             value = settings.server,
                             onValueChange = { update(settings.copy(server = it)) },
                             label = { Text("Server") },
@@ -348,7 +347,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         )
                         Spacer(Modifier.height(8.dp))
                         var showKey by remember { mutableStateOf(false) }
-                        OutlinedTextField(
+                        TextField(
                             value = settings.apiKey,
                             onValueChange = { update(settings.copy(apiKey = it)) },
                             label = { Text("API key (optional)") },
@@ -507,7 +506,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 // Tags -------------------------------------------------------------------
                 PreferenceGroupHeader("Tags")
                 PreferenceContentRow(title = "Card tags") {
-                    OutlinedTextField(
+                    TextField(
                         value = settings.tags.joinToString(", "),
                         onValueChange = { raw ->
                             update(
@@ -1227,7 +1226,7 @@ private fun PreviewFieldPickerDialog(
             TextButton(onClick = { onConfirm(chosen) }) { Text("Done") }
         }
     ) {
-        OutlinedTextField(
+        TextField(
             value = custom,
             onValueChange = { custom = it },
             label = { Text("Other field name") },
@@ -1562,7 +1561,7 @@ private fun HandlebarsSearchBar(
             .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedTextField(
+        TextField(
             value = query,
             onValueChange = onQueryChange,
             singleLine = true,
@@ -1572,6 +1571,7 @@ private fun HandlebarsSearchBar(
                 .weight(1f)
                 .focusRequester(focusRequester)
         )
+
         Spacer(Modifier.width(8.dp))
         Text(
             text = if (matchCount == 0) "0/0" else "$matchIndex/$matchCount",
@@ -1814,7 +1814,7 @@ private fun OverwriteModeDropdown(
         onExpandedChange = { modesExpanded = it },
         modifier = modifier
     ) {
-        OutlinedTextField(
+        TextField(
             value = selected.label,
             onValueChange = {},
             readOnly = true,
@@ -2105,7 +2105,7 @@ private fun CardFormatEditor(
                 selected = format.icon,
                 onSelect = { onChange(format.copy(icon = it)) }
             )
-            OutlinedTextField(
+            TextField(
                 value = format.name,
                 onValueChange = { onChange(format.copy(name = it)) },
                 label = { Text("Format name") },
@@ -2309,7 +2309,7 @@ private fun MarkerPickerDialog(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
-            OutlinedTextField(
+            TextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("Search fields") },
@@ -2323,8 +2323,10 @@ private fun MarkerPickerDialog(
                         }
                     }
                 },
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 ),
@@ -2510,7 +2512,7 @@ private fun NamePicker(
             onExpandedChange = { expanded = it },
             modifier = Modifier.weight(1f)
         ) {
-            OutlinedTextField(
+            TextField(
                 value = value,
                 onValueChange = {},
                 readOnly = true,

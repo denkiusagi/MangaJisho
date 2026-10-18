@@ -69,7 +69,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -79,6 +78,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
@@ -674,7 +674,7 @@ private fun DictionariesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
+                    TextField(
                         value = draft,
                         onValueChange = { draft = it },
                         label = { Text("Name") },
@@ -2467,7 +2467,7 @@ private fun AddPackageField(
     var rejected by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.padding(horizontal = PreferenceTokens.HorizontalPadding)) {
-        OutlinedTextField(
+        TextField(
             value = value,
             onValueChange = {
                 value = it
