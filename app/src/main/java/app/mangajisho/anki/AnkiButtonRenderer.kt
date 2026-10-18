@@ -13,7 +13,7 @@ package app.mangajisho.anki
  *
  * Buttons are plain `<a href="mangajisho-anki://add?...">` links (no JS):
  * `DictionaryWebViewClient` intercepts them via [parseAnkiAction].
- * All seven [AddNoteIcon] styles share one plus glyph (inline SVG,
+ * All [AddNoteIcon] styles share one plus glyph (inline SVG,
  * `currentColor`); only the container differs. Colors mirror Yomitan's
  * duplicate states: green (add), purple (add-duplicate), orange
  * (overwrite), grayscale (disabled/unknown). [ButtonMode.ADDED] renders a
@@ -72,6 +72,9 @@ object AnkiButtonRenderer {
     ): List<Button> =
         formats.mapIndexedNotNull { index, format ->
             if (!format.isConfigured()) return@mapIndexedNotNull null
+            // "No button" style: the format exists (it can still be browsed,
+            // edited, added to from elsewhere) but shows no button.
+            if (format.icon == AddNoteIcon.NONE) return@mapIndexedNotNull null
             val state = states?.firstOrNull { it.formatIndex == index }
                 ?: AnkiButtonState(index, ButtonMode.UNKNOWN, disabled = false)
             Button(

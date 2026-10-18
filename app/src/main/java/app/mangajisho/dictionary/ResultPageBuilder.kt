@@ -933,9 +933,10 @@ object ResultPageBuilder {
            Yomitan position: `.actions` floats top-right of the entry header
            (see `ext/templates-display.html` + `display.css`). The buttons
            themselves are one small Material-3 "+" family: a shared plus
-           glyph whose container varies per `data-icon` (FILLED circle,
-           TONAL circle, OUTLINED circle, DIAMOND rotated square, ROUNDED
-           square, SQUARE sharp square, MINIMAL bare plus).
+           glyph whose container varies per `data-icon` — each shape (circle,
+           DIAMOND rotated square, ROUNDED square, SQUARE sharp square) in the
+           three M3 variants (filled / tonal / outlined), plus MINIMAL (bare
+           plus). NONE never reaches CSS: those formats emit no button.
            `data-mode` picks the Yomitan duplicate-state color. The row is
            dropped so the 22px buttons center vertically on the headword
            expression (Yomitan pins its smaller buttons to the header top). */
@@ -1012,29 +1013,58 @@ object ResultPageBuilder {
             border-radius: 50%;
             color: var(--mj-anki-color);
         }
-        .mj-anki-button[data-icon=DIAMOND] {
+        /* Diamond family: container is 16px + margins so the visual size
+           matches the 22px circle buttons once rotated 45°. */
+        .mj-anki-button[data-icon^=DIAMOND] {
             width: 16px;
             height: 16px;
             margin: 3px 4px;
-            background-color: var(--mj-anki-container);
             color: var(--mj-anki-color);
             border-radius: 3px;
             transform: rotate(45deg);
         }
-        .mj-anki-button[data-icon=DIAMOND] .mj-anki-glyph {
+        .mj-anki-button[data-icon^=DIAMOND] .mj-anki-glyph {
             width: 10px;
             height: 10px;
             transform: rotate(-45deg);
         }
+        .mj-anki-button[data-icon=DIAMOND] {
+            background-color: var(--mj-anki-container);
+        }
+        .mj-anki-button[data-icon=DIAMOND_FILLED] {
+            background-color: var(--mj-anki-color);
+            color: #ffffff;
+        }
+        .mj-anki-button[data-icon=DIAMOND_OUTLINED] {
+            border: 1.5px solid var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon^=ROUNDED] {
+            border-radius: 6px;
+            color: var(--mj-anki-color);
+        }
         .mj-anki-button[data-icon=ROUNDED] {
             background-color: var(--mj-anki-container);
-            border-radius: 6px;
+        }
+        .mj-anki-button[data-icon=ROUNDED_FILLED] {
+            background-color: var(--mj-anki-color);
+            color: #ffffff;
+        }
+        .mj-anki-button[data-icon=ROUNDED_OUTLINED] {
+            border: 1.5px solid var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon^=SQUARE] {
+            border-radius: 0;
             color: var(--mj-anki-color);
         }
         .mj-anki-button[data-icon=SQUARE] {
             background-color: var(--mj-anki-container);
-            border-radius: 0;
-            color: var(--mj-anki-color);
+        }
+        .mj-anki-button[data-icon=SQUARE_FILLED] {
+            background-color: var(--mj-anki-color);
+            color: #ffffff;
+        }
+        .mj-anki-button[data-icon=SQUARE_OUTLINED] {
+            border: 1.5px solid var(--mj-anki-color);
         }
         .mj-anki-button[data-icon=MINIMAL] {
             color: var(--mj-anki-color);

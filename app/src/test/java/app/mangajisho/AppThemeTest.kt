@@ -127,14 +127,16 @@ class AppThemeTest {
         assertEquals(0xFFC0CAF5.toInt(), dark.onBackground.toArgb())
         // Container fills (e.g. the nav-bar highlight) are purple, not blue0.
         assertEquals(0xFF4A3B7A.toInt(), dark.secondaryContainer.toArgb())
-        // ...but the shared accents it did not replace are unchanged (cyan/magenta).
-        assertEquals(0xFF7DCFFF.toInt(), dark.secondary.toArgb())
+        // Headings (secondary) are the palette purple too, not the blue theme's cyan.
+        assertEquals(0xFF9D7CD8.toInt(), dark.secondary.toArgb())
         assertEquals(0xFFBB9AF7.toInt(), dark.tertiary.toArgb())
 
         val light = appThemeScheme(AppTheme.TOKYO_NIGHT_PURPLE, isDark = false, amoled = false)
         // Day purple #7847bd is primary in the light scheme.
         assertEquals(0xFF7847BD.toInt(), light.primary.toArgb())
         assertEquals(0xFFE1E2E7.toInt(), light.background.toArgb())
+        // ...and the light headings are day purple, not the blue theme's cyan.
+        assertEquals(0xFF7847BD.toInt(), light.secondary.toArgb())
 
         // Distinct from the blue Tokyo Night theme in both modes.
         assertNotEquals(

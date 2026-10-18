@@ -415,7 +415,8 @@ class AnkiManager(
             return@withContext emptyMap()
         }
         val indexedFormats = settings.cardFormats.mapIndexedNotNull { index, format ->
-            if (format.isConfigured()) index to format else null
+            // NONE renders no button, so there is nothing to probe for it.
+            if (format.isConfigured() && format.icon != AddNoteIcon.NONE) index to format else null
         }
         if (indexedFormats.isEmpty()) return@withContext emptyMap()
         val (backend, kind) = runCatching { backendFor(settings) }.getOrNull()

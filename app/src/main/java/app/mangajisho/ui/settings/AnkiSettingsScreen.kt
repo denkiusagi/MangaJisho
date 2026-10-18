@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1468,6 +1471,7 @@ private fun CardSetupScreen(
     onBack: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
     val formats = settings.cardFormats
     val selected = selectedTab.coerceIn(0, (formats.size - 1).coerceAtLeast(0))
 
@@ -1554,22 +1558,75 @@ private fun CardSetupScreen(
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
-            OutlinedButton(
-                onClick = onRefreshLists,
-                enabled = !listsLoading,
+            // Delete sits on the same line as the reload button and removes
+            // the currently selected format; a single format cannot be
+            // deleted. The two split the width 50/50 when both are visible.
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Reload decks and models")
+                if (formats.size > 1) {
+                    val formatToDelete = formats.getOrNull(selected)
+                    Button(
+                        onClick = { showDeleteDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Delete")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRefreshLists,
+                    enabled = !listsLoading,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Refresh Anki")
+                }
+            }
+
+            if (showDeleteDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteDialog = false },
+                    title = { Text("Delete format?") },
+                    text = {
+                        Text(
+                            "Delete \"${formats.getOrNull(selected)?.name ?: "this format"}\" " +
+                                "and its card configuration? This cannot be undone."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showDeleteDialog = false
+                            onUpdate(
+                                settings.copy(
+                                    cardFormats = formats.filterIndexed { i, _ -> i != selected }
+                                )
+                            )
+                            selectedTab = (selected - 1).coerceAtLeast(0)
+                        }) { Text("Delete") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
             }
 
             formats.getOrNull(selected)?.let { format ->
                 SwitchPreferenceRow(
                     title = "Load in Anki browser",
-                    subtitle = "Include this format's deck and note type in the Anki tab",
+                    subtitle = "Include this format in the Anki tab",
                     checked = format.enabledInBrowser,
                     onCheckedChange = { enabled ->
                         val list = formats.toMutableList()
@@ -1585,23 +1642,13 @@ private fun CardSetupScreen(
                     listsLoading = listsLoading,
                     markers = settings.availableMarkers,
                     useUniversalOverwrite = settings.useUniversalOverwrite,
-                    universalOverwriteMode = settings.universalOverwriteMode,
                     onLoadFields = { onRefreshFields(format.model) },
                     onRefreshLists = onRefreshLists,
                     onChange = { next ->
                         val list = formats.toMutableList()
                         list[selected] = next
                         onUpdate(settings.copy(cardFormats = list))
-                    },
-                    onDelete = {
-                        onUpdate(
-                            settings.copy(
-                                cardFormats = formats.filterIndexed { i, _ -> i != selected }
-                            )
-                        )
-                        selectedTab = (selected - 1).coerceAtLeast(0)
-                    },
-                    showDelete = formats.size > 1
+                    }
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -1662,10 +1709,12 @@ private fun OverwriteModeDropdown(
 }
 
 /**
- * Button-style picker shown at the start of each card format: 7 small
+ * Button-style picker shown at the start of each card format: the small
  * Material-3 "+" options (one glyph, only the container differs) so every
- * choice looks like it belongs to the same UI. The button color in results
- * follows the card state (new / duplicate / overwrite), not the theme.
+ * choice looks like it belongs to the same UI. Each shape (circle, diamond,
+ * rounded square, square) comes in filled / tonal / outlined, plus Minimal
+ * (bare plus) and None (no button). The button color in results follows the
+ * card state (new / duplicate / overwrite), not the theme.
  */
 @Composable
 private fun ButtonStylePicker(
@@ -1733,6 +1782,40 @@ private val AnkiPreviewGreen = Color(0xFF5CB85C)
 private val AnkiPreviewGreenContainer = Color(0x295CB85C)
 
 @Composable
+private fun AnkiDiamondPreview(filled: Boolean, outlined: Boolean) {
+    Box(
+        modifier = Modifier.size(18.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .rotate(45f)
+                .clip(RoundedCornerShape(4.dp))
+                .then(
+                    when {
+                        outlined -> Modifier.border(
+                            1.5.dp, AnkiPreviewGreen, RoundedCornerShape(4.dp)
+                        )
+                        filled -> Modifier.background(AnkiPreviewGreen)
+                        else -> Modifier.background(AnkiPreviewGreenContainer)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.Add,
+                contentDescription = null,
+                tint = if (filled) Color.White else AnkiPreviewGreen,
+                modifier = Modifier
+                    .size(11.dp)
+                    .rotate(-45f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun AnkiPlusPreview(style: AddNoteIcon) {
     val box = Modifier.size(26.dp)
     val glyph = @Composable { tint: Color ->
@@ -1743,7 +1826,18 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
             modifier = Modifier.size(15.dp)
         )
     }
+    // The diamond's rotated box: filled/tonal/outlined container variants.
     when (style) {
+        AddNoteIcon.DIAMOND_FILLED -> AnkiDiamondPreview(filled = true, outlined = false)
+        AddNoteIcon.DIAMOND -> AnkiDiamondPreview(filled = false, outlined = false)
+        AddNoteIcon.DIAMOND_OUTLINED -> AnkiDiamondPreview(filled = false, outlined = true)
+        AddNoteIcon.NONE -> Icon(
+            Icons.Filled.Block,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(20.dp)
+        )
+
         AddNoteIcon.FILLED -> Box(
             modifier = box
                 .clip(CircleShape)
@@ -1765,28 +1859,12 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
 
-        AddNoteIcon.DIAMOND -> Box(
-            modifier = box,
+        AddNoteIcon.ROUNDED_FILLED -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(7.dp))
+                .background(AnkiPreviewGreen),
             contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .rotate(45f)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(AnkiPreviewGreenContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.Add,
-                    contentDescription = null,
-                    tint = AnkiPreviewGreen,
-                    modifier = Modifier
-                        .size(11.dp)
-                        .rotate(-45f)
-                )
-            }
-        }
+        ) { glyph(Color.White) }
 
         AddNoteIcon.ROUNDED -> Box(
             modifier = box
@@ -1795,10 +1873,31 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
 
+        AddNoteIcon.ROUNDED_OUTLINED -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(7.dp))
+                .border(1.5.dp, AnkiPreviewGreen, RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+
+        AddNoteIcon.SQUARE_FILLED -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(0.dp))
+                .background(AnkiPreviewGreen),
+            contentAlignment = Alignment.Center
+        ) { glyph(Color.White) }
+
         AddNoteIcon.SQUARE -> Box(
             modifier = box
                 .clip(RoundedCornerShape(0.dp))
                 .background(AnkiPreviewGreenContainer),
+            contentAlignment = Alignment.Center
+        ) { glyph(AnkiPreviewGreen) }
+
+        AddNoteIcon.SQUARE_OUTLINED -> Box(
+            modifier = box
+                .clip(RoundedCornerShape(0.dp))
+                .border(1.5.dp, AnkiPreviewGreen, RoundedCornerShape(0.dp)),
             contentAlignment = Alignment.Center
         ) { glyph(AnkiPreviewGreen) }
 
@@ -1810,12 +1909,11 @@ private fun AnkiPlusPreview(style: AddNoteIcon) {
 }
 
 private fun buttonStyleLabel(style: AddNoteIcon): String = when (style) {
-    AddNoteIcon.FILLED -> "Filled"
-    AddNoteIcon.TONAL -> "Tonal"
-    AddNoteIcon.OUTLINED -> "Outlined"
-    AddNoteIcon.DIAMOND -> "Diamond"
-    AddNoteIcon.ROUNDED -> "Rounded"
-    AddNoteIcon.SQUARE -> "Square"
+    AddNoteIcon.NONE -> "None"
+    AddNoteIcon.FILLED, AddNoteIcon.TONAL, AddNoteIcon.OUTLINED -> "Circle"
+    AddNoteIcon.DIAMOND_FILLED, AddNoteIcon.DIAMOND, AddNoteIcon.DIAMOND_OUTLINED -> "Diamond"
+    AddNoteIcon.ROUNDED_FILLED, AddNoteIcon.ROUNDED, AddNoteIcon.ROUNDED_OUTLINED -> "Rounded"
+    AddNoteIcon.SQUARE_FILLED, AddNoteIcon.SQUARE, AddNoteIcon.SQUARE_OUTLINED -> "Square"
     AddNoteIcon.MINIMAL -> "Minimal"
 }
 
@@ -1829,12 +1927,9 @@ private fun CardFormatEditor(
     listsLoading: Boolean,
     markers: List<String>,
     useUniversalOverwrite: Boolean,
-    universalOverwriteMode: OverwriteMode,
     onLoadFields: () -> Unit,
     onRefreshLists: () -> Unit,
-    onChange: (AnkiCardFormat) -> Unit,
-    onDelete: () -> Unit,
-    showDelete: Boolean
+    onChange: (AnkiCardFormat) -> Unit
 ) {
     // The model's field list drives the editors below: one row per model
     // field (template preserved by name). Fetch it whenever the model changes.
@@ -1863,24 +1958,13 @@ private fun CardFormatEditor(
                 selected = format.icon,
                 onSelect = { onChange(format.copy(icon = it)) }
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = format.name,
-                    onValueChange = { onChange(format.copy(name = it)) },
-                    label = { Text("Format name") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                if (showDelete) {
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = "Delete ${format.name}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            OutlinedTextField(
+                value = format.name,
+                onValueChange = { onChange(format.copy(name = it)) },
+                label = { Text("Format name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
             NamePicker(
                 label = "Deck",
                 value = format.deck,
@@ -1904,60 +1988,27 @@ private fun CardFormatEditor(
                         field = format.fields[fieldName] ?: AnkiField(),
                         markers = markers,
                         useUniversalOverwrite = useUniversalOverwrite,
-                        universalOverwriteMode = universalOverwriteMode,
                         onChange = { next ->
                             onChange(format.copy(fields = format.fields + (fieldName to next)))
                         }
                     )
                 }
             } else {
-                // Model fields unknown (still loading or fetch failed): let the
-                // user retry, or edit fields manually so they are never stuck.
+                // No model fields to edit. When a model IS selected this is a
+                // load/fetch problem — offer the retry. When no deck/model is
+                // selected there is nothing to configure against: manual
+                // field editing is gone (it invited names the note type does
+                // not have), so just say what is needed.
                 if (format.model.isNotBlank()) {
                     OutlinedButton(onClick = onLoadFields) {
                         Text("Load model fields")
                     }
-                }
-                format.fields.forEach { (fieldName, field) ->
-                    FieldEditor(
-                        fieldName = fieldName,
-                        field = field,
-                        markers = markers,
-                        useUniversalOverwrite = useUniversalOverwrite,
-                        universalOverwriteMode = universalOverwriteMode,
-                        onChange = { next ->
-                            onChange(format.copy(fields = format.fields + (fieldName to next)))
-                        },
-                        onRename = { nextName ->
-                            if (nextName.isNotBlank() && !format.fields.containsKey(nextName)) {
-                                val reordered = LinkedHashMap<String, AnkiField>()
-                                format.fields.forEach { (k, v) ->
-                                    if (k == fieldName) reordered[nextName] = v else reordered[k] =
-                                        v
-                                }
-                                onChange(format.copy(fields = reordered))
-                            }
-                        },
-                        onDelete = {
-                            onChange(format.copy(fields = format.fields - fieldName))
-                        }
+                } else {
+                    Text(
+                        "Select a deck and note type to start adding fields",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-                OutlinedButton(
-                    onClick = {
-                        val base = "Field ${format.fields.size + 1}"
-                        var name = base
-                        var n = 2
-                        while (format.fields.containsKey(name)) {
-                            name = "$base $n"
-                            n++
-                        }
-                        onChange(format.copy(fields = format.fields + (name to AnkiField("{expression}"))))
-                    }
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add field")
                 }
             }
         }
@@ -1975,7 +2026,6 @@ private fun ModelFieldEditor(
     field: AnkiField,
     markers: List<String>,
     useUniversalOverwrite: Boolean,
-    universalOverwriteMode: OverwriteMode,
     onChange: (AnkiField) -> Unit
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
@@ -1992,7 +2042,6 @@ private fun ModelFieldEditor(
             field = field,
             markers = markers,
             useUniversalOverwrite = useUniversalOverwrite,
-            universalOverwriteMode = universalOverwriteMode,
             onDismiss = { pickerOpen = false },
             onConfirm = {
                 onChange(it)
@@ -2058,7 +2107,6 @@ private fun MarkerPickerDialog(
     field: AnkiField,
     markers: List<String>,
     useUniversalOverwrite: Boolean,
-    universalOverwriteMode: OverwriteMode,
     onDismiss: () -> Unit,
     onConfirm: (AnkiField) -> Unit
 ) {
@@ -2102,15 +2150,18 @@ private fun MarkerPickerDialog(
         Column(
             modifier = Modifier.heightIn(max = 460.dp)
         ) {
-            OverwriteModeDropdown(
-                label = "On duplicate",
-                selected = if (useUniversalOverwrite) universalOverwriteMode else overwriteMode,
-                onSelect = { overwriteMode = it },
-                enabled = !useUniversalOverwrite,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+            // Universal rule covers every field, so a per-field rule would be a
+            // lie — hide the dropdown entirely when it is in force.
+            if (!useUniversalOverwrite) {
+                OverwriteModeDropdown(
+                    label = "On duplicate",
+                    selected = overwriteMode,
+                    onSelect = { overwriteMode = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -2278,53 +2329,6 @@ private fun CustomMarkerRow(
     }
 }
 
-
-@Composable
-private fun FieldEditor(
-    fieldName: String,
-    field: AnkiField,
-    markers: List<String>,
-    useUniversalOverwrite: Boolean,
-    universalOverwriteMode: OverwriteMode,
-    onChange: (AnkiField) -> Unit,
-    onRename: (String) -> Unit,
-    onDelete: () -> Unit
-) {
-    var pickerOpen by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = fieldName,
-                onValueChange = onRename,
-                label = { Text("Field") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "Delete field $fieldName",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        FieldValueButton(field = field) { pickerOpen = true }
-    }
-    if (pickerOpen) {
-        MarkerPickerDialog(
-            title = "Send to $fieldName",
-            field = field,
-            markers = markers,
-            useUniversalOverwrite = useUniversalOverwrite,
-            universalOverwriteMode = universalOverwriteMode,
-            onDismiss = { pickerOpen = false },
-            onConfirm = {
-                onChange(it)
-                pickerOpen = false
-            }
-        )
-    }
-}
 
 /**
  * Deck / note-type picker: a choice, not a text field.

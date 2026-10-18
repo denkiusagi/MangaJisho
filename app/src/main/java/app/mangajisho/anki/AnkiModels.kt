@@ -12,29 +12,42 @@ import app.mangajisho.source.mangaSourceLabel
 enum class CardFormatType { TERM, KANJI }
 
 /**
- * The visual style of the per-entry "add to Anki" button. All seven are the
+ * The visual style of the per-entry "add to Anki" button. All styles are the
  * same small Material-3 "+" (one glyph, one size); only the container
- * differs, so every option looks like it belongs to the same UI:
- * filled circle, tonal circle, outlined circle, tonal diamond (a 45° rotated
- * square with a counter-rotated plus), tonal rounded square, sharp tonal
- * square, or a bare plus with no container.
+ * differs, so every option looks like it belongs to the same UI. Each shape
+ * (circle, diamond, rounded square, square) comes in the three Material-3
+ * variants — filled, tonal, outlined — plus [MINIMAL] (a bare plus with no
+ * container) and [NONE] (no button rendered for the format at all).
+ *
+ * Declaration order is the display order in the card-setup style picker:
+ * shapes grouped, variants in M3 order within each shape.
  */
-enum class AddNoteIcon { FILLED, TONAL, OUTLINED, DIAMOND, ROUNDED, SQUARE, MINIMAL;
+enum class AddNoteIcon {
+    MINIMAL,
+    NONE,
+    FILLED, TONAL, OUTLINED,
+    DIAMOND_FILLED, DIAMOND, DIAMOND_OUTLINED,
+    ROUNDED_FILLED, ROUNDED, ROUNDED_OUTLINED,
+    SQUARE_FILLED, SQUARE, SQUARE_OUTLINED;
+
     companion object {
         /**
-         * Maps a persisted name to a style, including the pre-M3 legacy
-         * names (BIG_CIRCLE/SMALL_CIRCLE/BIG_SQUARE/BIG_DIAMOND, which were
-         * text glyphs) and the short-lived ELEVATED style. Unknown names
-         * fall back to [FILLED].
+         * Maps a persisted name to a style: exact names round-trip through
+         * settings JSON; the pre-M3 legacy names (BIG_CIRCLE/SMALL_CIRCLE/
+         * BIG_SQUARE/BIG_DIAMOND, which were text glyphs) and the short-lived
+         * ELEVATED style map onto their surviving shapes. Unknown names fall
+         * back to [FILLED].
          */
-        fun fromPersistedName(name: String?): AddNoteIcon = when (name) {
-            "FILLED", "BIG_CIRCLE" -> FILLED
-            "TONAL" -> TONAL
-            "OUTLINED" -> OUTLINED
-            "DIAMOND", "ELEVATED" -> DIAMOND
-            "ROUNDED", "BIG_SQUARE", "BIG_DIAMOND" -> ROUNDED
-            "MINIMAL", "SMALL_CIRCLE" -> MINIMAL
-            else -> FILLED
+        fun fromPersistedName(name: String?): AddNoteIcon {
+            val exact = entries.firstOrNull { it.name == name }
+            if (exact != null) return exact
+            return when (name) {
+                "BIG_CIRCLE" -> FILLED
+                "SMALL_CIRCLE" -> MINIMAL
+                "BIG_SQUARE", "BIG_DIAMOND" -> ROUNDED
+                "ELEVATED" -> DIAMOND
+                else -> FILLED
+            }
         }
     }
 }

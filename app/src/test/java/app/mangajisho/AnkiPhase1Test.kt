@@ -232,9 +232,13 @@ class AnkiPhase1Test {
     }
 
     @Test
-    fun buttonContainerRendersAllSevenStyles() {
-        assertEquals(7, app.mangajisho.anki.AddNoteIcon.values().size)
-        val buttons = app.mangajisho.anki.AddNoteIcon.values().mapIndexed { i, icon ->
+    fun buttonContainerRendersAllStyles() {
+        // NONE renders no button at all (skipped in buttonsForEntry), so the
+        // data-icon renderer only ever sees the other styles.
+        assertEquals(14, app.mangajisho.anki.AddNoteIcon.entries.size)
+        val renderStyles = app.mangajisho.anki.AddNoteIcon.entries
+            .filter { it != app.mangajisho.anki.AddNoteIcon.NONE }
+        val buttons = renderStyles.mapIndexed { i, icon ->
             AnkiButtonRenderer.Button(
                 i,
                 app.mangajisho.anki.AnkiButtonState(i),
@@ -243,7 +247,7 @@ class AnkiPhase1Test {
             )
         }
         val html = AnkiButtonRenderer.renderContainer(0, buttons)
-        app.mangajisho.anki.AddNoteIcon.values().forEach { icon ->
+        renderStyles.forEach { icon ->
             assertTrue(html.contains("data-icon=\"${icon.name}\""))
         }
         // Exactly one shared plus glyph per button.
@@ -251,6 +255,26 @@ class AnkiPhase1Test {
             buttons.size,
             html.split("mj-anki-glyph").size - 1
         )
+    }
+
+    @Test
+    fun noButtonStyleRendersNoButton() {
+        val buttons = AnkiButtonRenderer.buttonsForEntry(
+            listOf(
+                app.mangajisho.anki.AnkiCardFormat(
+                    deck = "Default",
+                    model = "Basic",
+                    icon = app.mangajisho.anki.AddNoteIcon.NONE
+                ),
+                app.mangajisho.anki.AnkiCardFormat(
+                    deck = "Default",
+                    model = "Basic",
+                    icon = app.mangajisho.anki.AddNoteIcon.FILLED
+                )
+            )
+        )
+        assertEquals(1, buttons.size)
+        assertEquals(app.mangajisho.anki.AddNoteIcon.FILLED, buttons[0].icon)
     }
 
     @Test
@@ -401,6 +425,10 @@ class AnkiPhase1Test {
         assertEquals(icons["DIAMOND"], migrated("ELEVATED"))
         assertEquals(icons["FILLED"], migrated("bogus"))
         assertEquals(icons["FILLED"], migrated(null))
+        // New names round-trip exactly (incl. NONE, DIAMOND variants).
+        app.mangajisho.anki.AddNoteIcon.entries.forEach { icon ->
+            assertEquals(icon, migrated(icon.name))
+        }
         // Round-trips through settings JSON.
         val settings = app.mangajisho.anki.AnkiSettings(
             cardFormats = listOf(

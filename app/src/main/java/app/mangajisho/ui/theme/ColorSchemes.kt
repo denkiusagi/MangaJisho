@@ -276,7 +276,10 @@ internal object TokyoNightColorScheme {
  * is the colour `tokyonight.nvim` names `purple`, and the one the VS Code /
  * [tokyonight.org](https://tokyonight.org/palette/) palette labels the
  * **"Purple accent"** (the similarly-toned `#BB9AF7` is *magenta*, kept here as
- * the tertiary). Containers are tinted to match the purple primary.
+ * the tertiary). `secondary` — the colour the Settings section headings use —
+ * is the same purple, not the blue theme's cyan: the palette has no other
+ * purple-family shade to spend on that slot. Containers are tinted to match
+ * the purple primary.
  */
 internal object TokyoNightPurpleColorScheme {
     val dark = darkColorScheme(
@@ -285,7 +288,7 @@ internal object TokyoNightPurpleColorScheme {
         primaryContainer = Color(0xFF4A3B7A), // purple, darkened for a container
         onPrimaryContainer = Color(0xFFC0CAF5), // fg
         inversePrimary = Color(0xFF4A3B7A), // purple container
-        secondary = Color(0xFF7DCFFF), // cyan
+        secondary = Color(0xFF9D7CD8), // purple — headings follow the purple accent
         onSecondary = Color(0xFF1A1B26),
         secondaryContainer = Color(0xFF4A3B7A), // purple; containers follow the primary hue
         onSecondaryContainer = Color(0xFFC0CAF5), // fg
@@ -324,7 +327,7 @@ internal object TokyoNightPurpleColorScheme {
         primaryContainer = Color(0xFFCFBFEA), // light purple
         onPrimaryContainer = Color(0xFF3A1F63),
         inversePrimary = Color(0xFF9D7CD8),
-        secondary = Color(0xFF007197), // cyan
+        secondary = Color(0xFF7847BD), // day purple
         onSecondary = Color(0xFFFFFFFF),
         secondaryContainer = Color(0xFFCFBFEA), // light purple
         onSecondaryContainer = Color(0xFF3A1F63),
