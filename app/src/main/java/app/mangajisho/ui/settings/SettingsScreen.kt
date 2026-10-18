@@ -2037,6 +2037,11 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
             prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE, false)
         )
     }
+    var doubleTapFull by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_SELECTION_DOUBLE_TAP_FULL, true)
+        )
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -2195,6 +2200,20 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                     prefs.edit()
                         .putBoolean(
                             SideTabAccessibilityService.KEY_SELECTION_TAP_OUTSIDE_CLOSE,
+                            enabled
+                        )
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Full screenshot on double-tap",
+                subtitle = "Double-tapping the overlay captures the whole screen and reads it in the Camera OCR view — also while a selection is drawn, and on the Anki screenshot picker (where it becomes the card's screenshot).",
+                checked = doubleTapFull,
+                onCheckedChange = { enabled ->
+                    doubleTapFull = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_SELECTION_DOUBLE_TAP_FULL,
                             enabled
                         )
                         .apply()

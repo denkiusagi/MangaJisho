@@ -23,10 +23,20 @@ class SelectionOverlayView(context: Context) : View(context) {
 
     /**
      * Invoked by the full-screen button (left of the close X): take a
-     * full-screen capture instead of a region. Shown only when
-     * [showFullScreenshotButton] is set (the Anki card-screenshot overlay).
+     * full-screen capture instead of a region. When set the button is drawn
+     * (the Anki card-screenshot overlay and the plain OCR overlay alike).
      */
     var onFullScreenshot: (() -> Unit)? = null
+
+    /**
+     * Invoked on a double-tap anywhere that is not one of the drawn buttons —
+     * including while a selection has been drawn but not confirmed. Only set
+     * when the user's double-tap preference is on, which also switches the
+     * tap-outside close into a deferred (double-tap-aware) mode: the first tap
+     * waits one double-tap window before closing, so the two gestures can
+     * never both fire.
+     */
+    var onDoubleTap: (() -> Unit)? = null
 
     /**
      * When false, no Confirm button is drawn and releasing a valid drag
@@ -94,6 +104,25 @@ class SelectionOverlayView(context: Context) : View(context) {
     private var downY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
+    // Double-tap detection, hand-rolled to coexist with the deferred-drag
+    // logic above (a GestureDetector would need the whole stream). The
+    // previous quick tap's position/time is remembered; a second DOWN within
+    // the double-tap window and slop of it fires [onDoubleTap] on UP. While
+    // detection is live ([onDoubleTap] set), the tap-outside close defers one
+    // double-tap window, giving the second tap the chance to arrive.
+    private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+    private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop
+    private var lastTapUpTime = 0L
+    private var lastTapUpX = 0f
+    private var lastTapUpY = 0f
+    private var secondTapDown = false
+    private var pendingClose: Runnable? = null
+
+    private fun cancelPendingClose() {
+        pendingClose?.let { removeCallbacks(it) }
+        pendingClose = null
+    }
+
     private val closeBtnRect = RectF()
     private val fullBtnRect = RectF()
     private val confirmBtnRect = RectF()
@@ -128,6 +157,8 @@ class SelectionOverlayView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        cancelPendingClose()
+        secondTapDown = false
         suppressSystemGestures(false)
         super.onDetachedFromWindow()
     }
@@ -277,20 +308,37 @@ class SelectionOverlayView(context: Context) : View(context) {
         val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // A second DOWN within the double-tap window of the previous
+                // quick tap is that tap's second half: cancel the deferred
+                // single-tap close (if any) and fire on UP.
+                secondTapDown = onDoubleTap != null &&
+                    lastTapUpTime != 0L &&
+                    event.eventTime - lastTapUpTime <= doubleTapTimeout &&
+                    abs(x - lastTapUpX) <= doubleTapSlop &&
+                    abs(y - lastTapUpY) <= doubleTapSlop
+                if (secondTapDown) cancelPendingClose()
                 if (showFullScreenshotButton && fullBtnRect.contains(x, y)) {
+                    secondTapDown = false
+                    cancelPendingClose()
                     onFullScreenshot?.invoke()
                     return true
                 }
                 if (closeBtnRect.contains(x, y)) {
+                    secondTapDown = false
+                    cancelPendingClose()
                     onCancel?.invoke()
                     return true
                 }
                 if (showConfirmButton && confirmBtnRect.contains(x, y)) {
+                    secondTapDown = false
+                    cancelPendingClose()
                     onConfirm?.invoke(Rect(selection))
                     return true
                 }
                 val corner = findCorner(x, y)
                 if (corner >= 0) {
+                    secondTapDown = false
+                    cancelPendingClose()
                     resizingCorner = corner
                     pendingStart = false
                     selecting = false
@@ -313,6 +361,11 @@ class SelectionOverlayView(context: Context) : View(context) {
                 if (pendingStart) {
                     if (abs(x - downX) > touchSlop || abs(y - downY) > touchSlop) {
                         pendingStart = false
+                        // Movement: this stream is a new selection, not the
+                        // second half of a double-tap, and the earlier tap's
+                        // deferred close is superseded by the drag.
+                        secondTapDown = false
+                        cancelPendingClose()
                         selecting = true
                         selection.set(
                             min(downX, x).toInt(), min(downY, y).toInt(),
@@ -334,6 +387,14 @@ class SelectionOverlayView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (secondTapDown) {
+                    secondTapDown = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        lastTapUpTime = 0L
+                        onDoubleTap?.invoke()
+                    }
+                    return true
+                }
                 if (resizingCorner >= 0) {
                     resizingCorner = -1
                     if (selection.width() > dp(4f) && selection.height() > dp(4f)) {
@@ -347,13 +408,30 @@ class SelectionOverlayView(context: Context) : View(context) {
                 }
                 if (pendingStart) {
                     pendingStart = false
-                    if (event.actionMasked == MotionEvent.ACTION_UP &&
-                        tapOutsideToClose && showConfirmButton
-                    ) {
-                        val inside = hasSelection && selection.contains(x.toInt(), y.toInt())
-                        if (!inside) {
-                            onCancel?.invoke()
-                            return true
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        // Remember this tap for the double-tap pairing.
+                        lastTapUpTime = event.eventTime
+                        lastTapUpX = x
+                        lastTapUpY = y
+                        if (tapOutsideToClose && showConfirmButton) {
+                            val inside =
+                                hasSelection && selection.contains(x.toInt(), y.toInt())
+                            if (!inside) {
+                                if (onDoubleTap != null) {
+                                    // Defer one double-tap window: if a second
+                                    // tap arrives it becomes the full-screen
+                                    // double-tap instead of the close.
+                                    val close = Runnable {
+                                        pendingClose = null
+                                        onCancel?.invoke()
+                                    }
+                                    pendingClose = close
+                                    postDelayed(close, doubleTapTimeout)
+                                } else {
+                                    onCancel?.invoke()
+                                    return true
+                                }
+                            }
                         }
                     }
                     return true

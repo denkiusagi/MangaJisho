@@ -1,5 +1,6 @@
 package app.mangajisho
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        intent?.removeExtra(EXTRA_OPEN_CAMERA_OCR)
         val appearanceManager = (application as MangaJishoApp).appearanceManager
         setContent {
             val appearance by appearanceManager.state.collectAsState()
@@ -30,6 +32,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Single-top relaunch while the app is already foreground: the OCR
+        // overlay's full-screenshot handoff arrives here too. The handoff
+        // itself rides CameraOcrBridge's StateFlows (which replay to a cold
+        // MainScreen and notify a warm one); the extra is consumed so an
+        // activity recreation never re-runs its handling.
+        intent.removeExtra(EXTRA_OPEN_CAMERA_OCR)
+    }
+
     override fun onStop() {
         super.onStop()
         val ankiManager = (application as MangaJishoApp).ankiManager
@@ -39,5 +51,10 @@ class MainActivity : ComponentActivity() {
         // Settings writes are coalesced off the UI thread; flush the pending one
         // so an edit made just before backgrounding cannot be lost.
         lifecycleScope.launch { ankiManager.awaitSettingsPersisted() }
+    }
+
+    companion object {
+        /** Intent extra: foreground the app on the OCR tab (full-screenshot OCR). */
+        const val EXTRA_OPEN_CAMERA_OCR = "app.mangajisho.OPEN_CAMERA_OCR"
     }
 }

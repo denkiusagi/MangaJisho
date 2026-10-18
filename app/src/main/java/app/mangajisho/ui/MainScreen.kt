@@ -31,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.mangajisho.MangaJishoApp
+import app.mangajisho.ocr.CameraOcrBridge
 import app.mangajisho.ocr.CameraOcrPrefs
 import app.mangajisho.ui.anki.AnkiScreen
 import app.mangajisho.ui.ocr.OcrScreen
@@ -103,6 +105,21 @@ fun MainScreen() {
     ) {
         returnToOcrOnBack = false
         selectedTab = MainTab.Ocr
+    }
+
+    // Deep link from the OCR overlay: a full-screenshot capture there (the
+    // button or a double-tap) hands its frame to the Camera OCR view and
+    // asks for the OCR tab. The StateFlow replays to a cold MainScreen
+    // (activity (re)created by the service's launch) and notifies a warm one
+    // (single-top onNewIntent); consume on receipt so it fires once.
+    LaunchedEffect(Unit) {
+        CameraOcrBridge.openRequest.collect { open ->
+            if (open) {
+                CameraOcrBridge.consumeOpenRequest()
+                returnToOcrOnBack = false
+                selectedTab = MainTab.Ocr
+            }
+        }
     }
 
     Scaffold(

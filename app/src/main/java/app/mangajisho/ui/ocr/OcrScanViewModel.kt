@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.mangajisho.MangaJishoApp
+import app.mangajisho.ocr.CameraOcrBridge
 import app.mangajisho.ocr.OcrBlock
 import app.mangajisho.ocr.OcrBox
 import app.mangajisho.ocr.OcrResult
@@ -53,6 +54,21 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    init {
+        // Full-screen frames from the OCR overlay (full-screenshot button /
+        // double-tap) land here through [CameraOcrBridge], whether the VM is
+        // created fresh by the tab switch or already alive from a previous
+        // image. Collecting (not reading) keeps later captures working.
+        viewModelScope.launch {
+            CameraOcrBridge.pendingFrame.collect { frame ->
+                if (frame != null) {
+                    CameraOcrBridge.consumeFrame()
+                    startFromFullScreenshot(frame)
+                }
+            }
+        }
+    }
+
     fun clearMessage() {
         _message.value = null
     }
@@ -82,6 +98,27 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _stage.value = runOcr(bitmap)
         }
+    }
+
+    /**
+     * A full-screen frame from the OCR overlay: downscale to the same side
+     * cap the gallery decoder applies (the screen is taller than it), then
+     * the same pipeline as any picked image.
+     */
+    private fun startFromFullScreenshot(frame: Bitmap) {
+        val maxSide = maxOf(frame.width, frame.height)
+        val bitmap = if (maxSide > MAX_DECODE_SIDE) {
+            val scale = MAX_DECODE_SIDE.toFloat() / maxSide
+            val scaled = Bitmap.createBitmap(
+                frame, 0, 0, frame.width, frame.height,
+                android.graphics.Matrix().apply { postScale(scale, scale) }, true
+            )
+            if (scaled !== frame) frame.recycle()
+            scaled
+        } else {
+            frame
+        }
+        startReading(bitmap)
     }
 
     /** The user closed the reading stage: drop the image and results. */

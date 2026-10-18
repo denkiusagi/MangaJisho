@@ -53,6 +53,8 @@ import app.mangajisho.ocr.OcrBox
 import app.mangajisho.ocr.OcrLine
 import app.mangajisho.ocr.OcrResult
 import app.mangajisho.ocr.SentenceSplitter
+import app.mangajisho.ocr.CameraOcrBridge
+import app.mangajisho.MainActivity
 import app.mangajisho.ocr.models.ModelRepository
 import app.mangajisho.ocr.models.ModelsMissingException
 import app.mangajisho.source.MangaSourceInfo
@@ -512,6 +514,14 @@ class SideTabAccessibilityService : AccessibilityService() {
             prefs().getBoolean(KEY_SELECTION_TAP_OUTSIDE_CLOSE, false)
         view.showFullScreenshotButton = showFullScreenshotButton
         view.onFullScreenshot = onFullScreenshot
+        // Double-tap does what the full-screen button does for this session:
+        // the Anki flow's handler when one was given, the Camera OCR handoff
+        // otherwise. Only wired when the preference is on — its absence is
+        // also what keeps the view's tap-outside close immediate instead of
+        // double-tap-aware.
+        if (prefs().getBoolean(KEY_SELECTION_DOUBLE_TAP_FULL, true)) {
+            view.onDoubleTap = onFullScreenshot ?: ::runFullScreenshotToCameraOcr
+        }
         view.onCancel = {
             (onCancel ?: { dismissSelectionOverlay() }).invoke()
         }
@@ -561,7 +571,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (selectionOverlayView != null || selectionOverlayHidden) {
             toggleSelectionOverlay()
         } else {
-            showSelectionOverlay()
+            // The full-screen button (and the double-tap) hand the frame to
+            // the Camera OCR view instead of cropping a region.
+            showSelectionOverlay(
+                showFullScreenshotButton = true,
+                onFullScreenshot = { runFullScreenshotToCameraOcr() }
+            )
         }
     }
 
@@ -997,6 +1012,46 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // success path's `await()` leaves nothing pending, and failure
                 // paths above must stop the choreography's taps mid-flight.
                 source?.cancel()
+            }
+        }
+    }
+
+    /**
+     * Full-screen capture requested from the plain OCR session's selection
+     * overlay (the full-screen button or a double-tap): the whole frame goes
+     * to the Camera OCR view (the OCR tab's photo flow), which runs the usual
+     * detection/OCR pipeline and shows the blocks — no crop, no popup. The
+     * app is foregrounded on the OCR tab via [CameraOcrBridge].
+     *
+     * No-op while another capture/Anki flow owns the session.
+     */
+    private fun runFullScreenshotToCameraOcr() {
+        if (pendingRect != null || pendingAnkiScreenshot != null) return
+        dismissSelectionOverlay()
+        ocrScope.launch {
+            hideForCapture()
+            try {
+                val frame = captureScreenFrame()
+                restoreSideTab()
+                if (frame == null) {
+                    toast("Could not capture the screen")
+                    return@launch
+                }
+                CameraOcrBridge.postFullScreenshot(frame)
+                startActivity(
+                    Intent(this@SideTabAccessibilityService, MainActivity::class.java)
+                        .addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
+                        .putExtra(MainActivity.EXTRA_OPEN_CAMERA_OCR, true)
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e(TAG, "Full-screen capture failed", e)
+                toast("Could not capture the screen")
+                restoreSideTab()
             }
         }
     }
@@ -3532,6 +3587,14 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_POPUP_FLOAT_LOCK = "popup_float_resize_locked"
         const val KEY_SELECTION_SHOW_CONFIRM = "selection_show_confirm"
         const val KEY_SELECTION_TAP_OUTSIDE_CLOSE = "selection_tap_outside_close"
+        /**
+         * When true, double-tapping the selection overlay (with a selection
+         * drawn or not) takes a full-screen shot — for the plain OCR session
+         * that frame is sent to the Camera OCR view, for an Anki screenshot
+         * session it is the card's screenshot. Off restores the immediate
+         * single-tap close with no double-tap detection.
+         */
+        const val KEY_SELECTION_DOUBLE_TAP_FULL = "selection_double_tap_full"
         const val KEY_DEBUG_INSPECTOR = "debug_window_inspector"
         /**
          * Debug-only: re-enables the side tab's long press (source preview).

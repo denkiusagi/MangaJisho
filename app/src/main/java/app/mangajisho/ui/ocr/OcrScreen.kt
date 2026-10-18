@@ -702,7 +702,7 @@ private suspend fun Context.cameraProvider(): ProcessCameraProvider =
 // ---------------------------------------------------------------------------
 
 /** Max decoded side: enough for the detector (960) and sharp line crops. */
-private const val MAX_DECODE_SIDE = 2048
+internal const val MAX_DECODE_SIDE = 2048
 
 private const val TAG = "OcrScreen"
 
