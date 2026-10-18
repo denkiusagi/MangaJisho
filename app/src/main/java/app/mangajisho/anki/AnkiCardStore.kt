@@ -72,7 +72,9 @@ data class DuplicateCard(
  */
 class AnkiCardStore(
     private val cardsFile: File,
-    private val mediaDir: File
+    private val mediaDir: File,
+    /** Cap for the media cache; oldest-written files are evicted past it. */
+    private val maxMediaBytes: Long = MAX_MEDIA_BYTES
 ) {
     private val backupFile = File(cardsFile.parentFile, cardsFile.name + ".bak")
 
@@ -231,7 +233,30 @@ class AnkiCardStore(
     }
 
     /** Caches arbitrary media bytes (e.g. fetched from Anki) under [fileName]. */
-    fun cacheMedia(fileName: String, bytes: ByteArray): String? = saveMedia(fileName, bytes)
+    fun cacheMedia(fileName: String, bytes: ByteArray): String? =
+        saveMedia(fileName, bytes)?.also { evictMediaPastCap() }
+
+    /**
+     * Evicts the oldest files in [mediaDir] until the total is within
+     * [maxMediaBytes]. The cache lived in app-private storage with no cap, so
+     * a long history grew forever (each screenshot tens to hundreds of KB plus
+     * audio copies) with nothing the system ever reclaimed. Deleting a file a
+     * record still references is harmless the same way a lost cache is — the
+     * affected row shows the add-image placeholder and is re-fetched on
+     * demand — but it is a real degradation, so only evict when actually over.
+     */
+    private fun evictMediaPastCap() {
+        if (maxMediaBytes <= 0) return
+        runCatching {
+            val files = mediaDir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (total <= maxMediaBytes) break
+                total -= file.length()
+                file.delete()
+            }
+        }
+    }
 
     /**
      * Discards every locally-stored record and cached media file, leaving the
@@ -319,11 +344,18 @@ class AnkiCardStore(
     companion object {
         private const val TAG = "AnkiStore"
 
+        /** Cap for the local media cache (the add screenshots + fetched media). */
+        const val MAX_MEDIA_BYTES = 50L * 1024 * 1024
+
+        private val RP_TAG = Regex("<rp>[^<]*</rp>", RegexOption.IGNORE_CASE)
+        private val RT_TAG = Regex("<rt>[^<]*</rt>", RegexOption.IGNORE_CASE)
+        private val ANY_TAG = Regex("<[^>]+>")
+
         /** Flattens a rendered field value (ruby/HTML) to plain text. */
         fun stripHtml(html: String): String = html
-            .replace(Regex("<rp>[^<]*</rp>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<rt>[^<]*</rt>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<[^>]+>"), "")
+            .replace(RP_TAG, "")
+            .replace(RT_TAG, "")
+            .replace(ANY_TAG, "")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")

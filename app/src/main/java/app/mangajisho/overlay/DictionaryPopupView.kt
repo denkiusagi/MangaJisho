@@ -118,6 +118,8 @@ class DictionaryPopupView(
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val outlinePath = Path()
     private val outlineRect = RectF()
+    // Per-frame allocations are per-frame garbage: the radii never change.
+    private val outlineRadii = cornerRadii()
 
     /** True while the picker bar under the OCR text is shown. */
     private var barVisible = true
@@ -258,7 +260,7 @@ class DictionaryPopupView(
             )
         } else {
             outlineRect.set(stroke, stroke, width - stroke, height - stroke)
-            outlinePath.addRoundRect(outlineRect, cornerRadii(), Path.Direction.CW)
+            outlinePath.addRoundRect(outlineRect, outlineRadii, Path.Direction.CW)
         }
         canvas.drawPath(outlinePath, outlinePaint)
     }

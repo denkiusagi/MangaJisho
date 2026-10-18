@@ -1,6 +1,7 @@
 package app.mangajisho.ui.search
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mangajisho.MangaJishoApp
@@ -147,14 +148,29 @@ class SearchViewModel(
         }
         viewModelScope.launch {
             // Theme mode / colour theme / background toggle changes repaint the
-            // results with the new page colours (no re-lookup).
-            appearanceManager.state.collect {
-                _pageTheme.value = currentPageTheme()
-                val state = _uiState.value
-                if (state.query.isNotBlank() && state.results.isNotEmpty()) {
-                    _uiState.value = state.copy(html = buildHtml(state.results))
+            // results with the new page colours (no re-lookup). Only the fields
+            // the page theme actually consumes are mapped in — animations/-
+            // transition/outline settings recolour nothing here, and without
+            // this filter every appearance tweak (including ones made while the
+            // tab is hidden) rebuilt the whole results HTML.
+            appearanceManager.state
+                .map {
+                    resolveDictionaryPageTheme(
+                        context,
+                        it,
+                        it.mainUseAppBackground
+                    )
                 }
-            }
+                .distinctUntilChanged { old, new ->
+                    old.dark == new.dark && old.backgroundHex == new.backgroundHex
+                }
+                .collect { theme ->
+                    _pageTheme.value = theme
+                    val state = _uiState.value
+                    if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                        _uiState.value = state.copy(html = buildHtml(state.results))
+                    }
+                }
         }
         viewModelScope.launch {
             // Re-render results when Anki enable/formats change (e.g. the user
@@ -192,7 +208,11 @@ fun loadDictionaries() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(loadingDictionaries = true, error = null)
             try {
-                val zipDir = File(context.applicationContext.getExternalFilesDir(null), "dictionaries")
+                val zipDir = File(
+                    context.applicationContext.getExternalFilesDir(null)
+                        ?: context.applicationContext.filesDir,
+                    "dictionaries"
+                )
                 val dicts = manager.importFromZipDir(zipDir)
                 _uiState.value = _uiState.value.copy(
                     loadingDictionaries = false,
@@ -258,15 +278,29 @@ fun loadDictionaries() {
         }
         searchJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(searching = true)
-            val results = manager.lookup(trimmed)
-            val html = buildHtml(results)
-            _uiState.value = _uiState.value.copy(
-                searching = false,
-                results = results,
-                html = html,
-                debugHtml = null
-            )
-            refreshAnkiStates(results, trimmed)
+            try {
+                val results = manager.lookup(trimmed)
+                val html = buildHtml(results)
+                _uiState.value = _uiState.value.copy(
+                    searching = false,
+                    results = results,
+                    html = html,
+                    debugHtml = null
+                )
+                refreshAnkiStates(results, trimmed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A dictionary/lookup failure must not crash the app mid-search:
+                // show it in the search error field instead.
+                _uiState.value = _uiState.value.copy(
+                    searching = false,
+                    results = emptyList(),
+                    html = null,
+                    debugHtml = null,
+                    error = e.message?.ifBlank { e.toString() } ?: "Lookup failed"
+                )
+            }
         }
     }
 
@@ -279,13 +313,21 @@ fun loadDictionaries() {
     private fun refreshAnkiStates(results: List<LookupResult>, query: String) {
         ankiRefreshJob?.cancel()
         ankiRefreshJob = viewModelScope.launch {
-            val states = ankiManager.refreshDuplicateStates(
-                results,
-                AnkiNoteContext(fullQuery = query, sentence = query)
-            )
-            if (_uiState.value.results !== results || states.isEmpty()) return@launch
-            ankiStates = states
-            _uiState.value = _uiState.value.copy(html = buildHtml(results))
+            try {
+                val states = ankiManager.refreshDuplicateStates(
+                    results,
+                    AnkiNoteContext(fullQuery = query, sentence = query)
+                )
+                if (_uiState.value.results !== results || states.isEmpty()) return@launch
+                ankiStates = states
+                _uiState.value = _uiState.value.copy(html = buildHtml(results))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Probe failure leaves buttons UNKNOWN rather than crashing the
+                // results page (the add flow re-checks on tap regardless).
+                Log.w(TAG, "Anki probe refresh failed", e)
+            }
         }
     }
 
@@ -743,10 +785,7 @@ fun loadDictionaries() {
 
     companion object {
         private const val MAX_HISTORY = 50
-    }
-
-    override fun onCleared() {
-        super.onCleared()
+        private const val TAG = "SearchViewModel"
     }
 }
 

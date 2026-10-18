@@ -40,9 +40,10 @@ private const val HAYAI_PACK_ID = OcrEngineManager.ENGINE_HAYAI
  *
  * **Recognizer only.** Hayai has no detector: it reads one crop in a single forward
  * pass, so unlike PP-OCRv6 Manga it runs behind the shared [TextDetector] and
- * `OcrEngineManager.usesTextDetection` stays true. The flip side is that
- * `recognizeLines` returns null and therefore **furigana cleanup cannot run** for
- * this engine — it has no per-line geometry of its own.
+ * `OcrEngineManager.usesTextDetection` stays true. It has no per-line geometry of
+ * its own — `recognizeLines` returns null — so when the shared detector is off the
+ * manager falls back to whole-image recognition and furigana cleanup cannot run
+ * for this engine; with detection on the detector's boxes drive it as usual.
  *
  * Its other quirk is that it *always* emits something: a blank crop comes back as a
  * plausible sentence rather than an empty string. "Nothing to read" is therefore
@@ -53,14 +54,16 @@ private const val HAYAI_PACK_ID = OcrEngineManager.ENGINE_HAYAI
  */
 class HayaiOcrEngine(
     private val context: Context,
-    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor()
+    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor(),
+    /** Shared with the other engines so weights resolve through one repository. */
+    models: ModelRepository = ModelRepository(context)
 ) : OcrEngine {
 
     override val id: String get() = OcrEngineManager.ENGINE_HAYAI
     override val displayName: String get() = "Hayai OCR v2.1"
     override val shortDescription: String get() = "Most accurate, but the slowest"
 
-    private val models = ModelRepository(context)
+    private val models: ModelRepository = models
 
     private val inferenceMutex = Mutex()
 

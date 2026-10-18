@@ -414,7 +414,7 @@ private fun collectMediaPaths(item: Any?): List<String> {
             if (item.optString("type") == "image" || item.optString("tag") == "img") {
                 item.optString("path").takeIf { it.isNotEmpty() }?.let { out.add(it) }
             }
-            val content = if (item.has("tag")) item.opt("content") else item.opt("content")
+            val content = item.opt("content")
             out.addAll(collectMediaPaths(content))
         }
         is JSONArray -> {
@@ -452,10 +452,6 @@ internal fun getKebabCase(name: String): String {
     result = result.replace(Regex("^-|-$"), "")
     return result.lowercase()
 }
-
-/** Escapes a dictionary name for embedding in a single-quoted partial param. */
-internal fun escapeDictName(name: String): String =
-    name.replace("\\", "\\\\").replace("'", "\\'")
 
 internal fun splitTags(tags: String): List<String> =
     tags.split(' ').map { it.trim() }.filter { it.isNotEmpty() }

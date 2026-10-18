@@ -88,11 +88,18 @@ class ModelRepository(
     private val appContext = context.applicationContext
     private val root = rootOverride ?: File(appContext.filesDir, DIR_NAME)
 
-    /** Directory this repository reads and writes packs in. */
-    val rootDirectory: File get() = root
-
     private val states = MutableStateFlow<Map<String, ModelStatus>>(emptyMap())
     private val locks = HashMap<String, Mutex>()
+
+    /**
+     * Files this process has already verified by hash (absolute paths), so the
+     * bundled-copy repair hashes each file at most once per process instead of
+     * on every engine warm-up.
+     */
+    private val repaired = HashSet<String>()
+
+    /** Corrupt files a bundled reinstall already failed to fix — retry next process. */
+    private val repairFailed = HashSet<String>()
 
     /**
      * Incremented by every mutation so Compose can observe that *something*
@@ -176,7 +183,9 @@ class ModelRepository(
     suspend fun installBundledModels() {
         if (!modelsAreBundled) return
         for (pack in ModelCatalogue.packs) {
-            installFromBundle(pack)
+            // Locked per pack so a concurrent prepare() for the same pack cannot
+            // interleave its asset copy with ours (both write the same .part).
+            lockFor(pack.id).withLock { installFromBundle(pack) }
             // A cancelled scope (app teardown) should not keep copying.
             currentCoroutineContext().ensureActive()
         }
@@ -193,17 +202,22 @@ class ModelRepository(
     private fun migrateLegacyLayout() {
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_MIGRATED, false)) return
-        var freed = 0L
-        for (name in LEGACY_DIRS) {
-            val dir = File(appContext.filesDir, name)
-            if (!dir.isDirectory) continue
-            freed += dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            if (dir.deleteRecursively()) {
-                Log.i(TAG, "Removed legacy model directory $name")
+        // The engine/manager objects each construct a repository; without this
+        // two instances can both see the flag unset and race the same deletions.
+        synchronized(LEGACY_MIGRATION_LOCK) {
+            if (prefs.getBoolean(KEY_MIGRATED, false)) return
+            var freed = 0L
+            for (name in LEGACY_DIRS) {
+                val dir = File(appContext.filesDir, name)
+                if (!dir.isDirectory) continue
+                freed += dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                if (dir.deleteRecursively()) {
+                    Log.i(TAG, "Removed legacy model directory $name")
+                }
             }
+            prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
+            if (freed > 0) Log.i(TAG, "Freed ${formatBytes(freed)} of legacy model files")
         }
-        prefs.edit().putBoolean(KEY_MIGRATED, true).apply()
-        if (freed > 0) Log.i(TAG, "Freed ${formatBytes(freed)} of legacy model files")
     }
 
     // ------------------------------------------------------------------
@@ -244,6 +258,74 @@ class ModelRepository(
     // ------------------------------------------------------------------
 
     /**
+     * Verifies [pack]'s installed files against their pinned SHA-256, and
+     * reinstalls any corrupt one from the bundled assets.
+     *
+     * Length alone cannot tell a truncated rewrite from a good copy, so in a
+     * bundled build the packaged asset is the authority: the first use in a
+     * process hashes each file once and quietly replaces the bad ones. A
+     * download-only build has no clean source to repair from, so it keeps the
+     * cheap length-only check; a corrupt download there fails at model load and
+     * the user resolves it by deleting and re-downloading the pack.
+     *
+     * Set [holdsLock] when the caller already holds [lockFor]`(`[pack]`.id)`
+     * (the non-reentrant mutex would deadlock).
+     */
+    private suspend fun verifyAgainstBundle(pack: ModelPack, holdsLock: Boolean = false) {
+        if (!modelsAreBundled) return
+        if (corruptSpecs(pack).isEmpty()) return
+        val repair = { repairSpecs(pack) }
+        if (holdsLock) repair() else lockFor(pack.id).withLock { repair() }
+    }
+
+    /**
+     * Specs whose installed file is missing, short, or got the wrong SHA-256,
+     * with every good file recorded in [repaired] on the way through so this
+     * hashes each file at most once per process.
+     */
+    private fun corruptSpecs(pack: ModelPack): List<ModelSpec> =
+        pack.specs.filter { spec ->
+            val file = fileFor(pack.id, spec)
+            if (synchronized(repaired) { file.absolutePath in repaired }) {
+                return@filter false
+            }
+            val good = file.isFile && file.length() == spec.sizeBytes &&
+                runCatching { sha256(file).equals(spec.sha256, ignoreCase = true) }
+                    .getOrDefault(false)
+            if (good) {
+                synchronized(repaired) { repaired.add(file.absolutePath) }
+                false
+            } else {
+                true
+            }
+        }
+
+    /**
+     * Rewrites the corrupt files from the bundled assets. Callers hold
+     * `lockFor`(`[pack]`.id)` — the delete/rewrite must not interleave with
+     * another instance's copy. Specs whose repair already failed once this
+     * process are skipped, so a genuinely unrecoverable state does not re-copy
+     * on every engine warm-up.
+     */
+    private fun repairSpecs(pack: ModelPack) {
+        for (spec in corruptSpecs(pack)) {
+            val file = fileFor(pack.id, spec)
+            if (synchronized(repairFailed) { file.absolutePath in repairFailed }) continue
+            Log.w(TAG, "${spec.fileName} failed verification; reinstalling from bundled assets")
+            file.delete()
+            installFromBundle(pack)
+        }
+        for (spec in pack.specs) {
+            val file = fileFor(pack.id, spec)
+            if (file.isFile && file.length() == spec.sizeBytes) {
+                synchronized(repaired) { repaired.add(file.absolutePath) }
+            } else {
+                synchronized(repairFailed) { repairFailed.add(file.absolutePath) }
+            }
+        }
+    }
+
+    /**
      * Makes sure [packId]'s files are on disk, falling back to the bundled
      * assets when this build has them. Returns false when the pack is neither
      * downloaded nor bundled; callers then let [requireFile] raise
@@ -251,9 +333,13 @@ class ModelRepository(
      */
     suspend fun prepare(packId: String): Boolean = withContext(Dispatchers.IO) {
         val pack = ModelCatalogue.pack(packId) ?: return@withContext true
-        if (isPackInstalled(pack)) return@withContext true
+        if (isPackInstalled(pack)) {
+            verifyAgainstBundle(pack)
+            return@withContext true
+        }
         lockFor(packId).withLock {
             if (isPackInstalled(pack)) {
+                verifyAgainstBundle(pack, holdsLock = true)
                 true
             } else {
                 installFromBundle(pack)
@@ -329,6 +415,7 @@ class ModelRepository(
                 states.value = states.value + (pack.id to ModelStatus.Installed)
                 bump()
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w(TAG, "Download of pack ${pack.id} failed", e)
                 states.value = states.value +
                     (pack.id to ModelStatus.Failed(userMessage(e)))
@@ -348,6 +435,20 @@ class ModelRepository(
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, spec.fileName + ".part")
         requireFreeSpace(spec.sizeBytes)
+
+        // A .part that is already full-length cannot be resumed (the server
+        // answers a `bytes=<size>-` request with 416 and every retry fails
+        // identically), but the bytes may be the completed transfer. Finalize it
+        // directly; on a checksum mismatch it is dropped and the transfer
+        // restarts from zero — there is no way to resume it, so keeping it
+        // wedges every retry.
+        if (part.isFile && part.length() == spec.sizeBytes) {
+            if (tryFinalize(part, target, spec)) {
+                onProgress(spec.sizeBytes)
+                return
+            }
+            part.delete()
+        }
 
         // Resume an interrupted transfer rather than restarting: servers that
         // ignore Range reply 200 with the full body, which we handle by
@@ -395,22 +496,33 @@ class ModelRepository(
                     "${spec.fileName}: expected ${spec.sizeBytes} B, got ${part.length()} B"
                 )
             }
-            if (!sha256(part).equals(spec.sha256, ignoreCase = true)) {
+            if (!tryFinalize(part, target, spec)) {
                 throw IOException("${spec.fileName}: checksum mismatch")
-            }
-            if (!part.renameTo(target)) {
-                throw IOException("Could not finalize ${spec.fileName}")
             }
             Log.i(TAG, "Downloaded and verified ${spec.id}")
         } catch (e: Exception) {
             // Keep the .part file so an interrupted transfer can resume; drop it
-            // only when the bytes are unusable (wrong length/checksum).
+            // only when the bytes are unusable (wrong length/checksum) or when
+            // the server refused the resume (416 — the part is full-length, the
+            // state tryFinalize already clears).
             if (e is IOException && e.message?.contains("expected") == true) part.delete()
             if (e is IOException && e.message?.contains("checksum") == true) part.delete()
+            if (e is IOException && e.message?.contains("416") == true) part.delete()
             throw e
         } finally {
             connection.disconnect()
         }
+    }
+
+    /**
+     * Verifies a full-length file against [spec] and moves it into place.
+     * Returns false when the bytes do not verify — the caller decides whether to
+     * delete ([part] stays on disk for the checksum-mismatch messaging path).
+     */
+    private fun tryFinalize(candidate: File, target: File, spec: ModelSpec): Boolean {
+        if (!sha256(candidate).equals(spec.sha256, ignoreCase = true)) return false
+        if (!candidate.renameTo(target)) return false
+        return true
     }
 
     /** Fails early with a readable message rather than dying mid-download. */
@@ -505,6 +617,9 @@ class ModelRepository(
         private const val READ_TIMEOUT_MS = 60_000
         private const val BUFFER = 64 * 1024
         private const val USER_AGENT = "MangaJisho/1.0 (Android)"
+
+        /** Serialises the one-shot legacy-layout migration across instances. */
+        private val LEGACY_MIGRATION_LOCK = Any()
 
         /**
          * Human-readable size, e.g. "12.5 MB". Whole values drop the fraction

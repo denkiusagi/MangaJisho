@@ -56,17 +56,19 @@ class OcrEngineManager(
 ) {
     private val appContext = context.applicationContext
 
-    val mangaEngine: MangaOcrEngine by lazy { MangaOcrEngine(appContext) }
-    val baberuEngine: BaberuOcrEngine by lazy { BaberuOcrEngine(appContext) }
-    val ppocrv6Engine: Ppocrv6MangaOcrEngine by lazy { Ppocrv6MangaOcrEngine(appContext) }
-    val hayaiEngine: HayaiOcrEngine by lazy { HayaiOcrEngine(appContext) }
+    val mangaEngine: MangaOcrEngine by lazy { MangaOcrEngine(appContext, models = modelRepository) }
+    val baberuEngine: BaberuOcrEngine by lazy { BaberuOcrEngine(appContext, models = modelRepository) }
+    val ppocrv6Engine: Ppocrv6MangaOcrEngine by lazy {
+        Ppocrv6MangaOcrEngine(appContext, models = modelRepository)
+    }
+    val hayaiEngine: HayaiOcrEngine by lazy { HayaiOcrEngine(appContext, models = modelRepository) }
     val lensEngine: LensOcrEngine by lazy { LensOcrEngine() }
 
     private val ppocrv5Detector: DbTextDetector by lazy {
-        DbTextDetector(appContext, DbDetectors.PPOCR_V5)
+        DbTextDetector(appContext, DbDetectors.PPOCR_V5, modelRepository)
     }
     private val ppocrv6MangaDetector: DbTextDetector by lazy {
-        DbTextDetector(appContext, DbDetectors.PPOCR_V6_MANGA)
+        DbTextDetector(appContext, DbDetectors.PPOCR_V6_MANGA, modelRepository)
     }
 
     private val _selected = MutableStateFlow(selectedId())
@@ -196,11 +198,17 @@ class OcrEngineManager(
      * means a warmed-up model is still released if it is never used.
      */
     suspend fun warmUpEngine(id: String) = withContext(Dispatchers.Default) {
-        // ensureInitialized does the native session creation and buffer
-        // allocation on the calling dispatcher (only the file resolution inside
-        // it switches to IO), and Settings calls this from a Main-scoped
-        // coroutine — so without this the UI thread blocks for the whole load.
-        engineById(id).ensureInitialized()
+        // Under [modelLock], like the recognition path: an idle unload must not
+        // close the session this is loading (otherwise the load's result is
+        // orphaned and no timer re-arms for it), and a warm-up must not start
+        // mid-unload.
+        modelLock.withLock {
+            // ensureInitialized does the native session creation and buffer
+            // allocation on the calling dispatcher (only the file resolution inside
+            // it switches to IO), and Settings calls this from a Main-scoped
+            // coroutine — so without this the UI thread blocks for the whole load.
+            engineById(id).ensureInitialized()
+        }
         if (anyModelLoaded()) {
             _modelRevision.value++
             scheduleIdleUnload()
@@ -492,7 +500,9 @@ class OcrEngineManager(
         val debugCrops = prefs.getBoolean(KEY_DEBUG_DETECTION_CROPS, false)
         val lines = ArrayList<OcrLine>(boxes.size)
         for (rect in boxes) {
-            val crop = cropLine(image, rect)
+            // Bitmap decode/crop is CPU work; the OCR host lets this run on a
+            // Main-scoped coroutine for the popup path.
+            val crop = withContext(Dispatchers.Default) { cropLine(image, rect) }
             if (debugCrops) {
                 withContext(Dispatchers.IO) {
                     OcrDebugCapture.saveBitmap(

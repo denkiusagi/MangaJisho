@@ -158,20 +158,36 @@ class ScreenCaptureService : Service() {
         if (!ready) return
 
         val size = screenSize()
+        val currentReader = imageReader
+        // Same size = a non-rotation config change; don't churn the surface.
+        if (currentReader != null && currentReader.width == size.x && currentReader.height == size.y) return
         val density = resources.displayMetrics.densityDpi
         val newReader = ImageReader.newInstance(size.x, size.y, PixelFormat.RGBA_8888, 2)
 
         try {
-            display.surface = newReader.surface
+            // Resize while the old surface is still attached, THEN publish the
+            // new one: if this half throws, the old reader remains valid and
+            // bound, so nothing is broken — reversed, a thrown resize would
+            // leave the display pointing at a surface we were about to close,
+            // and every later capture would time out.
             display.resize(size.x, size.y, density)
+            display.surface = newReader.surface
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to resize virtual display", e)
             newReader.close()
             return
         }
 
-        imageReader?.close()
+        // Publish the new reader BEFORE closing the old one: captureScreenFrame
+        // grabs whatever `imageReader` holds, so closing first could hand it a
+        // closed reader mid-acquire. A frame composed at the pre-rotation size
+        // may still be routed to the old surface for one frame — it is dropped,
+        // which is fine for a frame-rate equal to the user rotating their phone.
         imageReader = newReader
+        try {
+            currentReader?.close()
+        } catch (_: Throwable) {
+        }
         Log.i(TAG, "Screen capture resized to ${size.x}x${size.y}")
     }
 

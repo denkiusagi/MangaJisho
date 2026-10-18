@@ -62,16 +62,6 @@ object JapaneseText {
         return if (hasAscii) "en" else null
     }
 
-    fun isStringPartiallyJapanese(text: String): Boolean {
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            if (isCodePointJapanese(cp)) return true
-            i += Character.charCount(cp)
-        }
-        return false
-    }
-
     // ---- Katakana -> hiragana (mirrors convertKatakanaToHiragana) ----
 
     private const val HIRAGANA_CONVERSION_MIN = 0x3041

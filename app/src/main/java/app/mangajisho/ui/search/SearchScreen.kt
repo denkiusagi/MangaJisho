@@ -459,6 +459,15 @@ fun ResultWebView(
             setBackgroundColor(0)
         }
     }
+    // AnimatedContent recreates this composable when the tab leaves/returns;
+    // without this the abandoned WebView (a native peer plus its client
+    // callbacks) survives until finalization. update is not AndroidView's
+    // onRelease — destroy belongs to a DisposableEffect exactly like here.
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webView.destroy() }
+        }
+    }
     val lastLoaded = remember { mutableStateOf<String?>(null) }
     val latestCreated = rememberUpdatedState(onWebViewCreated)
     AndroidView(

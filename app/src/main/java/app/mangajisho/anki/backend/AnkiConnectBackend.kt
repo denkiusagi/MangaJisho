@@ -197,10 +197,20 @@ class AnkiConnectBackend(
     ): List<Long> {
         val query = AnkiDuplicateChecker.duplicateQueryFor(note, scope)
             ?: return emptyList()
-        return runCatching { findNotes(query) }.getOrDefault(emptyList())
+        // Loud, like AnkiDroidBackend: a failed query must not read as
+        // "no duplicate" (PREVENT would let the add through).
+        return findNotes(query)
     }
 
-    /** Batched findNotes via the `multi` action, with sequential fallback. */
+    /**
+     * Batched findNotes via the `multi` action, with sequential fallback.
+     *
+     * `multi` wraps each action in its own `{result, error}` envelope (older
+     * AnkiConnect returns the bare results), so an *action-level* error would
+     * parse as null there and read as "no duplicates" — a PREVENT bypass on a
+     * bad query. A failed action therefore falls back to its own sequential
+     * `findNotes`, which fails loudly instead of quietly returning zero hits.
+     */
     override suspend fun findNotesMulti(queries: List<String>): List<List<Long>> {
         if (queries.isEmpty()) return emptyList()
         val actions = JSONArray()
@@ -211,18 +221,29 @@ class AnkiConnectBackend(
                     .put("params", JSONObject().put("query", q))
             )
         }
-        return try {
-            val result = invoke("multi", JSONObject().put("actions", actions)) as? JSONArray
-                ?: return queries.map { findNotes(it) }
-            (0 until result.length()).map { i ->
-                (result.optJSONArray(i)?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { id -> id > 0 } }
-                }) ?: emptyList()
-            }
-        } catch (_: AnkiException) {
-            queries.map { findNotes(it) }
-        }
+        val result = invoke("multi", JSONObject().put("actions", actions)) as? JSONArray
+            ?: return queries.map { findNotes(it) }
+        return (0 until result.length()).map { i -> parseActionResult(result.opt(i), queries[i]) }
     }
+
+    private suspend fun parseActionResult(action: Any?, query: String): List<Long> =
+        when (action) {
+            // Legacy shape: bare array of note ids.
+            is JSONArray -> idsFrom(action) ?: emptyList()
+            // Current shape: {result, error} per action.
+            is JSONObject ->
+                if (!action.isNull("error")) {
+                    findNotes(query)
+                } else {
+                    idsFrom(action.opt("result")) ?: emptyList()
+                }
+            else -> findNotes(query)
+        }
+
+    private fun idsFrom(json: Any?): List<Long>? =
+        (json as? JSONArray)?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optLong(it).takeIf { id -> id > 0 } }
+        }
 
     override suspend fun notesInfo(noteIds: List<Long>): List<JSONObject> {
         if (noteIds.isEmpty()) return emptyList()

@@ -97,6 +97,8 @@ class SelectionOverlayView(context: Context) : View(context) {
     private val closeBtnRect = RectF()
     private val fullBtnRect = RectF()
     private val confirmBtnRect = RectF()
+    // Reused in onDraw — allocating RectFs there is per-frame garbage.
+    private val drawRect = RectF()
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -121,6 +123,7 @@ class SelectionOverlayView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        savedSystemUiVisibility = systemUiVisibility
         suppressSystemGestures(true)
     }
 
@@ -149,15 +152,22 @@ class SelectionOverlayView(context: Context) : View(context) {
      * activity window).
      */
     @Suppress("DEPRECATION")
+    /** Window flags as they were before immersive suppression (L29 restore). */
+    private var savedSystemUiVisibility = -1
+
     private fun suppressSystemGestures(suppress: Boolean) {
-        systemUiVisibility = if (suppress) {
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+        if (suppress) {
+            systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
         } else {
-            View.SYSTEM_UI_FLAG_VISIBLE
+            // Restore what the host window had before we entered, not the
+            // blanket SYSTEM_UI_FLAG_VISIBLE — the picker can be attached from
+            // the in-app activity (which may itself be immersive) and the
+            // on/off cycle must round-trip, not overwrite.
+            systemUiVisibility = savedSystemUiVisibility
         }
     }
 
@@ -178,7 +188,8 @@ class SelectionOverlayView(context: Context) : View(context) {
             )
         }
         if (hasSelection || selecting) {
-            val r = RectF(selection)
+            val r = drawRect
+            r.set(selection)
             canvas.drawRect(r, borderPaint)
             drawHandles(canvas, r)
 
@@ -188,10 +199,10 @@ class SelectionOverlayView(context: Context) : View(context) {
                 val cx = width / 2f - cw / 2f
                 val cy = (r.bottom + dp(16f)).coerceAtMost(h - ch - dp(24f))
                 confirmBtnRect.set(cx, cy, cx + cw, cy + ch)
-                val rb = RectF(confirmBtnRect)
-                canvas.drawRoundRect(rb, dp(20f), dp(20f), confirmPaint)
-                val textY = rb.centerY() - (confirmTextPaint.ascent() + confirmTextPaint.descent()) / 2f
-                canvas.drawText("Confirm", rb.centerX(), textY, confirmTextPaint)
+                canvas.drawRoundRect(confirmBtnRect, dp(20f), dp(20f), confirmPaint)
+                val textY = confirmBtnRect.centerY() -
+                        (confirmTextPaint.ascent() + confirmTextPaint.descent()) / 2f
+                canvas.drawText("Confirm", confirmBtnRect.centerX(), textY, confirmTextPaint)
             } else {
                 confirmBtnRect.setEmpty()
             }

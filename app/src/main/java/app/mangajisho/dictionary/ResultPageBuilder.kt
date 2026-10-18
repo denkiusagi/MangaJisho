@@ -69,7 +69,7 @@ object ResultPageBuilder {
             body.append(buildResult(result, index, tagResolver, cachedMeta, mediaLoader, anki, audioEnabled, audioDebug, audioStates, scriptsAllowed))
         }
 
-        val vars = if (darkMode) darkVars(backgroundColor) else lightVars(backgroundColor)
+        val vars = if (darkMode) darkVars(safeColor(backgroundColor)) else lightVars(safeColor(backgroundColor))
 
         return """
         <!DOCTYPE html>
@@ -1373,11 +1373,12 @@ object ResultPageBuilder {
 
         // Union of term tags across this entry's glossaries, like Yomitan's
         // grouped headword tags (single headword => all indices are 0).
-        val termTagNames = result.term.glossaries
-            .flatMap { splitTags(it.termTags) }
-            .distinct()
+        // splitTags once per glossary — it feeds both the union and the
+        // dict-name lookup below.
+        val glossaryTags = result.term.glossaries.map { it.dictName to splitTags(it.termTags) }
+        val termTagNames = glossaryTags.flatMap { it.second }.distinct()
         val resolvedTermTags = termTagNames
-            .map { name -> name to tagResolver(result.term.glossaries.firstOrNull { splitTags(it.termTags).contains(name) }?.dictName.orEmpty(), name) }
+            .map { name -> name to tagResolver(glossaryTags.firstOrNull { it.second.contains(name) }?.first.orEmpty(), name) }
             .sortedWith(compareBy({ it.second?.order ?: Int.MAX_VALUE }, { it.first }))
 
         // Yomitan's getTermFrequency: popular/rare/normal from tag scores.
@@ -1794,4 +1795,15 @@ object ResultPageBuilder {
      */
     private fun escapeCssString(s: String): String =
         s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\3c ")
+
+    /**
+     * Interpolated raw into a `--background-color:` declaration, so anything
+     * other than a plain hex color falls back to the theme default — the value
+     * comes from user-set appearance prefs, and a stray `}` would close the
+     * whole rule block.
+     */
+    private val CSS_HEX_COLOR = Regex("#[0-9a-fA-F]{1,8}")
+
+    private fun safeColor(color: String): String =
+        if (CSS_HEX_COLOR.matches(color)) color else "#ffffff"
 }

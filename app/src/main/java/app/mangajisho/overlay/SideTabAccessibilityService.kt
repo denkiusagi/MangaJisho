@@ -24,6 +24,7 @@ import android.widget.Toast
 import java.util.ArrayDeque
 import kotlin.math.abs
 import app.mangajisho.MangaJishoApp
+import app.mangajisho.BuildConfig
 import app.mangajisho.anki.AnkiAddResult
 import app.mangajisho.anki.AnkiButtonRenderer
 import app.mangajisho.anki.AnkiButtonState
@@ -83,6 +84,14 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var sideTabParams: WindowManager.LayoutParams? = null
     private var dragBaseX: Int? = null
     private var dragBaseY: Int? = null
+    /**
+     * Screen bounds captured at drag start and reused for every move: each
+     * [screenWidth]/[screenHeight] read is a binder call to the window server,
+     * which a per-move read multiplied by ~60 Hz turned into a steady BT/BI
+     * hum on the systrace for the whole drag.
+     */
+    private var dragScreenW = 0
+    private var dragScreenH = 0
     /** True from the first move of a side-tab drag until release. */
     private var sideTabDragging = false
     /** X-in-circle drop target shown while the tab is dragged toward the top. */
@@ -188,11 +197,13 @@ class SideTabAccessibilityService : AccessibilityService() {
      * which case entries render UNKNOWN first — first paint never waits for
      * the backend. Guarded by [popupAnkiGen] against stale lookups.
      */
+    @Volatile
     private var popupAnkiStates: Map<Int, List<AnkiButtonState>> = emptyMap()
     private var popupAnkiJob: Job? = null
     private var popupAnkiGen = 0
 
     /** Per-entry audio playback states for the shown popup page. */
+    @Volatile
     private var popupAudioStates: Map<Int, AudioButtonRenderer.AudioPlayState> =
         emptyMap()
 
@@ -218,8 +229,15 @@ class SideTabAccessibilityService : AccessibilityService() {
      * Results behind the currently shown popup page (plus the query they were
      * looked up from). Powers the Anki add flow; refreshed by every
      * [buildResultsHtml] call since all popup pages go through it.
+     *
+     * Written from `Dispatchers.Default` flow collectors while the main thread
+     * reads them (Anki handlers, dismiss, add), so the identity guards that
+     * ignore stale refreshes need the writes to be visible there — these are
+     * `@Volatile`'s only job: fields here are single-write, many-read.
      */
+    @Volatile
     private var popupResults: List<LookupResult> = emptyList()
+    @Volatile
     private var popupQuery: String = ""
 
     /**
@@ -236,6 +254,7 @@ class SideTabAccessibilityService : AccessibilityService() {
      * The same span as [popupQuery] but with the readings attached, for the
      * Anki `{sentenceWithFurigana}` field. Empty when there is no furigana data.
      */
+    @Volatile
     private var popupSentenceFurigana: String = ""
 
     /**
@@ -313,6 +332,49 @@ class SideTabAccessibilityService : AccessibilityService() {
         params.x = edgeX(onRightEdge, screenWidth, tabWidth)
         params.y = ((screenHeight - tabHeight) * yFraction).toInt()
             .coerceIn(0, (screenHeight - tabHeight).coerceAtLeast(0))
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+        repositionPopupOnRotation()
+    }
+
+    /**
+     * Re-pins the dictionary popup after a rotation. Its window keeps absolute
+     * x/y and the stored expanded size, which describe the *previous*
+     * orientation — a floating window can end up off-screen or oversized, and
+     * a bottom sheet is always full-width pinned to the bottom.
+     */
+    private fun repositionPopupOnRotation() {
+        val view = dictionaryPopupView ?: return
+        val params = dictionaryPopupParams ?: return
+        refreshScreenSizeCache()
+        val screenW = screenWidthCache
+        val screenH = screenHeightCache
+        if (popupStyle() == POPUP_STYLE_BOTTOM_SHEET) {
+            params.width = screenW
+            popupExpandedWidth = screenW
+            if (!popupCollapsed) {
+                popupExpandedHeight = popupExpandedHeight.coerceAtMost((screenH * SHEET_MAX_FRAC).toInt())
+                params.height = popupExpandedHeight
+                params.y = (screenH - params.height).coerceAtLeast(0)
+            } else {
+                params.y = params.y.coerceIn(0, (screenH - params.height).coerceAtLeast(0))
+            }
+        } else {
+            if (!popupCollapsed) {
+                popupExpandedWidth = popupExpandedWidth.coerceIn(
+                    dpInt(FLOAT_MIN_WIDTH_DP), screenW
+                )
+                popupExpandedHeight = popupExpandedHeight.coerceIn(
+                    dpInt(FLOAT_MIN_HEIGHT_DP), (screenH * FLOAT_MAX_FRAC).toInt()
+                )
+                params.width = popupExpandedWidth
+                params.height = popupExpandedHeight
+            }
+            params.x = params.x.coerceIn(0, (screenW - params.width).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (screenH - params.height).coerceAtLeast(0))
+        }
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
@@ -781,6 +843,14 @@ class SideTabAccessibilityService : AccessibilityService() {
         hideForCapture()
 
         ocrScope.launch {
+            // Detection is more than a passive read: its reveal/restore
+            // choreography injects taps into the *foreground app*. Every early
+            // exit below (capture failure, empty detection, OCR failure) must
+            // take the `finally` (cancel) with it, not just clear `pendingRect`:
+            // a returned-early body leaves the coroutine running its taps while
+            // the user starts the next lookup over a reader that is being
+            // toggled behind their back.
+            var source: Deferred<*>? = null
             try {
                 val frame = captureScreenFrame()
                 restoreSideTab()
@@ -801,27 +871,35 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // the frame is already captured, so the click an integration may
                 // make to reveal its chrome cannot affect the crop, and the two
                 // costs overlap instead of adding up.
-                val source = async { detectSource() }
+                source = async { detectSource() }
 
-                val rawResult = runCatching { app.ocrEngineManager.recognizeText(crop) }
-                    .getOrElse {
-                        Log.e(TAG, "OCR failed", it)
-                        frame.recycle()
-                        crop.recycle()
-                        // A missing model is a setup step, not a crash: point the
-                        // user at the download screen instead of a stack trace.
-                        val missing = it as? ModelsMissingException
-                        toast(
-                            if (missing != null) {
-                                "Download the ${missing.packTitle} model " +
-                                    "(${ModelRepository.formatBytes(missing.sizeBytes)}) " +
-                                    "in Settings → OCR"
-                            } else {
-                                "OCR failed: ${it.message ?: "unknown error"}"
-                            }
-                        )
-                        return@launch
-                    }
+                // `runCatching` cannot express "this cancellation is not an
+                // OCR failure": it reported a user leaving the screen as a
+                // toast. Re-throw it; real failures keep the same handling.
+                val rawResult = try {
+                    app.ocrEngineManager.recognizeText(crop)
+                } catch (e: CancellationException) {
+                    frame.recycle()
+                    crop.recycle()
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "OCR failed", e)
+                    frame.recycle()
+                    crop.recycle()
+                    // A missing model is a setup step, not a crash: point the
+                    // user at the download screen instead of a stack trace.
+                    val missing = e as? ModelsMissingException
+                    toast(
+                        if (missing != null) {
+                            "Download the ${missing.packTitle} model " +
+                                "(${ModelRepository.formatBytes(missing.sizeBytes)}) " +
+                                "in Settings → OCR"
+                        } else {
+                            "OCR failed: ${e.message ?: "unknown error"}"
+                        }
+                    )
+                    return@launch
+                }
                 frame.recycle()
                 crop.recycle()
 
@@ -836,7 +914,9 @@ class SideTabAccessibilityService : AccessibilityService() {
                     }
                     is OcrResult.Success -> rawResult
                 }
-                Log.i(TAG, "OCR result: ${result.text}")
+                // The recognized text is the user's content: keep it out of
+                // logcat outside debug builds, where other processes can read it.
+                if (BuildConfig.DEBUG) Log.i(TAG, "OCR result: ${result.text}")
 
                 // Both display forms of the passage; identical when the run
                 // produced no readings. `furigana` is null in that case, which is
@@ -872,6 +952,10 @@ class SideTabAccessibilityService : AccessibilityService() {
                 restoreSideTab()
             } finally {
                 pendingRect = null
+                // Cancel (not just forget) detection on every exit: even the
+                // success path's `await()` leaves nothing pending, and failure
+                // paths above must stop the choreography's taps mid-flight.
+                source?.cancel()
             }
         }
     }
@@ -934,8 +1018,12 @@ class SideTabAccessibilityService : AccessibilityService() {
     private fun hardwareBufferToBitmap(buffer: android.hardware.HardwareBuffer, colorSpace: android.graphics.ColorSpace?): Bitmap? {
         val wrapped = Bitmap.wrapHardwareBuffer(buffer, colorSpace) ?: return null
         // Copy into a software bitmap so the hardware buffer can be freed and the
-        // result is usable by software-only rendering (Canvas/OCR).
-        return wrapped.copy(Bitmap.Config.ARGB_8888, false)
+        // result is usable by software-only rendering (Canvas/OCR). The wrapped
+        // bitmap itself owns no pixels, but not releasing it keeps a native
+        // wrapper alive until finalization, so recycle the copy's source at once.
+        val copy = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+        runCatching { wrapped.recycle() }
+        return copy
     }
 
     /** Hides the side tab + popup so they never appear in the captured frame. */
@@ -1346,7 +1434,19 @@ class SideTabAccessibilityService : AccessibilityService() {
         plainAnchor: Int,
         anchor: Rect?
     ) {
+        // [dismissDictionaryPopup] wipes the per-page state fields, but this
+        // page's results/query/source were usually set *before* this call
+        // (buildResultsHtml runs while detection still runs, `popupSource` is
+        // awaited after). Snapshot and restore them across the teardown so a
+        // replaced page keeps what it was built from; the passage fields below
+        // are assigned fresh either way.
+        val previousResults = popupResults
+        val previousQuery = popupQuery
+        val previousSource = popupSource
         dismissDictionaryPopup()
+        popupResults = previousResults
+        popupQuery = previousQuery
+        popupSource = previousSource
 
         // Store the passage *after* the teardown above: `dismissDictionaryPopup`
         // clears these fields (a popup without a passage owns none), so setting
@@ -1484,6 +1584,10 @@ class SideTabAccessibilityService : AccessibilityService() {
             dictionaryPopupParams = params
         } catch (e: Exception) {
             Log.e(TAG, "Failed to add dictionary popup", e)
+            // No window: nothing will ever dismiss() this view, so destroy its
+            // WebView (and stop its callbacks) right away instead of leaking
+            // the native peer behind an unreachable overlay.
+            view.destroy()
         }
     }
 
@@ -1799,6 +1903,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                 val page = buildResultsHtml(remainder, furiganaSuffixAt(popupFurigana, plainAnchor))
                 view.replaceHtml(page.html)
                 view.showOcrWord(plainAnchor, page.matchedLength)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Word lookup failed", e)
             }
@@ -1911,6 +2017,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                     popupNoteContext(query).copy(source = source)
                 )
                 completePopupAnkiAdd(entry, entryIndex, formatIndex, format, prior, result)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Anki add failed", e)
                 patchPopupAnki(entry, entryIndex, AnkiButtonRenderer.Button(
@@ -2101,6 +2209,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                 if (upload == null) {
                     Log.w(TAG, "Screenshot produced no upload; adding without {screenshot}")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Screenshot capture failed", e)
             } finally {
@@ -2137,8 +2247,15 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (source.isNotBlank()) app.ankiManager.rememberLastSource(source)
         try {
             // The audio download ran during the selection UI; awaiting it here
-            // only blocks when it outlasted the capture.
-            val audio = runCatching { pending.audio.await() }.getOrNull()
+            // only blocks when it outlasted the capture. A failed download is
+            // an audio miss; a cancelled coroutine is not.
+            val audio = try {
+                pending.audio.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             val format = app.ankiManager.settings.value.cardFormats
                 .getOrNull(pending.formatIndex) ?: return
             val result = app.ankiManager.addEntry(
@@ -2153,6 +2270,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                 pending.entry, pending.entryIndex, pending.formatIndex,
                 format, pending.prior, result
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.e(TAG, "Anki add failed", e)
             val format = app.ankiManager.settings.value.cardFormats
@@ -2225,6 +2344,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                         AudioButtonRenderer.AudioPlayState.ERROR
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Audio play failed", e)
                 setPopupAudioState(
@@ -2278,6 +2399,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                     resolvedMs = resolvedMs
                 )
                 dictionaryPopupView?.showDebug(html)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Audio debug failed", e)
                 if (popupResults.getOrNull(entryIndex) === entry) {
@@ -2311,6 +2434,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                     toast(app.audioManager.lastError.value ?: "Audio playback failed")
                     app.audioManager.clearError()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Audio debug play failed", e)
                 toast("Audio failed: ${e.message ?: "unknown error"}")
@@ -2323,11 +2448,14 @@ class SideTabAccessibilityService : AccessibilityService() {
      * looks the term up and pushes the new result page onto the popup's local
      * back-stack (the top-left back button pops it).
      */
-    private fun navigatePopupTo(term: String) {        val view = dictionaryPopupView ?: return
+    private fun navigatePopupTo(term: String) {
+        val view = dictionaryPopupView ?: return
         ocrScope.launch {
             try {
                 val page = buildResultsHtml(term)
                 view.loadHtml(page.html)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Popup lookup failed", e)
             }
@@ -2368,6 +2496,8 @@ class SideTabAccessibilityService : AccessibilityService() {
                     sentence.plain.substring(lookupStart),
                     furiganaSuffixAt(sentence, lookupStart)
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "Sample popup failed", e)
                 toast("Dictionary lookup failed: ${e.message ?: "unknown error"}")
@@ -2420,6 +2550,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAnkiJob = null
         popupAnkiGen++
         popupAnkiStates = emptyMap()
+        // The shown page is gone; letting the results/query/source/audio states
+        // survive ties the next popup's add flow to a page it never showed (the
+        // entry indices belong to a different lookup).
+        popupResults = emptyList()
+        popupQuery = ""
+        popupSource = null
+        popupAudioStates = emptyMap()
         popupFurigana = null
         popupPlainSentence = ""
         popupSentenceFurigana = ""
@@ -2715,9 +2852,6 @@ class SideTabAccessibilityService : AccessibilityService() {
         return out.toString()
     }
 
-    private fun isOwnNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean =
-        runCatching { node.packageName }.getOrNull()?.toString() == packageName
-
     /**
      * Active window's node tree and where it came from, skipping our own
      * overlay windows (the focusable sheet would otherwise be the "active
@@ -2798,13 +2932,15 @@ class SideTabAccessibilityService : AccessibilityService() {
                 sideTabDragging = true
                 dragBaseX = params.x
                 dragBaseY = params.y
+                dragScreenW = screenWidth()
+                dragScreenH = screenHeight()
             }
             val baseX = dragBaseX ?: params.x
             val baseY = dragBaseY ?: params.y
             params.x = baseX + deltaX
             params.y = baseY + deltaY
             windowManager.updateViewLayout(view, params)
-            updateRemoveTargetForDrag(params, screenWidth(), screenHeight())
+            updateRemoveTargetForDrag(params, dragScreenW, dragScreenH)
         }
         view.onDragEnd = {
             sideTabDragging = false
@@ -3133,8 +3269,13 @@ class SideTabAccessibilityService : AccessibilityService() {
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                         y = dpInt(ToastOverlayView.BOTTOM_OFFSET_DP)
                     }
-                    toastView = created
+                    // Assigned only after a successful attach: assigning
+                    // before `addView` left a detached view in [toastView]
+                    // when attach failed, and every later `toast()` then took
+                    // the `existing.show()` branch on it — all overlay
+                    // feedback silently dead until service restart.
                     windowManager.addView(created, toastParams)
+                    toastView = created
                     created.show(message)
                 } else {
                     existing.show(message)
@@ -3245,6 +3386,11 @@ class SideTabAccessibilityService : AccessibilityService() {
         private const val IME_SETTLE_MS = 150L
         private const val TAG = "SideTabAccessibilityService"
 
+        // @Volatile: set on the service thread (bind/unbind), read from any
+        // thread that resolves the live service (e.g. AppToast) — a plain
+        // member can publish a half-torn reference on some JDK mappings and,
+        // worse, an unbound one can stay cached forever.
+        @Volatile
         var instance: SideTabAccessibilityService? = null
             private set
 

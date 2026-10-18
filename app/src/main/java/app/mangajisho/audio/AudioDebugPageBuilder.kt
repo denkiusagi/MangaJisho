@@ -8,6 +8,10 @@ package app.mangajisho.audio
  */
 object AudioDebugPageBuilder {
 
+    /** Interpolated into an inline stylesheet; validate against it. */
+    private val CSS_HEX_COLOR =
+        java.util.regex.Pattern.compile("#[0-9a-fA-F]{1,8}")
+
     /** One source's resolution outcome for the debug page. */
     data class DebugSource(
         val type: AudioSourceType,
@@ -86,7 +90,10 @@ object AudioDebugPageBuilder {
                 .append(formatMs(resolvedMs)).append(" (parallel)</div>")
         }
 
-        val bg = backgroundColor
+        // Same rule as ResultPageBuilder: the color is interpolated raw into an
+        // inline stylesheet, so non-hex values fall back to the theme default.
+        val bg = if (CSS_HEX_COLOR.matcher(backgroundColor).matches())
+            backgroundColor else "#ffffff"
         val fg = if (darkMode) "#d4d4d4" else "#1f1f1f"
         val dim = if (darkMode) "#9a9a9a" else "#666666"
         val card = if (darkMode) "#2d2d2d" else "#f1f1f1"

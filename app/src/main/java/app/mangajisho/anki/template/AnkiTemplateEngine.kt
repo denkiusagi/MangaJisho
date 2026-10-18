@@ -265,12 +265,6 @@ class AnkiTemplateEngine {
             {{/inline}}
         """.trimIndent() + "\n"
 
-        /** The app's own markers, for documentation and tests. */
-        val APP_MARKERS = setOf(
-            "source", "manga-title", "chapter-number", "chapter-name",
-            "page", "page-count", "reader-app"
-        )
-
         /** Appends the marker-dispatch line when a custom template omits it. */
         fun ensureDispatch(source: String): String {
             if (DISPATCH_REGEX.containsMatchIn(source)) return source
@@ -322,10 +316,6 @@ class AnkiTemplateEngine {
             }
             return out
         }
-
-        /** First parse (kept for tests); renderers try all candidates. */
-        fun singleBase(marker: String): Triple<String, Map<String, Any?>, String>? =
-            singleParses(marker).firstOrNull()
 
         /** Restricts frequency rows/numbers to one kebab-cased dictionary. */
         fun restrictFrequencies(

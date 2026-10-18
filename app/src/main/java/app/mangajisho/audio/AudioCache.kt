@@ -42,7 +42,7 @@ class AudioCache(
         nowMs: Long = System.currentTimeMillis()
     ): List<ResolvedAudio>? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val store = readStore()
+            val store = readStoreLocked()
             val entry = store.optJSONObject(key(term, reading, sourceId)) ?: return@withLock null
             val age = nowMs - entry.optLong("ts", 0)
             val urls = entry.optJSONArray("urls")?.let { arr ->
@@ -66,7 +66,7 @@ class AudioCache(
         nowMs: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val store = readStore()
+            val store = readStoreLocked()
             val urls = JSONArray()
             infos.forEach { info ->
                 urls.put(JSONObject().put("url", info.url).put("name", info.name ?: ""))
@@ -82,7 +82,7 @@ class AudioCache(
                     .take(keys.size - MAX_ENTRIES)
                     .forEach { store.remove(it) }
             }
-            writeStore(store)
+            writeStoreLocked(store)
         }
     }
 
@@ -118,16 +118,29 @@ class AudioCache(
 
     private fun storeFile(): File = File(dir, "resolved.json")
 
-    private fun readStore(): JSONObject {
-        return try {
+    /**
+     * In-memory mirror of `resolved.json`. Parsing the whole file per lookup
+     * (it can hold [MAX_ENTRIES] entries of JSON) was the dominant cost of a
+     * cache hit; the mirror is only invalidated when the system clears the
+     * `cacheDir`, and a store that mentions URLs whose byte files were
+     * reclaimed stays correct — resolved URLs are independent of them.
+     */
+    private var storeMirror: JSONObject? = null
+
+    private fun readStoreLocked(): JSONObject {
+        storeMirror?.let { return it }
+        val store = try {
             val file = storeFile()
             if (!file.isFile) JSONObject() else JSONObject(file.readText())
         } catch (_: Exception) {
             JSONObject()
         }
+        storeMirror = store
+        return store
     }
 
-    private fun writeStore(store: JSONObject) {
+    private fun writeStoreLocked(store: JSONObject) {
+        storeMirror = store
         runCatching {
             dir.mkdirs()
             // Atomic-ish: write temp then rename so readers never see halves.
@@ -137,11 +150,12 @@ class AudioCache(
                 storeFile().delete()
                 tmp.renameTo(storeFile())
             }
-        }
+        }.onFailure { storeMirror = null }
     }
 
     /** Cache file backing [url] (may not exist yet). */
-    fun fileFor(url: String): File {        val ext = AudioDownloader.extensionFor(url, null)
+    fun fileFor(url: String): File {
+        val ext = AudioDownloader.extensionFor(url, null)
         return File(dir, "audio_" + shaHex(url) + "." + ext)
     }
 

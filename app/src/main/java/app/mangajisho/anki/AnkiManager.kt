@@ -20,6 +20,7 @@ import de.manhhao.hoshi.LookupResult
 import java.io.File
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -304,13 +305,20 @@ class AnkiManager(
     suspend fun testConnection(): AnkiConnectionStatus = withContext(Dispatchers.IO) {
         val settings = _settings.value
         _status.value = _status.value.copy(checking = true, message = null)
-        val (backend, kind) = backendFor(settings)
-        val label = if (kind == AnkiBackendKind.ANKIDROID) "AnkiDroid" else "AnkiConnect"
+        // backendFor is outside the try's *main* body on purpose, but a throw
+        // from it (e.g. a bad ContentResolver read) used to skip the whole
+        // status update and leave the row in "checking" forever.
         val next = try {
+            val (backend, kind) = backendFor(settings)
+            val label = if (kind == AnkiBackendKind.ANKIDROID) "AnkiDroid" else "AnkiConnect"
             val version = backend.version()
             AnkiConnectionStatus(true, kind, version, "Connected ($label v$version)", false)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            AnkiConnectionStatus(false, kind, null, e.message, false)
+            val kind = runCatching { backendFor(settings).second }
+                .getOrDefault(AnkiBackendKind.ANKICONNECT)
+            AnkiConnectionStatus(false, kind, null, e.message ?: e.toString(), false)
         }
         _status.value = next
         next
@@ -432,9 +440,11 @@ class AnkiManager(
         AnkiLog.d(TAG, "probe cache: ${known.size} hit, ${uncached.size} miss")
 
         // 3. One round-trip (batched) or concurrent queries for the misses.
-        val fresh: Map<AnkiDuplicateChecker.ProbeKey, Boolean?> = runCatching {
+        val fresh: Map<AnkiDuplicateChecker.ProbeKey, Boolean?> = try {
             queryDuplicates(backend, uncached, settings.duplicateScope)
-        }.getOrElse { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             AnkiLog.w(TAG, "probe query failed", e)
             emptyMap()
         }
@@ -492,7 +502,7 @@ class AnkiManager(
             // Template data once per entry; the duplicate query only needs
             // the first field, so media loading stays disabled (default
             // no-op loader) and remaining fields are never rendered.
-            val build = runCatching {
+            val build = try {
                 buildTemplateData(
                     entry,
                     noteContext,
@@ -500,7 +510,11 @@ class AnkiManager(
                     dictionaryManager::getTag,
                     furiganaResolver = furiganaResolver
                 )
-            }.getOrNull() ?: return@forEachIndexed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@forEachIndexed
             indexedFormats.forEach { (formatIndex, format) ->
                 val (fieldName, field) = format.fields.entries.firstOrNull()
                     ?: return@forEach
@@ -545,9 +559,13 @@ class AnkiManager(
         // (the same light probe [refreshDuplicateStates] runs).
         val probe = buildProbeNotes(listOf(entry), listOf(formatIndex to format), noteContext)
             .firstOrNull() ?: return@withContext null
-        val noteId = runCatching {
-            backend.findDuplicates(probe.note, settings.duplicateScope)
-        }.getOrDefault(emptyList()).firstOrNull() ?: return@withContext null
+        val noteId = try {
+            backend.findDuplicates(probe.note, settings.duplicateScope).firstOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
         val record = browser.loadCard(noteId) ?: return@withContext null
         DuplicateCard(record, inlineCardMedia(backend, record))
     }
@@ -574,7 +592,13 @@ class AnkiManager(
         names.forEach { name ->
             var path = File(dir, name).absolutePath
             if (!File(path).isFile && canFetch) {
-                val bytes = runCatching { backend.retrieveMediaFile(name) }.getOrNull()
+                val bytes = try {
+                    backend.retrieveMediaFile(name)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 if (bytes != null) {
                     path = runCatching { cardStore.cacheMedia(name, bytes) }.getOrNull() ?: path
                 }
@@ -617,9 +641,14 @@ class AnkiManager(
         return coroutineScope {
             probes.map { probe ->
                 async {
-                    probe.key to runCatching {
+                    probe.key to try {
                         backend.findDuplicates(probe.note, scope).isNotEmpty()
-                    }.getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Query failed: stays UNKNOWN, never "no duplicate".
+                        null
+                    }
                 }
             }.awaitAll().toMap()
         }
@@ -714,14 +743,16 @@ class AnkiManager(
         audio: AudioManager.AnkiAudio,
         backend: AnkiBackend
     ): String? {
-        return runCatching {
+        return try {
             backend.storeMediaFile(
                 audio.fileName,
                 android.util.Base64.encodeToString(audio.bytes, android.util.Base64.NO_WRAP)
             ).also {
                 AnkiLog.d(TAG, "audio stored: requested=${audio.fileName} (${audio.bytes.size}b) effective=$it")
             }
-        }.getOrElse { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             AnkiLog.w(TAG, "audio store failed for ${audio.fileName}", e)
             null
         }
@@ -755,14 +786,16 @@ class AnkiManager(
         screenshot: ScreenshotUpload,
         backend: AnkiBackend
     ): String? {
-        return runCatching {
+        return try {
             backend.storeMediaFile(
                 screenshot.fileName,
                 android.util.Base64.encodeToString(screenshot.bytes, android.util.Base64.NO_WRAP)
             ).also {
                 AnkiLog.d(TAG, "screenshot stored: requested=${screenshot.fileName} (${screenshot.bytes.size}b) effective=$it")
             }
-        }.getOrElse { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             AnkiLog.w(TAG, "screenshot store failed for ${screenshot.fileName}", e)
             null
         }
@@ -871,9 +904,18 @@ class AnkiManager(
 
             var duplicateIds: List<Long> = emptyList()
             if (settings.checkForDuplicates) {
-                duplicateIds = runCatching {
+                // A failed query must abort, not continue as "no duplicates":
+                // defaulting to empty would let a broken connection overwrite
+                // a note the user never consented to touching (OVERWRITE) or
+                // add past a PREVENT rule. Surfacing as an add error is what
+                // Yomitan does too (its add ends with an error dialog).
+                duplicateIds = try {
                     backend.findDuplicates(note, settings.duplicateScope)
-                }.getOrDefault(emptyList())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw AnkiException.ankiError("Duplicate check failed: ${e.message ?: e}")
+                }
                 if (duplicateIds.isNotEmpty() && settings.duplicateBehavior == DuplicateBehavior.PREVENT) {
                     _lastResult.value = "Already in Anki"
                     markPresent(note)
@@ -886,8 +928,13 @@ class AnkiManager(
                 settings.duplicateBehavior == DuplicateBehavior.OVERWRITE
             ) {
                 val target = duplicateIds.first()
-                val existing = runCatching { backend.notesInfo(listOf(target)).firstOrNull() }
-                    .getOrNull()
+                val existing = try {
+                    backend.notesInfo(listOf(target)).firstOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 val merged = LinkedHashMap<String, String>()
                 note.fields.forEach { (name, newValue) ->
                     val existingValue = existing?.optJSONObject("fields")
@@ -907,10 +954,20 @@ class AnkiManager(
                 if (settings.suspendNewCards && backend.capabilities.canSuspend) {
                     // AnkiConnect suspends cards; note->cards resolution is
                     // server-side via the note id query path. Best effort.
-                    runCatching { backend.suspend(listOf(id)) }
+                    try {
+                        backend.suspend(listOf(id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
                 }
                 if (settings.forceSync && backend.capabilities.canSync) {
-                    runCatching { backend.sync() }
+                    try {
+                        backend.sync()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
                 }
                 _lastResult.value = withMediaNote(
                     if (duplicateIds.isNotEmpty()) {
@@ -925,11 +982,15 @@ class AnkiManager(
             recordCard(entry, noteContext, format, note.copy(fields = effectiveFields), result, screenshotFileName, screenshot)
             result
         } catch (e: AnkiException) {
-            _lastResult.value = e.message
-            AnkiAddResult.Error(e.message ?: "Anki error")
+            // A blank message must surface as *something*: hosts toast/detail
+            // on these strings and an empty message meant total silence.
+            _lastResult.value = (e.message ?: "").ifBlank { "Anki error" }
+            AnkiAddResult.Error(e.message?.ifBlank { "Anki error" } ?: "Anki error")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _lastResult.value = e.message
-            AnkiAddResult.Error(e.message ?: "Anki error")
+            _lastResult.value = e.message?.ifBlank { "Anki error" }
+            AnkiAddResult.Error(e.message?.ifBlank { "Anki error" } ?: "Anki error")
         }
     }
 
@@ -939,7 +1000,7 @@ class AnkiManager(
      * is copied into the store's media dir under the effective Anki filename so
      * the detail preview and list thumbnail can render it without Anki.
      */
-    private fun recordCard(
+    private suspend fun recordCard(
         entry: LookupResult,
         noteContext: AnkiNoteContext,
         format: AnkiCardFormat,
@@ -971,8 +1032,7 @@ class AnkiManager(
         }
         runCatching { cardStore.upsert(record, localScreenshot) }
             .onSuccess { browser.prepend(it) }
-            .onFailure { AnkiLog.w(TAG, "card history save failed", it) }
-    }
+            .onFailure { AnkiLog.w(TAG, "card history save failed", it) }    }
 
     /**
      * Edits an existing note's fields from the Anki tab. Writes through the
@@ -987,8 +1047,10 @@ class AnkiManager(
                 cardStore.updateFields(noteId, fields)
                 browser.patchFields(noteId, fields)
                 null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.message ?: "Anki error"
+                e.message?.ifBlank { "Anki error" }
             }
         }
 
@@ -1006,8 +1068,10 @@ class AnkiManager(
             cardStore.remove(noteId)
             browser.remove(noteId)
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            e.message ?: "Anki error"
+            e.message?.ifBlank { "Anki error" }
         }
     }
 
@@ -1056,9 +1120,11 @@ class AnkiManager(
             browser.patchScreenshot(noteId, stored.screenshotPath)
             AnkiLog.d(TAG, "screenshot set: note=$noteId field=$target old=$oldName effective=$effective")
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AnkiLog.w(TAG, "screenshot set failed", e)
-            e.message ?: "Anki error"
+            e.message?.ifBlank { "Anki error" }
         }
     }
 }

@@ -386,9 +386,14 @@ class DictionaryDisplayTest {
             extractYomitanQuery("?query=%E6%B9%BE%E5%A4%96&wildcards=off&primary_reading=%E3%82%8F%E3%82%93%E3%81%8C%E3%81%84")
         )
         assertEquals("日本", extractYomitanQuery("?query=%E6%97%A5%E6%9C%AC"))
-        // Absolute Yomitan search URLs count as internal too.
+        // Absolute Yomitan search URLs count as internal too — but only on the
+        // app's own host: another site's /search.html is not our dictionary.
         assertEquals(
             "日本",
+            extractYomitanQuery("https://mangajisho.local/search.html?query=%E6%97%A5%E6%9C%AC")
+        )
+        assertEquals(
+            null,
             extractYomitanQuery("https://example.test/search.html?query=%E6%97%A5%E6%9C%AC")
         )
         // External attribution links are not internal, even with params.
@@ -420,19 +425,26 @@ class DictionaryDisplayTest {
     @Test
     fun popupHistoryStacksPages() {
         val history = PopupHistory()
-        assertFalse(history.canGoBack())
         assertEquals(null, history.goBack())
         history.show("a")
-        assertFalse(history.canGoBack())
+        assertEquals(null, history.goBack())
         history.show("b")
-        assertTrue(history.canGoBack())
         assertEquals("a", history.goBack())
-        assertFalse(history.canGoBack())
         assertEquals(null, history.goBack())
         history.show("c")
         history.show("d")
         history.clear()
-        assertFalse(history.canGoBack())
+        assertEquals(null, history.goBack())
+    }
+
+    @Test
+    fun popupHistoryIsBounded() {
+        val history = PopupHistory()
+        history.show("page0")
+        // 17 pushes beyond the first: the oldest (page0) must be evicted so a
+        // long "see also" chase cannot grow the stack without limit.
+        repeat(17) { history.show("page${it + 1}") }
+        repeat(16) { i -> assertEquals("page${16 - i}", history.goBack()) }
         assertEquals(null, history.goBack())
     }
 

@@ -143,14 +143,16 @@ object DbDetectors {
  */
 class DbTextDetector(
     private val context: Context,
-    private val config: DbDetectorConfig
+    private val config: DbDetectorConfig,
+    /** Shared with the engines so weights resolve through one repository. */
+    models: ModelRepository = ModelRepository(context)
 ) : TextDetector {
 
     override val id: String get() = config.id
     override val displayName: String get() = config.displayName
     override val shortDescription: String get() = config.shortDescription
 
-    private val models = ModelRepository(context)
+    private val models: ModelRepository = models
 
     private val inferenceMutex = Mutex()
     @Volatile private var initialized = false
@@ -351,6 +353,10 @@ internal object DbPostProcess {
         minSize: Int = 3
     ): List<Box> {
         if (width <= 0 || height <= 0) return emptyList()
+        require(prob.size >= width * height) {
+            "Mask size ${prob.size} < $width x $height: the ONNX output shape is out of sync " +
+                "with the input preprocessing; refusing to index unknown bytes"
+        }
         val mask = BooleanArray(width * height) { prob[it] > thresh }
         val visited = BooleanArray(width * height)
         val boxes = ArrayList<Box>()

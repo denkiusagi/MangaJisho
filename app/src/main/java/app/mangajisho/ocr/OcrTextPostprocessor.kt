@@ -104,8 +104,6 @@ private val HALF_TO_FULL_TABLE = CharArray(127) { it.toChar() }.apply {
  * half-width characters to full-width when the line contains Japanese text.
  */
 class OcrTextPostprocessor {
-    private val stringBuilder = StringBuilder(512)
-
     fun postprocess(text: String): String {
         if (text.isEmpty()) return text
 
@@ -125,7 +123,11 @@ class OcrTextPostprocessor {
 
         val hasJapaneseText = text.any { it.isJapaneseScript() }
 
-        stringBuilder.setLength(0)
+        // Local per call: the class carries no mutable state, so an instance is
+        // safe to share without relying on the caller's external locking (an
+        // earlier version reused one field and only worked because every owner
+        // happened to serialize its own calls).
+        val stringBuilder = StringBuilder(text.length + 16)
         stringBuilder.ensureCapacity(text.length)
 
         var i = 0

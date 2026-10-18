@@ -46,17 +46,21 @@ private const val MANGA_PACK_ID = OcrEngineManager.ENGINE_MANGA
  */
 class MangaOcrEngine(
     private val context: Context,
-    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor()
+    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor(),
+    /** Shared with the other engines so weights resolve through one repository. */
+    models: ModelRepository = ModelRepository(context)
 ) : OcrEngine {
 
     override val id: String get() = OcrEngineManager.ENGINE_MANGA
     override val displayName: String get() = "Manga OCR Lite"
     override val shortDescription: String get() = "Fast, offline, Japanese"
 
-    private val models = ModelRepository(context)
+    private val models: ModelRepository = models
 
     private val inferenceMutex = Mutex()
-    private var initialized = false
+    // Off-main threads poll this between isReady checks and ensureInitialized;
+    // without the volatile a warm-up's write can be observed late here.
+    @Volatile private var initialized = false
 
     /** True once the TFLite models are loaded and ready to recognize text. */
     override val isReady: Boolean get() = initialized

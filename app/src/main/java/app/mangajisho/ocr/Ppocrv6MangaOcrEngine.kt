@@ -51,7 +51,9 @@ private const val PPOCRV6_PACK_ID = OcrEngineManager.ENGINE_PPOCRV6
  */
 class Ppocrv6MangaOcrEngine(
     private val context: Context,
-    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor()
+    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor(),
+    /** Shared with the other engines so weights resolve through one repository. */
+    models: ModelRepository = ModelRepository(context)
 ) : OcrEngine {
 
     override val id: String get() = OcrEngineManager.ENGINE_PPOCRV6
@@ -61,7 +63,7 @@ class Ppocrv6MangaOcrEngine(
 
     override val builtInDetectorName: String get() = DbDetectors.PPOCR_V6_MANGA.displayName
 
-    private val models = ModelRepository(context)
+    private val models: ModelRepository = models
 
     private val inferenceMutex = Mutex()
     @Volatile private var initialized = false
@@ -70,7 +72,7 @@ class Ppocrv6MangaOcrEngine(
      * Shared PP-OCRv6 manga line detector. Extracted so it can also be selected
      * standalone in Settings → OCR and paired with any recognizer.
      */
-    private val detector = DbTextDetector(context, DbDetectors.PPOCR_V6_MANGA)
+    private val detector = DbTextDetector(context, DbDetectors.PPOCR_V6_MANGA, models)
 
     private lateinit var recSession: OrtSession
     private var recInputName = REC_INPUT_FALLBACK

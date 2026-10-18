@@ -142,6 +142,10 @@ class SideTabView @JvmOverloads constructor(
         shape = GradientDrawable.RECTANGLE
         setColor(BACKGROUND_COLOR)
     }
+    private val eyePath = android.graphics.Path()
+    // Reused by applyBackgroundShape, which runs on every drag MOVE frame.
+    private val shapeRect = RectF()
+    private val cornerTemps = FloatArray(8)
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = GLYPH_COLOR
         style = Paint.Style.STROKE
@@ -253,7 +257,8 @@ private fun applyBackgroundShape(): RectF {
     }
     val left = (width - drawnWidth) / 2
     background.setBounds(left, 0, left + drawnWidth, height)
-    val rect = RectF(left.toFloat(), 0f, (left + drawnWidth).toFloat(), height.toFloat())
+    val rect = shapeRect
+    rect.set(left.toFloat(), 0f, (left + drawnWidth).toFloat(), height.toFloat())
     val shortSide = minOf(rect.width(), rect.height())
     if (dragging) {
         // A picked-up handle is a circle on every side: it is no longer a tab
@@ -266,8 +271,11 @@ private fun applyBackgroundShape(): RectF {
         // one, where a fixed radius is wider than half the pill and turns the
         // outer end into a full semicircular cap — which shifts the drawn mass
         // and makes a centred grabber look off-centre however exact its x is.
-        background.cornerRadii =
-            edgeCornerRadii(onRightEdge, (shortSide * CORNER_RADIUS_RATIO).coerceAtMost(shortSide / 2f))
+        background.cornerRadii = edgeCornerRadii(
+            onRightEdge,
+            (shortSide * CORNER_RADIUS_RATIO).coerceAtMost(shortSide / 2f),
+            cornerTemps
+        )
     }
     return rect
 }
@@ -381,14 +389,14 @@ private fun applyBackgroundShape(): RectF {
         val cy = h / 2f
         val halfW = w / 2f - inset
         val halfH = halfW * 0.62f
-        // Almond outline via two quadratic curves.
-        val path = android.graphics.Path().apply {
-            moveTo(cx - halfW, cy)
-            quadTo(cx, cy - halfH * 2f, cx + halfW, cy)
-            quadTo(cx, cy + halfH * 2f, cx - halfW, cy)
-            close()
-        }
-        canvas.drawPath(path, glyphPaint)
+        // Almond outline via two quadratic curves. The Path is reused per draw
+        // — this runs on every frame while a drag moves the handle.
+        eyePath.reset()
+        eyePath.moveTo(cx - halfW, cy)
+        eyePath.quadTo(cx, cy - halfH * 2f, cx + halfW, cy)
+        eyePath.quadTo(cx, cy + halfH * 2f, cx - halfW, cy)
+        eyePath.close()
+        canvas.drawPath(eyePath, glyphPaint)
         canvas.drawCircle(cx, cy, halfH * 0.55f, glyphPaint)
         if (crossed) {
             canvas.drawLine(
@@ -501,13 +509,18 @@ private fun applyBackgroundShape(): RectF {
         /**
          * Corner radii with only the outer side rounded: [top-left, top-right,
          * bottom-right, bottom-left] pairs. Right-edge handle rounds the left
-         * side; left-edge handle mirrors it.
+         * side; left-edge handle mirrors it. Written into a reused array —
+         * this runs per drag MOVE frame.
          */
-        private fun edgeCornerRadii(onRightEdge: Boolean, r: Float): FloatArray =
+        fun edgeCornerRadii(onRightEdge: Boolean, r: Float, out: FloatArray): FloatArray {
             if (onRightEdge) {
-                floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+                out[0] = r; out[1] = r; out[2] = 0f; out[3] = 0f
+                out[4] = 0f; out[5] = 0f; out[6] = r; out[7] = r
             } else {
-                floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+                out[0] = 0f; out[1] = 0f; out[2] = r; out[3] = r
+                out[4] = r; out[5] = r; out[6] = 0f; out[7] = 0f
             }
+            return out
+        }
     }
 }

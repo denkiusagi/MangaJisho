@@ -277,42 +277,27 @@ val texts = ArrayList<TextNode>()
 }
 
 /**
- * Screen centre of the largest clickable node covering at least
- * [minAreaFraction] of the window, or of the window itself when nothing
- * qualifies.
+ * Screen centre of the window itself ("tap the middle to show the controls" is
+ * universal in these readers).
  *
- * Preferring the clickable node keeps the tap on the reader's page rather than
- * on a piece of chrome that happens to sit in the middle; the window centre is
- * the fallback because "tap the middle to show the controls" is universal in
- * these readers and a clickable ancestor is not always reported.
- *
- * [AccessibilityNodeInfo.getChild] hands back a fresh object each call, so every
- * node is recycled as it is consumed — nothing is held past the walk.
+ * An earlier version walked the tree for the largest clickable node covering a
+ * fraction of the window, but the walk only computed values that the centre
+ * return ignored — the browser walk is kept solely because
+ * [AccessibilityNodeInfo.getChild] hands back a fresh object each call and
+ * every node must be recycled as it is consumed.
  */
-fun AccessibilityNodeInfo.toggleCenter(
-    minAreaFraction: Float = DEFAULT_CLICK_AREA_FRACTION
-): Point? {
+fun AccessibilityNodeInfo.toggleCenter(): Point? {
     val rootBounds = Rect()
     if (runCatching { getBoundsInScreen(rootBounds) }.isFailure) return null
     if (rootBounds.width() <= 0 || rootBounds.height() <= 0) return null
-    val rootArea = rootBounds.width().toDouble() * rootBounds.height().toDouble()
-    val minArea = rootArea * minAreaFraction
 
-    val bounds = Rect()
-    var bestArea = 0.0
     var visited = 0
-
     val stack = ArrayDeque<AccessibilityNodeInfo>()
     stack.addLast(this)
     while (stack.isNotEmpty()) {
         val node = stack.removeLast()
         try {
             if (visited++ >= TreeSnapshot.MAX_NODES) continue
-            val clickable = runCatching { node.isClickable }.getOrDefault(false)
-            if (clickable && runCatching { node.getBoundsInScreen(bounds) }.isSuccess) {
-                val area = bounds.width().toDouble() * bounds.height().toDouble()
-                if (area >= minArea && area > bestArea) bestArea = area
-            }
             val children = runCatching { node.childCount }.getOrDefault(0)
             for (i in 0 until children) {
                 val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
@@ -325,12 +310,6 @@ fun AccessibilityNodeInfo.toggleCenter(
 
     return Point(rootBounds.centerX(), rootBounds.centerY())
 }
-
-/**
- * Fraction of the window a node must cover to count as "the page itself".
- * The reader's page view fills the screen; the chrome's buttons do not.
- */
-const val DEFAULT_CLICK_AREA_FRACTION = 0.6f
 
 /**
  * The foreground app's node tree, skipping MangaJisho's own overlay windows,

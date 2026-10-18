@@ -1,5 +1,7 @@
 package app.mangajisho.source
 
+import app.mangajisho.BuildConfig
+
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
@@ -174,7 +176,10 @@ class SourceManager(
         log(
             "window=${context.appLabel} (${context.packageName}) " +
                 "activity=${context.activityClass} nodes=${firstSnapshot.nodeCount} " +
-                "texts=${firstSnapshot.texts.map { "${it.text}@${it.top}" }} " +
+                // Count only: echoing every on-screen string of another app's
+                // window through logcat discloses the user's reading, even in
+                // a debug build.
+                "texts=${firstSnapshot.texts.size} " +
                 "matched=${detector.id}"
         )
 
@@ -428,43 +433,7 @@ class SourceManager(
             detector.read(context, snapshot).infoOrEmpty
         }
 
-/**
- * Reads the target window repeatedly until it reports something other than
-     * [baseline], or [POST_TOGGLE_TIMEOUT_MS] runs out.
-     *
-     * Polling rather than a fixed delay: the reader's response to the tap has
-     * two unpredictable parts — the `onSingleTapConfirmed` double-tap wait and
-     * the chrome animation — plus the framework's own delay before it publishes
-     * an invalidated node tree. A single read at a guessed delay was reading the
-     * pre-tap state; this returns as soon as the new state is actually visible.
-     *
-     * "Different" is exact equality against [baseline]. Comparing merged results
-     * would be wrong in both directions: the merge keeps every field the
-     * baseline already had, so a reveal that swaps `page 8/16` for
-     * `Kagura Bachi / Ch.134 / page 0 of 16` can never look like a change.
-     */
-    private suspend fun readAfterToggle(
-        service: AccessibilityService,
-        preferPackage: String?,
-        detector: SourceDetector,
-        baseline: MangaSourceInfo
-    ): MangaSourceInfo? {
-        val deadline = SystemClock.elapsedRealtime() + POST_TOGGLE_TIMEOUT_MS
-        var last: MangaSourceInfo? = null
-        while (SystemClock.elapsedRealtime() < deadline) {
-            delay(POST_TOGGLE_POLL_MS)
-            val read = readNow(service, preferPackage, detector) ?: continue
-            last = read
-            if (read != baseline) {
-                log("settled after ${POST_TOGGLE_TIMEOUT_MS - (deadline - SystemClock.elapsedRealtime())}ms")
-                return read
-            }
-        }
-        log("no change within ${POST_TOGGLE_TIMEOUT_MS}ms")
-        return last
-    }
-
-/**
+    /**
      * One toggle on the target window, recycling the root it borrows.
      *
      * Never throws: a refused gesture is a normal outcome (the window vanished,
@@ -551,6 +520,15 @@ class SourceManager(
                 val settled = AtomicBoolean(false)
                 fun answer(result: Boolean) {
                     if (settled.compareAndSet(false, true)) cont.resume(result)
+                }
+
+                // Cancellation (the Detection coroutine is torn down mid-tap)
+                // closes the settle gate, so a late framework callback can no
+                // longer resume a dead continuation. The gesture itself is left
+                // in the system's hands — the input pipeline has no "undo" for
+                // an in-flight stroke.
+                cont.invokeOnCancellation {
+                    settled.compareAndSet(false, true)
                 }
                 val accepted = runCatching {
                     service.dispatchGesture(
@@ -652,11 +630,17 @@ class SourceManager(
      * Every line carries the elapsed time since the first pass: this feature is
      * bounded by other apps' animations, so the timings are what make a
      * misbehaving lookup diagnosable rather than mysterious.
+     *
+     * Gated on debug builds: release logcat would carry the user's other apps'
+     * on-screen content (the reader names the series/chapter, plus the read
+     * title), which any process with log access can read.
      */
     private val startedAtMs = SystemClock.elapsedRealtime()
 
-private fun log(message: String) {
-        Log.d(TAG, "[+" + (SystemClock.elapsedRealtime() - startedAtMs) + "ms] " + message)
+    private fun log(message: String) {
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "[+" + (SystemClock.elapsedRealtime() - startedAtMs) + "ms] " + message)
+        }
     }
 
     private val labels = ConcurrentHashMap<String, String>()
@@ -714,9 +698,6 @@ private fun log(message: String) {
          * [MIN_TAP_GAP_MS] apart from the last.
          */
         private const val REVEAL_ATTEMPTS = 3
-
-        /** Settle time after the restore tap, before moving on. */
-        private const val RESTORE_SETTLE_MS = 250L
 
         /**
          * How long to watch for the reader to *already* be in the state we want

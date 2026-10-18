@@ -17,7 +17,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -332,6 +331,7 @@ internal fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
     floatingActionButton: @Composable () -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
     Scaffold(floatingActionButton = floatingActionButton) { innerPadding ->
@@ -343,7 +343,7 @@ internal fun SettingsScaffold(
                     bottom = innerPadding.calculateBottomPadding()
                 )
         ) {
-            ScreenHeader(title = title, onBack = onBack)
+            ScreenHeader(title = title, onBack = onBack, actions = actions)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -786,11 +786,6 @@ private fun RecommendedDictionariesDialog(
             }
         }
     }
-}
-
-@Composable
-private fun SectionHeader(title: String, subtitle: String) {
-    PreferenceGroupHeader(title = title, subtitle = subtitle)
 }
 
 /**
@@ -1982,9 +1977,6 @@ private fun ModelOptionRow(
 // ---------------------------------------------------------------------------
 // OCR overlay (side tab + selection)
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// OCR overlay (side tab + selection)
-// ---------------------------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2327,7 +2319,6 @@ private fun IntegrationRow(
         BasePreferenceRow(
             title = title,
             subtitle = subtitle,
-            enabled = checked || true,
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onConfigure != null) {

@@ -28,7 +28,7 @@ fun OcrScreen(modifier: Modifier = Modifier) {
             Text("Screen OCR is live", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Enable the side tab in Settings, tap it, drag a box over Japanese text, and confirm.\n\nCamera mode is coming soon.",
+                "Enable the side tab in Settings, tap it, drag a box over Japanese text, and confirm.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

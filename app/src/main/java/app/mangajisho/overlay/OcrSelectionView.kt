@@ -1,6 +1,7 @@
 package app.mangajisho.overlay
 
 import android.content.Context
+import android.os.Build
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
@@ -500,8 +501,17 @@ class OcrSelectionView(
         if (text.isEmpty()) return
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE)
             as android.content.ClipboardManager
+        // Android 12+ only reads the system clipboard preview for clips the
+        // *user* copied; the sensitive flag on ours stops apps that log the
+        // preview picking up OCR'd text on every write.
         manager.setPrimaryClip(
-            android.content.ClipData.newPlainText("ocr", text)
+            android.content.ClipData.newPlainText("ocr", text).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    description.extras = android.os.PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                }
+            }
         )
         AppToast.show(context, "Copied")
     }

@@ -67,21 +67,6 @@ object GlossaryHtmlRenderer {
         }
     }
 
-    /** Legacy helper: renders a whole glossary array into stacked divs. */
-    suspend fun renderGlossaryArray(
-        dictName: String,
-        glossaryJson: String,
-        allowScripts: Boolean = false,
-        mediaLoader: suspend (dictName: String, path: String) -> ByteArray?
-    ): String {
-        val sb = StringBuilder()
-        for (item in parseItems(glossaryJson)) {
-            val html = renderGlossContent(dictName, item, allowScripts, mediaLoader) ?: continue
-            sb.append("<div class=\"glossary-item\">").append(html).append("</div>")
-        }
-        return sb.toString()
-    }
-
     /** Best-effort `lang` for a `.gloss-content` node (Yomitan detects per text). */
     fun detectGlossLanguage(item: Any?): String? {
         val text = firstText(item) ?: return null
@@ -91,7 +76,7 @@ object GlossaryHtmlRenderer {
     private fun firstText(item: Any?): String? = when (item) {
         is String -> item.takeIf { it.isNotEmpty() }
         is JSONObject -> {
-            val content = if (item.has("tag")) item.opt("content") else item.opt("content")
+            val content = item.opt("content")
             firstText(content) ?: item.optString("description").takeIf { it.isNotEmpty() }
         }
         is JSONArray -> {
@@ -462,12 +447,21 @@ object GlossaryHtmlRenderer {
     /**
      * Mirrors `_setStructuredContentElementStyle`: only Yomitan's allowlisted
      * properties are applied; numeric margins become `em`.
+     *
+     * Yomitan applies these via `element.style.setProperty`, where a value
+     * cannot smuggle extra declarations; ours is a concatenated `style="…"`
+     * string, so a value is dropped when it could split the declaration
+     * (`;`/`{`/`}`) or trigger a network request (`url(`, `@import`) —
+     * real dictionary values are simple colors/lengths and never hit this.
      */
+    private val STYLE_VALUE_FORBIDDEN = Regex("[;{}]|url\\(|@import", RegexOption.IGNORE_CASE)
+
     private fun buildStyle(style: JSONObject): String {
         val out = mutableListOf<String>()
+        fun accepts(v: String) = !STYLE_VALUE_FORBIDDEN.containsMatchIn(v)
         fun str(key: String, prop: String = kebab(key)) {
             val v = style.optString(key)
-            if (v.isNotEmpty()) out.add("$prop:$v")
+            if (v.isNotEmpty() && accepts(v)) out.add("$prop:$v")
         }
         fun numOrStr(key: String, prop: String = kebab(key)) {
             if (!style.has(key) || style.isNull(key)) return
@@ -477,7 +471,7 @@ object GlossaryHtmlRenderer {
                 out.add("$prop:${trimNum(raw.toDouble())}em")
             } else {
                 val v = style.optString(key)
-                if (v.isNotEmpty()) out.add("$prop:$v")
+                if (v.isNotEmpty() && accepts(v)) out.add("$prop:$v")
             }
         }
         str("fontStyle"); str("fontWeight"); str("fontSize"); str("color")

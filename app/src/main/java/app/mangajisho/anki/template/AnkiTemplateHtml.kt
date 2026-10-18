@@ -413,17 +413,24 @@ internal object AnkiTemplateHtml {
      * newlines, inline tags spaces, ruby becomes `text[reading]`, all other
      * tags are stripped, `<`/`>` escaped, newlines condensed to `<br>`.
      */
+    private val BLOCK_TAG = Regex("<(div|li|ol|ul|br|details|summary|hr)(\\s.*?>|>)")
+    private val INLINE_TAG = Regex("<(span|a|ruby)(\\s.*?>|>)")
+    private val RT_OPEN = Regex("<rt(\\s.*?>|>)")
+    private val ANY_TAG = Regex("<.*?>", RegexOption.DOT_MATCHES_ALL)
+    private val NEWLINE_RUN = Regex("\n+")
+    private val LEADING_BREAK = Regex("^(\\s*<br>\\s*|\\s*)")
+
     fun textify(html: String): String {
         var s = html
-        s = s.replace(Regex("<(div|li|ol|ul|br|details|summary|hr)(\\s.*?>|>)"), "\n")
-        s = s.replace(Regex("<(span|a|ruby)(\\s.*?>|>)"), " ")
-        s = s.replace(Regex("<rt(\\s.*?>|>)"), "[")
+        s = s.replace(BLOCK_TAG, "\n")
+        s = s.replace(INLINE_TAG, " ")
+        s = s.replace(RT_OPEN, "[")
         s = s.replace("</rt>", "]")
-        s = s.replace(Regex("<.*?>", RegexOption.DOT_MATCHES_ALL), "")
+        s = s.replace(ANY_TAG, "")
         s = s.replace("<", "&lt;")
-        s = s.replace(">", "&rt;")
-        s = s.replace(Regex("\n+"), "<br>")
-        s = s.replace(Regex("^(\\s*<br>\\s*|\\s*)"), "")
+        s = s.replace(">", "&gt;")
+        s = s.replace(NEWLINE_RUN, "<br>")
+        s = s.replace(LEADING_BREAK, "")
         s = s.replace("<br>", "<br>\n")
         return s
     }

@@ -76,8 +76,10 @@ class AnkiDroidBackend(
             )
         } catch (e: AnkiException) {
             throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            throw AnkiException.unreachable("AnkiDroid error: ${e.message}", e)
+            throw AnkiException.unreachable("AnkiDroid error: ${e.message ?: e}", e)
         }
     }
 
@@ -692,6 +694,11 @@ class ContentResolverDroidProvider(
             runCatching {
                 context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            // The staged copy exists only for AnkiDroid's one-shot read; the
+            // provider copies the bytes during the insert, so deleting here
+            // (success or failure) keeps `cacheDir/ankidroid-media` from
+            // growing by one audio/screenshot file per card forever.
+            runCatching { file.delete() }
         }
     }
 }

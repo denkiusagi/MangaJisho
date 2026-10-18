@@ -147,8 +147,16 @@ class AnkiCardBrowser(
     }
 
     /** Prepends [record] as the newest entry when the list is already loaded. */
-    @Synchronized
-    fun prepend(record: AnkiCardRecord) {
+    suspend fun prepend(record: AnkiCardRecord) = mutex.withLock {
+        prependLocked(record)
+    }
+
+    /**
+     * Prepend without locking; callers already holding [mutex] (the suspend
+     * path itself) share one lock with refresh/loadMore so a mutating patch
+     * can never interleave with a page load that is resetting the list.
+     */
+    fun prependLocked(record: AnkiCardRecord) {
         if (!initialized) {
             stale = true
             return
@@ -156,13 +164,11 @@ class AnkiCardBrowser(
         _cards.value = listOf(record) + _cards.value.filterNot { it.noteId == record.noteId }
     }
 
-    @Synchronized
-    fun remove(noteId: Long) {
+    suspend fun remove(noteId: Long) = mutex.withLock {
         _cards.value = _cards.value.filterNot { it.noteId == noteId }
     }
 
-    @Synchronized
-    fun patchFields(noteId: Long, fields: Map<String, String>) {
+    suspend fun patchFields(noteId: Long, fields: Map<String, String>) = mutex.withLock {
         _cards.value = _cards.value.map { record ->
             if (record.noteId != noteId) {
                 record
@@ -172,8 +178,7 @@ class AnkiCardBrowser(
         }
     }
 
-    @Synchronized
-    fun patchScreenshot(noteId: Long, path: String?) {
+    suspend fun patchScreenshot(noteId: Long, path: String?) = mutex.withLock {
         _cards.value = _cards.value.map { record ->
             if (record.noteId == noteId) record.copy(screenshotPath = path) else record
         }

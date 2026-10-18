@@ -151,34 +151,31 @@ class DictionaryManager(
 
     /**
      * Parsed `index.json` title + `tag_bank_*.json` per source zip, keyed by
-     * absolute path and validated by the zip's size/mtime.
-     *
-     * A scan used to open every zip twice and re-parse every tag bank on every
-     * settings visit; Jitendex's tag banks are hundreds of KB of JSON, so that
-     * was real CPU stolen from the screen being opened. Nothing about a zip
-     * changes unless the file does, which the stamp catches.
+     * absolute path and validated by the zip's size/mtime. Cache check, parse
+     * and write share one lock, so two concurrent callers never parse the same
+     * zip twice (previously the check and the fill were separate `synchronized`
+     * blocks).
      */
     private data class ZipMeta(val title: String?, val tags: Map<String, DictionaryTagInfo>)
 
-    private val zipMetaCache = HashMap<String, Pair<Long, ZipMeta>>()
+    private val zipMetaCache = HashMap<String, Pair<String, ZipMeta>>()
 
     /** Paths last registered with hoshidicts, so a no-op rebuild can be skipped. */
     private var lastQueryTerms: List<String>? = null
     private var lastQueryFreqs: List<String>? = null
     private var lastQueryPitches: List<String>? = null
 
-    private fun zipMeta(zip: File): ZipMeta {
+    private fun zipMeta(zip: File): ZipMeta = synchronized(zipMetaCache) {
         val key = zip.absolutePath
-        val stamp = (zip.lastModified() shl 20) xor zip.length()
-        synchronized(zipMetaCache) {
-            zipMetaCache[key]?.let { (cachedStamp, meta) -> if (cachedStamp == stamp) return meta }
-        }
+        // A plain "mtime:length" pair, not a mixed numeric stamp: the old
+        // `(mtime shl 20) xor length` could collide two different files onto
+        // the same stamp, which makes a stale parse a permanent cache hit.
+        val stamp = "${zip.lastModified()}:${zip.length()}"
+        zipMetaCache[key]?.let { (cachedStamp, meta) -> if (cachedStamp == stamp) return meta }
         val meta = parseZipMeta(zip)
-        synchronized(zipMetaCache) {
-            if (zipMetaCache.size > 64) zipMetaCache.clear()
-            zipMetaCache[key] = stamp to meta
-        }
-        return meta
+        if (zipMetaCache.size > 64) zipMetaCache.clear()
+        zipMetaCache[key] = stamp to meta
+        meta
     }
 
     private fun parseZipMeta(zip: File): ZipMeta = try {
@@ -251,13 +248,23 @@ class DictionaryManager(
     /**
      * Lines for a dictionary tag's tooltip, mirroring Yomitan's
      * `dictionaryTag.content` (title, revision, author, description, URL).
-     * Read from the imported `index.json` under the storage dir.
+     * Read from the imported `index.json` under the storage dir. Cached per
+     * file (mtime+length validates) so a page build with N entries parses it
+     * once per dictionary, not once per entry.
      */
+    private data class DictionaryMeta(val stamp: String, val lines: List<String>)
+    private val metaCache = HashMap<String, DictionaryMeta>()
+
     fun getDictionaryMeta(title: String): List<String> {
-        return try {
-            val dir = DictionaryStoragePath.resolve(storageDir, title) ?: return listOf(title)
-            val file = File(dir, "index.json")
-            if (!file.isFile) return listOf(title)
+        val fallback = listOf(title)
+        val dir = DictionaryStoragePath.resolve(storageDir, title) ?: return fallback
+        val file = File(dir, "index.json")
+        if (!file.isFile) return fallback
+        val stamp = "${file.lastModified()}:${file.length()}"
+        synchronized(metaCache) {
+            metaCache[file.absolutePath]?.let { cached -> if (cached.stamp == stamp) return cached.lines }
+        }
+        val lines = try {
             val o = JSONObject(file.readText())
             buildList {
                 add(o.optString("title", title).ifBlank { title })
@@ -267,8 +274,13 @@ class DictionaryManager(
                 o.optString("url").takeIf { it.isNotBlank() }?.let { add("URL: $it") }
             }
         } catch (e: Exception) {
-            listOf(title)
+            fallback
         }
+        synchronized(metaCache) {
+            if (metaCache.size > 64) metaCache.clear()
+            metaCache[file.absolutePath] = DictionaryMeta(stamp, lines)
+        }
+        return lines
     }
 
     /**
@@ -596,6 +608,7 @@ class DictionaryManager(
             storageDir.mkdirs()
             session = hoshi.createLookupObject()
             initialized = true
+            stylesCache = null
         }
     }
 
@@ -714,10 +727,14 @@ class DictionaryManager(
     /**
      * Parses a zip's `tag_bank_*.json` files into [tagSnapshot] under [title].
      * Entry format is Yomitan's `[name, category, order, notes, score]`.
+     *
+     * Always replaces the entry for this title — including with an empty map —
+     * so a re-import that no longer yields tags (banks dropped, zip replaced
+     * with a build that parses empty) cannot leave the stale set behind for
+     * the renderer to resolve against.
      */
     private fun loadTagBanks(zip: File, title: String) {
         val tags = zipMeta(zip).tags
-        if (tags.isEmpty()) return
         tagSnapshot = tagSnapshot + (title to tags)
     }
 
@@ -773,6 +790,7 @@ class DictionaryManager(
         lastQueryTerms = terms
         lastQueryFreqs = freqs
         lastQueryPitches = pitches
+        stylesCache = null
     }
 
     /** Yomitan-style lookup (deinflection, substring scan). */
@@ -794,14 +812,26 @@ class DictionaryManager(
     }
 
     /** CSS styles shipped by each imported dictionary (dictName -> css). */
+    /**
+     * Dictionary CSS keyed by title. JNI-backed and called once per page build
+     * (and once per add-flow probe build), so the result is memoized and
+     * invalidated on every import/remove/rebuild — the underlying styles only
+     * change when a dictionary set changes.
+     */
+    @Volatile
+    private var stylesCache: Map<String, String>? = null
+
     suspend fun getStyles(): Map<String, String> = withContext(Dispatchers.Default) {
         mutex.withLock {
             if (!initialized) return@withLock emptyMap()
-            runCatching {
+            stylesCache?.let { return@withLock it }
+            val styles = runCatching {
                 hoshi.getStyles(session)
                     ?.associate { it.dictName to it.styles }
                     ?: emptyMap()
             }.getOrDefault(emptyMap())
+            stylesCache = styles
+            styles
         }
     }
 

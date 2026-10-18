@@ -34,17 +34,20 @@ private const val BABERU_PACK_ID = OcrEngineManager.ENGINE_BABERU
  */
 class BaberuOcrEngine(
     private val context: Context,
-    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor()
+    private val postprocessor: OcrTextPostprocessor = OcrTextPostprocessor(),
+    /** Shared with the other engines so weights resolve through one repository. */
+    models: ModelRepository = ModelRepository(context)
 ) : OcrEngine {
 
     override val id: String get() = OcrEngineManager.ENGINE_BABERU
     override val displayName: String get() = "Baberu OCR"
     override val shortDescription: String get() = "Accurate, multilingual (ja/zh/en)"
 
-    private val models = ModelRepository(context)
+    private val models: ModelRepository = models
 
     private val inferenceMutex = Mutex()
-    private var initialized = false
+    // Off-main threads poll this between isReady checks and ensureInitialized.
+    @Volatile private var initialized = false
 
     override val isReady: Boolean get() = initialized
 
@@ -251,19 +254,21 @@ class BaberuOcrEngine(
             val arrays = pastArrays ?: break
             val shapes = pastShapes ?: break
             val inputs = HashMap<String, OnnxTensor>(arrays.size + 2)
-            val idsTensor = OnnxTensor.createTensor(
-                env, LongBuffer.wrap(longArrayOf(next.toLong())), longArrayOf(1, 1)
-            )
-            val posTensor = OnnxTensor.createTensor(
-                env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1, 1)
-            )
-            inputs[INPUT_IDS] = idsTensor
-            inputs[INPUT_POSITION_IDS] = posTensor
-            for (i in PAST_NAMES.indices) {
-                inputs[PAST_NAMES[i]] =
-                    OnnxTensor.createTensor(env, FloatBuffer.wrap(arrays[i]), shapes[i])
-            }
             try {
+                // The try spans creation, not just run(): if a createTensor below
+                // throws, the ones already in [inputs] would leak otherwise.
+                val idsTensor = OnnxTensor.createTensor(
+                    env, LongBuffer.wrap(longArrayOf(next.toLong())), longArrayOf(1, 1)
+                )
+                inputs[INPUT_IDS] = idsTensor
+                val posTensor = OnnxTensor.createTensor(
+                    env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1, 1)
+                )
+                inputs[INPUT_POSITION_IDS] = posTensor
+                for (i in PAST_NAMES.indices) {
+                    inputs[PAST_NAMES[i]] =
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(arrays[i]), shapes[i])
+                }
                 stepSession.run(inputs).use { result ->
                     logits = lastLogitRow(result.tensor(OUTPUT_LOGITS))
                     for (i in PRESENT_NAMES.indices) {

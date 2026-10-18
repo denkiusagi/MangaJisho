@@ -3,10 +3,8 @@ package app.mangajisho.anki.backend
 /**
  * Duplicate-query helpers — port of the query building in `anki-connect.js`
  * (`findNotes`/`_escapeQuery`, ~line 548) and `anki-util.js`
- * (`getRootDeckName`, `INVALID_NOTE_ID`).
+ * (`getRootDeckName`).
  */
-
-const val INVALID_NOTE_ID = -1L
 
 /** Root deck of a `Parent::Child` name (the part before the first `::`). */
 fun getRootDeckName(deckName: String): String {

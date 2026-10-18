@@ -164,6 +164,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     var decks by remember { mutableStateOf<List<String>?>(null) }
     var models by remember { mutableStateOf<List<String>?>(null) }
     var modelFields by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var fieldLoadError by remember { mutableStateOf<String?>(null) }
     var listsLoading by remember { mutableStateOf(false) }
     var listsError by remember { mutableStateOf<String?>(null) }
 
@@ -199,7 +200,18 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
         scope.launch {
             try {
                 modelFields = modelFields + (model to manager.getModelFields(model))
-            } catch (_: Exception) {
+                // A later success must clear an earlier failure's message, or
+                // the card-setup screen keeps showing an error that is gone.
+                fieldLoadError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The picker is disabled with a retry button while a model has
+                // no fetched field list — record *why* the retry prints instead
+                // of pretending the model simply has no fields. Not inserted
+                // into [modelFields]: that map keys the "already fetched, don't
+                // retry" check, so a failure must leave the model refetchable.
+                fieldLoadError = e.message?.ifBlank { e.toString() } ?: "Anki error"
             }
         }
     }
@@ -278,7 +290,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SettingsScaffoldLocal(title = "Anki", onBack = onBack) {
+        SettingsScaffold(title = "Anki", onBack = onBack) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -617,6 +629,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     decks = decks,
                     models = models,
                     modelFields = modelFields,
+                    fieldLoadError = fieldLoadError,
                     listsLoading = listsLoading,
                     listsError = listsError,
                     onUpdate = ::update,
@@ -657,7 +670,7 @@ private fun ScreenshotScreen(
     onUpdate: (AnkiSettings) -> Unit,
     onBack: () -> Unit
 ) {
-    SettingsScaffoldLocal(title = "Screenshot", onBack = onBack) {
+    SettingsScaffold(title = "Screenshot", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -730,7 +743,7 @@ private fun SourceScreen(
     onUpdate: (AnkiSettings) -> Unit,
     onBack: () -> Unit
 ) {
-    SettingsScaffoldLocal(title = "Source prompt", onBack = onBack) {
+    SettingsScaffold(title = "Source prompt", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -788,7 +801,7 @@ private fun BrowserScreen(
     onUpdate: (AnkiSettings) -> Unit,
     onBack: () -> Unit
 ) {
-    SettingsScaffoldLocal(title = "Anki Browser", onBack = onBack) {
+    SettingsScaffold(title = "Anki Browser", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -872,7 +885,7 @@ private fun PreviewFieldsScreen(
         onUpdate(settings.copy(previewFields = next))
     }
 
-    SettingsScaffoldLocal(
+    SettingsScaffold(
         title = "Preview fields",
         onBack = onBack,
         floatingActionButton = {
@@ -1280,7 +1293,7 @@ private fun HandlebarsScreen(
 
     BackHandler { if (dirty) showUnsavedDialog = true else onBack() }
 
-    SettingsScaffoldLocal(
+    SettingsScaffold(
         title = "Handlebars",
         onBack = { if (dirty) showUnsavedDialog = true else onBack() },
         actions = {
@@ -1446,6 +1459,7 @@ private fun CardSetupScreen(
     decks: List<String>?,
     models: List<String>?,
     modelFields: Map<String, List<String>>,
+    fieldLoadError: String?,
     listsLoading: Boolean,
     listsError: String?,
     onUpdate: (AnkiSettings) -> Unit,
@@ -1457,7 +1471,7 @@ private fun CardSetupScreen(
     val formats = settings.cardFormats
     val selected = selectedTab.coerceIn(0, (formats.size - 1).coerceAtLeast(0))
 
-    SettingsScaffoldLocal(title = "Card setup", onBack = onBack) {
+    SettingsScaffold(title = "Card setup", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1527,6 +1541,14 @@ private fun CardSetupScreen(
             listsError?.let {
                 Text(
                     "Could not load decks/models: $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            fieldLoadError?.let {
+                Text(
+                    "Could not load fields: $it",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -2365,7 +2387,7 @@ private fun NamePicker(
                     expanded = expanded,
                     onDismissRequest = { expanded = false }
                 ) {
-                    options!!.forEach { option ->
+                    options.orEmpty().forEach { option ->
                         DropdownMenuItem(
                             text = { Text(option) },
                             onClick = {
@@ -2532,46 +2554,6 @@ private fun AnkiDroidAccessRow() {
         )
     }
 }
-
-// Local copy of the private SettingsScreen scaffold (same layout, avoids
-// making the shared one public for a single new screen).
-@Composable
-private fun SettingsScaffoldLocal(
-    title: String,
-    onBack: () -> Unit,
-    floatingActionButton: @Composable () -> Unit = {},
-    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
-    content: @Composable () -> Unit
-) {
-    androidx.compose.material3.Scaffold(
-        floatingActionButton = floatingActionButton
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    top = innerPadding.calculateTopPadding(),
-                    bottom = innerPadding.calculateBottomPadding()
-                )
-        ) {
-            app.mangajisho.ui.ScreenHeader(
-                title = title,
-                onBack = onBack,
-                actions = actions
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                content()
-            }
-        }
-    }
-}
-
-@Suppress("unused")
-private fun defaultFormatTypes(): List<CardFormatType> = CardFormatType.values().toList()
 
 /** Row whose value is a swipe action; tapping it opens the action chooser. */
 @Composable

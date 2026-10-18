@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -140,9 +141,14 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     // edited in AnkiDroid while we were backgrounded (MainActivity.onStop marks
     // the list stale), so the visible list would otherwise keep the old images.
     val lifecycleOwner = LocalLifecycleOwner.current
+    // Bumped on every resume: children key re-probes (media access check) on it
+    // instead of on recomposition, so returning from the permission screen or
+    // the picker re-evaluates without an extra probe per frame.
+    var resumeTick by remember { mutableLongStateOf(0L) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
                 scope.launch { manager.browser.refreshIfNeeded() }
             }
         }
@@ -216,6 +222,7 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
                     hasMore = hasMore,
                     loading = loading,
                     error = error,
+                    showKey = resumeTick,
                     onOpen = { selectedId = it.noteId },
                     onImageClick = { viewerId = it.noteId },
                     onAddScreenshot = {
@@ -326,6 +333,7 @@ private fun AnkiCardList(
     hasMore: Boolean,
     loading: Boolean,
     error: String?,
+    showKey: Long,
     onOpen: (AnkiCardRecord) -> Unit,
     onImageClick: (AnkiCardRecord) -> Unit,
     onAddScreenshot: (AnkiCardRecord) -> Unit,
@@ -336,8 +344,19 @@ private fun AnkiCardList(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val needsMediaAccess = settings.backend == AnkiBackendKind.ANKIDROID &&
-        !AnkiDroidBackend.canReadExternalMedia(context)
+    // The probe is a binder round-trip, so it runs on IO and only when the
+    // list is (re)shown or the backend changes — never on every recomposition.
+    // Null until the first probe lands, so the banner never flashes for users
+    // who already have access.
+    var needsMediaAccess by remember {
+        mutableStateOf<Boolean?>(null)
+    }
+    LaunchedEffect(settings.backend, showKey) {
+        val needs = settings.backend == AnkiBackendKind.ANKIDROID
+        needsMediaAccess = needs && withContext(Dispatchers.IO) {
+            !AnkiDroidBackend.canReadExternalMedia(context)
+        }
+    }
     // Permission-free alternative to "All files access": a persisted folder
     // grant to AnkiDroid's collection.media (returning from the picker resumes
     // the app, which refreshes and recomputes [needsMediaAccess]).
@@ -377,7 +396,7 @@ private fun AnkiCardList(
                     Icon(Icons.Filled.Refresh, contentDescription = "Reload from Anki")
                 }
             }
-            if (needsMediaAccess) {
+            if (needsMediaAccess == true) {
                 MediaAccessBanner(
                     onGrant = { AnkiDroidBackend.openMediaAccessSettings(context) },
                     onPickFolder = { folderLauncher.launch(null) }
@@ -833,6 +852,9 @@ private fun UnavailableImageDialog(
     onChange: () -> Unit
 ) {
     val context = LocalContext.current
+    // Composed only while this dialog is open, so the probe is not a
+    // per-recomposition cost — a synchronous read keeps the message correct on
+    // the first frame instead of flashing the wrong branch.
     val canReadMedia = settings.backend != AnkiBackendKind.ANKIDROID ||
         AnkiDroidBackend.canReadExternalMedia(context)
     val fileName = remember(record.fields) { imageFileNames(record.fields.values).firstOrNull() }
@@ -955,6 +977,13 @@ private fun CardPreview(
         }
     }
     val lastLoaded = remember { mutableStateOf<String?>(null) }
+
+    // Keyed on Unit on purpose: [webView] is remembered across record changes
+    // (a field edit re-renders into the same instance), so it must be destroyed
+    // only when the preview leaves composition, not per record.
+    DisposableEffect(Unit) {
+        onDispose { runCatching { webView.destroy() } }
+    }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),

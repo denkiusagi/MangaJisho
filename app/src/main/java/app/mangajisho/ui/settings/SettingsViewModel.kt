@@ -15,6 +15,7 @@ import app.mangajisho.dictionary.DictionaryImportProgress
 import app.mangajisho.dictionary.DictionaryManager
 import app.mangajisho.dictionary.ImportedDictionary
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,9 +94,11 @@ class SettingsViewModel(
             try {
                 val dir = zipDir().apply { mkdirs() }
                 val dests = uris.map { uri ->
-                    val fileName = queryDisplayName(uri) ?: "dictionary.zip"
-                    val safeName = fileName.ifBlank { "dictionary.zip" }
-                    val dest = File(dir, safeName)
+                    // DISPLAY_NAME is provider-controlled text, not validated:
+                    // strip any path components, force a .zip extension and
+                    // never let a duplicate name overwrite an existing import.
+                    val safeName = safeZipFileName(queryDisplayName(uri) ?: "dictionary.zip")
+                    val dest = uniqueDestination(dir, safeName)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             dest.outputStream().use { output -> input.copyTo(output) }
@@ -108,13 +111,40 @@ class SettingsViewModel(
                     importing = false,
                     dictionaries = dicts
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 _uiState.value = _uiState.value.copy(
                     importing = false,
-                    error = e.message
+                    error = e.message ?: e.toString()
                 )
             }
         }
+    }
+
+    /**
+     * Only a bare file name is accepted as copy destination: the DISPLAY_NAME a
+     * content provider reports is displayed text, not a path, so any separator
+     * it carries must not turn into a directory escape. A missing extension is
+     * tolerated (some providers report zips without one).
+     */
+    private fun safeZipFileName(displayName: String): String {
+        val bare = displayName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        val named = bare.ifBlank { "dictionary.zip" }
+        return named.substringBeforeLast('.').ifBlank { "dictionary" } + ".zip"
+    }
+
+    /** First free `<stem>(n).zip` inside [dir] so a re-picked file is a new import. */
+    private fun uniqueDestination(dir: File, fileName: String): File {
+        val stem = fileName.substringBeforeLast('.').ifBlank { "dictionary" }
+        var dest = File(dir, "$stem.zip")
+        var n = 2
+        while (dest.exists()) {
+            dest = File(dir, "$stem($n).zip")
+            n++
+        }
+        return dest
     }
 
     /**
@@ -147,8 +177,14 @@ class SettingsViewModel(
 
     fun setEnabled(storagePath: String, enabled: Boolean) {
         viewModelScope.launch {
-            manager.setEnabled(storagePath, enabled)
-            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            try {
+                manager.setEnabled(storagePath, enabled)
+                _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(error = e.message ?: e.toString())
+            }
         }
     }
 
@@ -158,52 +194,68 @@ class SettingsViewModel(
      * dictionaries you trust.
      */
     fun setScriptsAllowed(title: String, allowed: Boolean) {
-        manager.setScriptsAllowed(title, allowed)
+        runCatching { manager.setScriptsAllowed(title, allowed) }
     }
 
     /** Drag-reorder: single atomic move + rebuild per gesture. */
     fun moveDictionary(fromIndex: Int, toIndex: Int) {
         viewModelScope.launch {
-            manager.move(fromIndex, toIndex)
-            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            try {
+                manager.move(fromIndex, toIndex)
+                _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(error = e.message ?: e.toString())
+            }
         }
     }
 
     fun removeDictionary(storagePath: String) {
         viewModelScope.launch {
-            manager.removeDictionary(zipDir(), storagePath)
-            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            try {
+                manager.removeDictionary(zipDir(), storagePath)
+                _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(error = e.message ?: e.toString())
+            }
         }
     }
 
     /** List-view-only rename (display name, storage untouched). */
     fun renameDictionary(storagePath: String, newName: String) {
         viewModelScope.launch {
-            manager.rename(storagePath, newName)
-            _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            try {
+                manager.rename(storagePath, newName)
+                _uiState.value = _uiState.value.copy(dictionaries = manager.dictionaries.value)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(error = e.message ?: e.toString())
+            }
         }
     }
 
     private fun zipDir(): File =
-        File(context.applicationContext.getExternalFilesDir(null), "dictionaries")
+        File(
+            context.applicationContext.getExternalFilesDir(null)
+                ?: context.applicationContext.filesDir,
+            "dictionaries"
+        )
 
-    private fun queryDisplayName(uri: Uri): String? {
-        return runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (index >= 0) cursor.getString(index) else null
-                    } else {
-                        null
-                    }
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index) else null
+                } else {
+                    null
                 }
-        }.getOrNull()
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-    }
+            }
+    }.getOrNull()
 }
 
 class SettingsViewModelFactory(private val context: Context) : ViewModelProvider.Factory {

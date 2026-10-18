@@ -91,11 +91,14 @@ object AudioDownloader {
         val at = html.indexOf(marker)
         if (at < 0) return null
         val window = html.substring(at, (at + 4000).coerceAtMost(html.length))
-        val srcMatch = Regex("""<source[^>]*src="([^"]+)"""").find(window) ?: return null
+        val srcMatch = JISHO_SOURCE_REGEX.find(window) ?: return null
         val src = srcMatch.groupValues[1]
         if (src.isBlank()) return null
         return runCatching { URL(URL(baseUrl), src).toString() }.getOrDefault(src)
     }
+
+    /** Jisho's `<source src="...">` inside the audio-tag window. */
+    private val JISHO_SOURCE_REGEX = Regex("""<source[^>]*src="([^"]+)"""")
 
     // ---- Jotoba (JSON API, keyless) ----
 
@@ -187,8 +190,22 @@ object AudioDownloader {
 
     // ---- Network ----
 
+    /**
+     * All audio URLs come from our own https builders (jpod101 constant,
+     * jisho/Jotoba resolved against https bases). A cache entry or scrape that
+     * slipped through with another scheme is rejected here rather than
+     * casting blindly — `URL().openConnection() as HttpURLConnection` throws an
+     * unlabelled ClassCastException for `file:`/`data:` and a manual http
+     * connection would silently downgrade the download.
+     */
+    private fun httpsUrlOrThrow(url: String): URL {
+        val parsed = URL(url)
+        if (parsed.protocol != "https") throw IOException("Unsupported audio URL scheme: ${parsed.protocol}")
+        return parsed
+    }
+
     suspend fun fetchText(url: String, timeoutMs: Int = READ_TIMEOUT_MS): String = withContext(Dispatchers.IO) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        val connection = (httpsUrlOrThrow(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
             connectTimeout = timeoutMs
@@ -206,7 +223,7 @@ object AudioDownloader {
     }
 
     suspend fun downloadBytes(url: String, timeoutMs: Int = READ_TIMEOUT_MS): ByteArray = withContext(Dispatchers.IO) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        val connection = (httpsUrlOrThrow(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
             connectTimeout = timeoutMs
@@ -241,7 +258,7 @@ object AudioDownloader {
     /** POSTs a JSON [body] and returns the response text (Jotoba search). */
     suspend fun postJson(url: String, body: String, timeoutMs: Int = READ_TIMEOUT_MS): String =
         withContext(Dispatchers.IO) {
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            val connection = (httpsUrlOrThrow(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = true
                 connectTimeout = timeoutMs

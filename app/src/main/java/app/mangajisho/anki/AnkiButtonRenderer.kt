@@ -112,7 +112,8 @@ object AnkiButtonRenderer {
         return entryIndex to formatIndex
     }
 
-    fun renderContainer(entryIndex: Int, buttons: List<Button>): String {
+    /** Test surface: the `.actions` wrapper the host skeleton builds around [renderInner]. */
+    internal fun renderContainer(entryIndex: Int, buttons: List<Button>): String {
         if (buttons.isEmpty()) return ""
         val sb = StringBuilder()
         sb.append("<div class=\"actions\">")

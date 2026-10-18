@@ -15,6 +15,9 @@ import java.net.URLDecoder
  */
 const val RESULT_BASE_URL = "https://mangajisho.local/search.html"
 
+/** [RESULT_BASE_URL]'s host — the only absolute form internal links accept. */
+const val RESULT_HOST = "mangajisho.local"
+
 /**
  * Handles link taps in Yomitan-faithful result pages (used by both the Search
  * tab and the floating dictionary popup).
@@ -121,7 +124,15 @@ internal fun extractYomitanQuery(url: String): String? {
     if (qIndex < 0) return null
     val beforeQuery = withoutFragment.substring(0, qIndex)
     if (beforeQuery.contains("://")) {
-        // Absolute URL: internal only for Yomitan search pages.
+        // Absolute URL: internal only for Yomitan search pages — and only our
+        // own host, so `https://evil.example/search.html?query=x` is not
+        // hijacked into a local lookup (hoshidicts runs it as a dictionary
+        // query); it opens in the browser.
+        if (!beforeQuery.startsWith("https://$RESULT_HOST/") &&
+            beforeQuery != "https://$RESULT_HOST"
+        ) {
+            return null
+        }
         val path = beforeQuery.substringAfter("://").substringAfter('/', "")
         if (!path.endsWith("search.html")) return null
     }
@@ -141,12 +152,21 @@ internal fun extractYomitanQuery(url: String): String? {
  * Pure logic (no Android dependencies) so it can be unit-tested.
  */
 internal class PopupHistory {
+    /**
+     * Bounded: each entry is a full rendered results page, and chase-your-tail
+     * "see also" sessions (or a loop between two linked pages) would otherwise
+     * grow this without limit. Dropping the *oldest* allocation matches how
+     * the back button is actually used — recent pages stay reachable.
+     */
     private val stack = ArrayDeque<String>()
     private var current: String? = null
 
     /** Shows [html], remembering the page it replaces (unless it's the first). */
     fun show(html: String) {
-        current?.let { stack.addLast(it) }
+        current?.let {
+            stack.addLast(it)
+            while (stack.size > MAX_HISTORY) stack.removeFirst()
+        }
         current = html
     }
 
@@ -165,10 +185,13 @@ internal class PopupHistory {
         return current
     }
 
-    fun canGoBack(): Boolean = stack.isNotEmpty()
-
     fun clear() {
         stack.clear()
         current = null
+    }
+
+    private companion object {
+        /** Results pages are large; 16 deep is far past any real back trail. */
+        const val MAX_HISTORY = 16
     }
 }

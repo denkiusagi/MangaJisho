@@ -151,12 +151,6 @@ fun AnkiCardFormat.usesAudioField(): Boolean =
         fields.values.map { it.value }
     )
 
-data class NoteOptions(
-    val duplicateScope: DuplicateScope = DuplicateScope.COLLECTION,
-    val checkChildren: Boolean = false,
-    val checkAllModels: Boolean = false
-)
-
 data class AnkiNote(
     val fields: Map<String, String> = emptyMap(),
     val tags: List<String> = emptyList(),
