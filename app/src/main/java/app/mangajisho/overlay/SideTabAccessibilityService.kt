@@ -1002,6 +1002,56 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Popup lookup launched from the app itself — the camera OCR tab's
+     * "popup dictionary" destination. The passage is already known (a tapped
+     * block's text, with its readings when the run found any), so there is no
+     * capture and no source detection: the same popup the screen-OCR flow
+     * uses appears over the app, with the sentence units, Anki and audio
+     * buttons fully wired.
+     *
+     * [anchor] is a **screen**-coordinate rect to place the popup near (the
+     * tapped block's on-screen box), or null to center it.
+     *
+     * No-op when the service is mid-OCR or an Anki screenshot flow — those
+     * own the popup.
+     */
+    fun showPopupLookupFromApp(sentence: FuriganaSentence, anchor: Rect?) {
+        if (pendingRect != null || pendingAnkiScreenshot != null) return
+        ocrScope.launch {
+            try {
+                val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                val sentences = SentenceSplitter.split(sentence.plain)
+                val sentenceIndex = SentenceSplitter.sentenceIndexAt(sentences, lookupStart)
+                val range = sentences.getOrNull(sentenceIndex)
+                val lookupEnd =
+                    ((range?.last ?: sentence.plain.length - 1) + 1)
+                        .coerceAtMost(sentence.plain.length)
+                val ankiSentence = range?.let { sentence.plain.substring(it) } ?: sentence.plain
+                val ankiSentenceFurigana = if (sentence.hasFurigana && range != null) {
+                    FuriganaSentence.slice(sentence, range.first, range.last + 1).annotated
+                } else {
+                    ""
+                }
+                val page = buildResultsHtml(
+                    sentence.plain.substring(lookupStart, lookupEnd),
+                    ankiSentence,
+                    ankiSentenceFurigana
+                )
+                // In-app lookups have no reader in the foreground to read a
+                // source from; a stale one must not stamp this card.
+                popupSource = null
+                popupBlockText = sentence.plain
+                showDictionaryPopup(sentence, page, lookupStart, anchor)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e(TAG, "Popup lookup failed", e)
+                toast("Lookup failed: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /**
      * Captures the current screen. Prefers the accessibility screenshot API
      * (Android 11+, no user prompt) and falls back to the MediaProjection-based
      * capture service (which shows the one-time "share screen" consent) only on

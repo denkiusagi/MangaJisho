@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +27,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,10 +56,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,13 +67,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -80,17 +86,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mangajisho.MangaJishoApp
+import app.mangajisho.ocr.CameraOcrPrefs
+import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ocr.OcrBlock
-import app.mangajisho.ocr.OcrBox
-import app.mangajisho.ocr.OcrResult
-import app.mangajisho.ocr.models.ModelRepository
-import app.mangajisho.ocr.models.ModelsMissingException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import app.mangajisho.overlay.SideTabAccessibilityService
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -99,135 +104,60 @@ import kotlin.math.roundToInt
  * phone. The pipeline is the same one the screen-overlay flow uses — lines
  * detected, grouped into blocks (speech balloons), each block read as one
  * unit. Detected balloons are outlined on the image in reading order; tapping
- * one opens its text in the Dictionary tab, the app's full result host
- * (Yomitan rendering, Anki, audio, link navigation).
+ * one opens it in the user's chosen destination (Settings → Camera OCR):
+ * the floating dictionary popup, or the Dictionary tab.
+ *
+ * The image and its blocks persist while the app is in memory — the user can
+ * tap balloon after balloon; only the stage's X (or the process dying)
+ * clears it. The image can be zoomed and panned; the outlines track it, and
+ * with "Hide small boxes" on, boxes too small to read reappear as zoom makes
+ * them bigger (a UI-level filter — the recognized data always has them).
  */
 @Composable
 fun OcrScreen(
     modifier: Modifier = Modifier,
-    /** Called when the user taps a detected block; [String] is its plain text. */
+    /** Dictionary-tab destination: tapped block's plain text is searched. */
     onReadBlock: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var stage by remember { mutableStateOf<OcrStage>(OcrStage.Idle) }
+    val viewModel: OcrScanViewModel = viewModel()
+    val stage by viewModel.stage.collectAsState()
+    val message by viewModel.message.collectAsState()
+
+    LaunchedEffect(message) {
+        message?.let {
+            toast(context, it)
+            viewModel.clearMessage()
+        }
+    }
+
+    // OS back backs out of the flow, not out of the app: with an image in
+    // any stage (camera preview, recognizing, reading) back closes it and
+    // returns to the idle picker. Back on Idle falls through to the system
+    // (the default finish).
+    BackHandler(enabled = stage != OcrStage.Idle) { viewModel.close() }
 
     when (val current = stage) {
         is OcrStage.Idle -> IdleStage(
             modifier = modifier,
-            onCamera = { stage = OcrStage.Camera },
-            onImagePicked = { uri ->
-                if (uri == null) {
-                    stage = OcrStage.Idle
-                } else {
-                    scope.launch {
-                        val bitmap = decodeGalleryBitmap(context, uri)
-                        if (bitmap == null) {
-                            toast(context, "Could not read that image")
-                            stage = OcrStage.Idle
-                        } else {
-                            startReading(context, scope, bitmap) { stage = it }
-                        }
-                    }
-                }
-            }
+            onCamera = { viewModel.openCamera() },
+            onImagePicked = { uri -> uri?.let(viewModel::startFromUri) }
         )
         is OcrStage.Camera -> CameraCapture(
-            onCaptured = { bitmap -> startReading(context, scope, bitmap) { stage = it } },
-            onClose = { stage = OcrStage.Idle }
+            onCaptured = { bitmap -> viewModel.startReading(bitmap) },
+            onClose = { viewModel.close() }
         )
         is OcrStage.Recognizing -> RecognizingStage(current.bitmap)
         is OcrStage.Reading -> ReadingStage(
             state = current,
-            onBack = {
-                stage = OcrStage.Idle
-            },
+            viewModel = viewModel,
             onReadBlock = onReadBlock
         )
     }
 }
 
-/** Launches OCR on [bitmap], funnelling every outcome into [setStage]. */
-private fun startReading(
-    context: Context,
-    scope: kotlinx.coroutines.CoroutineScope,
-    bitmap: Bitmap,
-    setStage: (OcrStage) -> Unit
-) {
-    // Main-scope coroutine: the engines internally shift the heavy work to
-    // Dispatchers.Default, while stage writes and toasts must be main-thread.
-    setStage(OcrStage.Recognizing(bitmap))
-    scope.launch {
-        val app = context.applicationContext as MangaJishoApp
-        val next: OcrStage = try {
-            when (val result = app.ocrEngineManager.recognizeText(bitmap)) {
-                is OcrResult.Success -> OcrStage.Reading(bitmap, blocksForStage(result, bitmap))
-                is OcrResult.DetectionEmpty -> {
-                    toast(context, "No text detected in the image")
-                    OcrStage.Idle
-                }
-                is OcrResult.EngineEmpty -> {
-                    toast(context, "${result.engineName} found no text")
-                    OcrStage.Idle
-                }
-            }
-        } catch (e: ModelsMissingException) {
-            toast(
-                context,
-                "Download the ${e.packTitle} model " +
-                    "(${ModelRepository.formatBytes(e.sizeBytes)}) in Settings → OCR"
-            )
-            OcrStage.Idle
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "OCR failed", e)
-            toast(context, "OCR failed: ${e.message ?: "unknown error"}")
-            OcrStage.Idle
-        }
-        // Leaving with the bitmap unreferenced (back to entry): release its
-        // pixels now rather than waiting for a finalizer. The Reading stage
-        // keeps drawing it, so it survives.
-        if (next == OcrStage.Idle) {
-            bitmap.recycle()
-        }
-        setStage(next)
-    }
-}
-
-/**
- * Blocks to show for a successful run. With no line geometry (detection off /
- * whole-image engine) the whole image becomes the one unit, so a tap anywhere
- * reads it — same content as the popup would have shown.
- */
-private fun blocksForStage(result: OcrResult.Success, bitmap: Bitmap): List<OcrBlock> =
-    result.blocks.ifEmpty {
-        listOf(
-            OcrBlock(
-                box = OcrBox(0, 0, bitmap.width, bitmap.height),
-                lines = emptyList(),
-                text = result.text,
-                furigana = result.furigana
-            )
-        )
-    }
-
-private fun toast(context: Context, message: String) {
-    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
-}
-
-private sealed interface OcrStage {
-    /** Entry: pick camera or gallery. */
-    data object Idle : OcrStage
-
-    /** Live camera view; the shutter takes the still. */
-    data object Camera : OcrStage
-
-    /** OCR running on [bitmap]. */
-    data class Recognizing(val bitmap: Bitmap) : OcrStage
-
-    /** Blocks detected and recognized; waiting for the user to pick one. */
-    data class Reading(val bitmap: Bitmap, val blocks: List<OcrBlock>) : OcrStage
+private fun toast(context: Context, text: String) {
+    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
 }
 
 @Composable
@@ -254,15 +184,6 @@ private fun IdleStage(
         Text(
             "Read text from a photo",
             style = MaterialTheme.typography.headlineSmall,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Point the camera at a page of manga, or pick an image from your " +
-                "phone. Speech balloons are outlined and read as whole units — " +
-                "tap one to look up its text.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(24.dp))
@@ -300,31 +221,115 @@ private fun RecognizingStage(bitmap: Bitmap) {
     }
 }
 
+/**
+ * The image with its block outlines. Pinch to zoom, drag to pan; the outlines
+ * and badges track the image exactly (they are drawn through the same
+ * transform the tap hit-test inverts).
+ */
 @Composable
 private fun ReadingStage(
     state: OcrStage.Reading,
-    onBack: () -> Unit,
+    viewModel: OcrScanViewModel,
     onReadBlock: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
     val scheme = MaterialTheme.colorScheme
+    val prefs = remember {
+        context.getSharedPreferences(CameraOcrPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    // Read on every entry: Settings is a different tab, so returning here
+    // recomposes with the user's latest choices.
+    var showBadges by remember { mutableStateOf(CameraOcrPrefs.showBadges(prefs)) }
+    var hideSmall by remember { mutableStateOf(CameraOcrPrefs.hideSmallBoxes(prefs)) }
+    var resultDestination by remember { mutableStateOf(CameraOcrPrefs.resultDestination(prefs)) }
+
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    // Display transform (fit-center) of the bitmap in the canvas, computed
-    // once per size and shared by the overlay and the tap hit-test.
-    val transform: Pair<Offset, Float>? = remember(canvasSize, state.bitmap) {
+    var stageOrigin by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(state.bitmap) { mutableStateOf(1f) }
+    var offset by remember(state.bitmap) { mutableStateOf(Offset.Zero) }
+    val textMeasurer = rememberTextMeasurer()
+
+    // Fit-center base of the bitmap in the canvas + the zoom multiplyer.
+    val fit: Float? = remember(canvasSize, state.bitmap) {
         val bw = state.bitmap.width.toFloat()
         val bh = state.bitmap.height.toFloat()
         if (canvasSize.width <= 0 || canvasSize.height <= 0 || bw <= 0f || bh <= 0f) {
             null
         } else {
-            val scale = min(canvasSize.width / bw, canvasSize.height / bh)
-            val dx = (canvasSize.width - bw * scale) / 2f
-            val dy = (canvasSize.height - bh * scale) / 2f
-            Offset(dx, dy) to scale
+            min(canvasSize.width / bw, canvasSize.height / bh)
         }
     }
-    val textMeasurer = rememberTextMeasurer()
+    val canvasCenter = Offset(
+        canvasSize.width / 2f,
+        canvasSize.height / 2f
+    )
+    val bitmapCenter = Offset(
+        state.bitmap.width / 2f,
+        state.bitmap.height / 2f
+    )
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // image point -> canvas point. At scale 1 / zero offset this is exactly
+    // fit-center, so the plain drawing path is the special case of the
+    // zoomed one (and the outlines can never drift from the image).
+    fun toCanvas(p: Offset): Offset =
+        canvasCenter + (p - bitmapCenter) * (fit ?: 1f) * scale + offset
+
+    // canvas point -> image point (the tap hit-test).
+    fun toImage(p: Offset): Offset = (p - offset - canvasCenter) / ((fit ?: 1f) * scale) + bitmapCenter
+
+    // Keep the image on screen: pan is bounded to the overhang the current
+    // zoom creates, so the bitmap can never be flung out of view.
+    fun clampOffset() {
+        val fitScale = fit ?: return
+        val shownW = state.bitmap.width * fitScale * scale
+        val shownH = state.bitmap.height * fitScale * scale
+        val limitX = max(0f, (shownW - canvasSize.width) / 2f)
+        val limitY = max(0f, (shownH - canvasSize.height) / 2f)
+        offset = Offset(
+            offset.x.coerceIn(-limitX, limitX),
+            offset.y.coerceIn(-limitY, limitY)
+        )
+    }
+
+    // Boxes too small to read (small text, false positives) drop out at this
+    // zoom level and reappear when zooming makes them bigger. UI-level only:
+    // the recognized data is untouched.
+    val minBoxPx = with(androidx.compose.ui.platform.LocalDensity.current) { MIN_BOX_DP.dp.toPx() }
+    fun isVisible(block: OcrBlock): Boolean {
+        if (!hideSmall) return true
+        val total = (fit ?: 1f) * scale
+        val w = (block.box.right - block.box.left) * total
+        val h = (block.box.bottom - block.box.top) * total
+        return min(w, h) >= minBoxPx
+    }
+
+    // Zoom around the pinch centroid, then pan; the image point under the
+    // fingers stays under them while the scale changes:
+    //   toCanvas(p) = canvasCenter + (p - bitmapCenter) * fit * scale + offset
+    //   ⇒ offset = centroid - canvasCenter - (imagePoint - bitmapCenter) * fit * scale
+    fun applyTransform(centroid: Offset, pan: Offset, zoom: Float) {
+        val fitScale = fit ?: return
+        val imagePoint = toImage(centroid)
+        scale = (scale * zoom).coerceIn(MIN_SCALE, MAX_SCALE)
+        offset = centroid - canvasCenter -
+            (imagePoint - bitmapCenter) * (fitScale * scale) + pan
+        clampOffset()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { stageOrigin = it.positionInRoot() }
+            // Pinch zoom + drag pan. Taps are a separate pointerInput below:
+            // each block sees the stream independently, and a tap has no
+            // transform while a drag has no tap.
+            .pointerInput(fit) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    applyTransform(centroid, pan, zoom)
+                }
+            }
+    ) {
         Image(
             bitmap = state.bitmap.asImageBitmap(),
             contentDescription = "Photo to read",
@@ -332,18 +337,30 @@ private fun ReadingStage(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { canvasSize = it }
+                // The image rides the SAME transform the overlays use:
+                // toCanvas(p) = canvasCenter + (p - bitmapCenter) * fit * scale
+                // + offset decomposes into scale-around-canvas-center
+                // (transformOrigin 0.5 of a full-size layer) followed by
+                // translation, so a graphicsLayer with these three values
+                // puts every bitmap pixel exactly where toCanvas says.
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                }
         )
-        transform?.let { (offset, scale) ->
+        if (fit != null) {
             // Block outlines + numbered badges, in reading order. The boxes
             // are the union of each balloon's lines (text bounds, not the
             // balloon outline).
             Canvas(modifier = Modifier.fillMaxSize()) {
                 state.blocks.forEachIndexed { i, block ->
+                    if (!isVisible(block)) return@forEachIndexed
                     val rect = Rect(
-                        offset.x + block.box.left * scale,
-                        offset.y + block.box.top * scale,
-                        offset.x + block.box.right * scale,
-                        offset.y + block.box.bottom * scale
+                        toCanvas(Offset(block.box.left.toFloat(), block.box.top.toFloat())),
+                        toCanvas(Offset(block.box.right.toFloat(), block.box.bottom.toFloat()))
                     )
                     drawRoundRect(
                         color = scheme.primary,
@@ -352,6 +369,7 @@ private fun ReadingStage(
                         cornerRadius = CornerRadius(12f, 12f),
                         style = Stroke(width = 3.dp.toPx())
                     )
+                    if (!showBadges) return@forEachIndexed
                     val badgeRadius = 10.dp.toPx()
                     val center = Offset(
                         (rect.right - badgeRadius).coerceAtLeast(rect.left + badgeRadius),
@@ -372,27 +390,67 @@ private fun ReadingStage(
                     )
                 }
             }
-            // Tap-to-read: the first block containing the point opens in the
-            // Dictionary tab.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(state.blocks, transform) {
-                        detectTapGestures { tap ->
-                            val bx = ((tap.x - offset.x) / scale).toInt()
-                            val by = ((tap.y - offset.y) / scale).toInt()
-                            val hit = state.blocks.firstOrNull { b ->
-                                bx >= b.box.left && bx <= b.box.right &&
-                                    by >= b.box.top && by <= b.box.bottom
-                            }
-                            if (hit != null) {
-                                onReadBlock(hit.plainText.ifBlank { hit.text })
-                            }
-                        }
-                    }
-            )
         }
-        // Top row: back to the entry stage, plus the hint.
+        // Tap-to-read: the first visible block containing the point opens in
+        // the user's chosen destination. A separate pointerInput from the
+        // transform one: both see the stream, and a tap has no transform.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(state.blocks) {
+                    detectTapGestures { tap ->
+                        if (fit == null) return@detectTapGestures
+                        val imagePoint = toImage(tap)
+                        val hit = state.blocks.firstOrNull { block ->
+                            isVisible(block) &&
+                                imagePoint.x >= block.box.left &&
+                                imagePoint.x <= block.box.right &&
+                                imagePoint.y >= block.box.top &&
+                                imagePoint.y <= block.box.bottom
+                        } ?: return@detectTapGestures
+                        val text = hit.plainText.ifBlank { hit.text }
+                        if (resultDestination == CameraOcrPrefs.DEST_POPUP) {
+                            // Anchor the popup at the block's on-screen box
+                            // (canvas -> root -> screen), so it lands next to
+                            // the balloon tapped.
+                            val displayRect = Rect(
+                                toCanvas(Offset(hit.box.left.toFloat(), hit.box.top.toFloat())),
+                                toCanvas(Offset(hit.box.right.toFloat(), hit.box.bottom.toFloat()))
+                            ).translate(stageOrigin)
+                            val rootLoc = IntArray(2).also { view.getLocationOnScreen(it) }
+                            val displayOnScreen = Rect(
+                                displayRect.left + rootLoc[0],
+                                displayRect.top + rootLoc[1],
+                                displayRect.right + rootLoc[0],
+                                displayRect.bottom + rootLoc[1]
+                            )
+                            val service = SideTabAccessibilityService.instance
+                            if (service != null) {
+                                // The popup anchors at an android.graphics.Rect
+                                // in screen coordinates.
+                                val anchor = android.graphics.Rect(
+                                    displayRect.left.roundToInt(),
+                                    displayRect.top.roundToInt(),
+                                    displayRect.right.roundToInt(),
+                                    displayRect.bottom.roundToInt()
+                                )
+                                service.showPopupLookupFromApp(
+                                    hit.furigana ?: FuriganaSentence.plain(text),
+                                    anchor
+                                )
+                                return@detectTapGestures
+                            }
+                            // No accessibility service: the popup lives in
+                            // it. The Dictionary tab is the destination that
+                            // always works — but say so, a silent fallback
+                            // reads as the tap doing nothing.
+                            toast(context, "Popup requires accessibility permission")
+                        }
+                        onReadBlock(text)
+                    }
+                }
+        )
+        // Top row: close the stage, plus the hint.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -401,17 +459,17 @@ private fun ReadingStage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = { viewModel.close() },
                 modifier = Modifier.background(
                     scheme.surface.copy(alpha = 0.7f),
                     CircleShape
                 )
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "Back")
+                Icon(Icons.Filled.Close, contentDescription = "Close")
             }
             Spacer(Modifier.size(8.dp))
             Text(
-                "Tap a balloon to read it",
+                "Tap a balloon to read it — pinch to zoom",
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurface,
                 modifier = Modifier.background(
@@ -648,13 +706,24 @@ private const val MAX_DECODE_SIDE = 2048
 
 private const val TAG = "OcrScreen"
 
+/** Pinch-zoom bounds of the reading stage (1 = fit in view). */
+private const val MIN_SCALE = 1f
+private const val MAX_SCALE = 8f
+
+/**
+ * Blocks whose smaller on-screen side is under this are hidden when "Hide
+ * small boxes" is on — until zooming pushes them over the line.
+ */
+private const val MIN_BOX_DP = 20f
+
 /**
  * Decodes a picked image upright (EXIF) and downscaled to [MAX_DECODE_SIDE],
  * always a software bitmap (the OCR path reads pixels; hardware bitmaps
- * cannot).
+ * cannot). Internal so [OcrScanViewModel.startFromUri] can run it in its own
+ * scope.
  */
-private suspend fun decodeGalleryBitmap(context: Context, uri: Uri): Bitmap? =
-    withContext(Dispatchers.IO) {
+internal suspend fun decodeGalleryBitmap(context: Context, uri: Uri): Bitmap? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val source = ImageDecoder.createSource(context.contentResolver, uri)

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.AutoStories
@@ -193,12 +194,16 @@ private enum class SettingsCategory(
         "Side tab handle and screen selection",
         Icons.Filled.Layers
     ),
+    CAMERA(
+        "Camera OCR",
+        "Photo reading and block display",
+        Icons.Filled.PhotoCamera
+    ),
     ANKI(
         "Anki",
         "Send words to Anki as flashcards",
         Icons.Filled.School
-    ),
-    AUDIO(
+    ),    AUDIO(
         "Audio",
         "Pronunciation audio sources and their priority",
         Icons.Filled.VolumeUp
@@ -285,6 +290,7 @@ fun SettingsScreen(
             SettingsCategory.POPUP -> PopupDictionaryScreen(onBack = goBack)
             SettingsCategory.OCR -> OcrSettingsScreen(onBack = goBack)
             SettingsCategory.OVERLAY -> OverlaySettingsScreen(onBack = goBack)
+            SettingsCategory.CAMERA -> CameraOcrSettingsScreen(onBack = goBack)
             SettingsCategory.ANKI -> AnkiSettingsScreen(onBack = goBack)
             SettingsCategory.AUDIO -> AudioSourcesScreen(onBack = goBack)
             SettingsCategory.INTEGRATIONS -> IntegrationsScreen(onBack = goBack)
@@ -2522,6 +2528,160 @@ private fun AddPackageField(
         }
     }
 }
+
+/**
+ * Camera OCR (the OCR tab's photo flow): where a tapped balloon's result
+ * opens, and how the block outlines are drawn on the image.
+ */
+@Composable
+private fun CameraOcrSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences(app.mangajisho.ocr.CameraOcrPrefs.PREFS_NAME, 0)
+    }
+    var resultDestination by remember {
+        mutableStateOf(app.mangajisho.ocr.CameraOcrPrefs.resultDestination(prefs))
+    }
+    var returnOnBack by remember {
+        mutableStateOf(app.mangajisho.ocr.CameraOcrPrefs.returnOnBack(prefs))
+    }
+    var showBadges by remember {
+        mutableStateOf(app.mangajisho.ocr.CameraOcrPrefs.showBadges(prefs))
+    }
+    var hideSmallBoxes by remember {
+        mutableStateOf(app.mangajisho.ocr.CameraOcrPrefs.hideSmallBoxes(prefs))
+    }
+    var popupAvailable by remember {
+        mutableStateOf(SideTabAccessibilityService.isEnabled(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                popupAvailable = SideTabAccessibilityService.isEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val destinations = listOf(
+        app.mangajisho.ocr.CameraOcrPrefs.DEST_POPUP to "Popup",
+        app.mangajisho.ocr.CameraOcrPrefs.DEST_DICTIONARY to "Dictionary tab"
+    )
+    SettingsScaffold(title = "Camera OCR", onBack = onBack) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+        ) {
+            PreferenceGroupHeader("Result destination")
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                // Bare `icon = {}` — see the SegmentedButton note elsewhere:
+                // `SegmentedButtonDefaults.Icon(...)` with an empty lambda
+                // makes every screen using it render at ~60 fps forever.
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    destinations.forEachIndexed { index, (value, label) ->
+                        SegmentedButton(
+                            selected = resultDestination == value,
+                            onClick = {
+                                resultDestination = value
+                                prefs.edit()
+                                    .putString(
+                                        app.mangajisho.ocr.CameraOcrPrefs.KEY_RESULT_DEST,
+                                        value
+                                    )
+                                    .apply()
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = destinations.size
+                            ),
+                            icon = {}
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            SwitchPreferenceRow(
+                title = "Return to camera on back",
+                subtitle = "When a tapped balloon opened the Dictionary tab, OS " +
+                    "back goes back to the image instead of leaving the app",
+                checked = returnOnBack,
+                onCheckedChange = { enabled ->
+                    returnOnBack = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            app.mangajisho.ocr.CameraOcrPrefs.KEY_RETURN_ON_BACK,
+                            enabled
+                        )
+                        .apply()
+                }
+            )
+            if (resultDestination == app.mangajisho.ocr.CameraOcrPrefs.DEST_POPUP &&
+                !popupAvailable
+            ) {
+                PreferenceGroupHeader("Accessibility permission")
+                InfoPreferenceRow(
+                    "The popup needs the accessibility permission (it is the same " +
+                        "window the screen OCR uses). Enable it, or tapping a " +
+                        "balloon falls back to the Dictionary tab."
+                )
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            )
+                        }
+                    ) {
+                        Text("Open accessibility settings")
+                    }
+                }
+            } else {
+                InfoPreferenceRow(
+                    if (resultDestination == app.mangajisho.ocr.CameraOcrPrefs.DEST_POPUP) {
+                        "Tapping a balloon opens the floating popup over the image, " +
+                            "so you can keep tapping balloons."
+                    } else {
+                        "Tapping a balloon searches its text in the Dictionary tab."
+                    }
+                )
+            }
+            PreferenceGroupHeader("Block display")
+            SwitchPreferenceRow(
+                title = "Number badges",
+                subtitle = "Reading-order numbers over the block outlines",
+                checked = showBadges,
+                onCheckedChange = { enabled ->
+                    showBadges = enabled
+                    prefs.edit()
+                        .putBoolean(app.mangajisho.ocr.CameraOcrPrefs.KEY_SHOW_BADGES, enabled)
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Hide small boxes",
+                subtitle = "Boxes too small to read on screen (small text or false " +
+                    "positives) are hidden until zooming makes them bigger",
+                checked = hideSmallBoxes,
+                onCheckedChange = { enabled ->
+                    hideSmallBoxes = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            app.mangajisho.ocr.CameraOcrPrefs.KEY_HIDE_SMALL_BOXES,
+                            enabled
+                        )
+                        .apply()
+                }
+            )
+        }
+    }
+}
+
 @Composable
 private fun AudioSourcesScreen(onBack: () -> Unit) {
     val context = LocalContext.current

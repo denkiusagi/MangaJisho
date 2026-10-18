@@ -1,5 +1,6 @@
 package app.mangajisho.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.mangajisho.MangaJishoApp
+import app.mangajisho.ocr.CameraOcrPrefs
 import app.mangajisho.ui.anki.AnkiScreen
 import app.mangajisho.ui.ocr.OcrScreen
 import app.mangajisho.ui.search.SearchScreen
@@ -76,15 +78,42 @@ fun MainScreen() {
     var pendingSettingsCategory by remember { mutableStateOf<String?>(null) }
 
     // One-shot lookup from the OCR tab: tapping a detected balloon searches
-    // its text in the Dictionary tab (the full result host).
+    // its text in the Dictionary tab (the full result host). The flag marks
+    // that this tab switch came from the camera flow, so OS back returns to
+    // the OCR tab (whose image is still on screen) instead of leaving the
+    // app; a manual tab tap clears it. Whether back actually returns is the
+    // user's "Return to camera on back" setting.
     var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
+    var returnToOcrOnBack by rememberSaveable { mutableStateOf(false) }
+    val cameraPrefs = remember {
+        context.getSharedPreferences(CameraOcrPrefs.PREFS_NAME, 0)
+    }
+    // Re-read on every flag/tab change — the only moments the handler can
+    // newly become eligible (reaching Settings clears the flag first, so a
+    // toggled preference is always picked up before the next lookup).
+    val returnOnBack = remember(returnToOcrOnBack, selectedTab) {
+        CameraOcrPrefs.returnOnBack(cameraPrefs)
+    }
+
+    // Innermost enabled BackHandler wins: the Search tab has none of its
+    // own, so this is the only handler there. OCR's own stage handler is
+    // deeper and only composed while that tab is up.
+    BackHandler(
+        enabled = returnToOcrOnBack && selectedTab == MainTab.Search && returnOnBack
+    ) {
+        returnToOcrOnBack = false
+        selectedTab = MainTab.Ocr
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
             FloatingTabBar(
                 selected = selectedTab,
-                onSelect = { selectedTab = it }
+                onSelect = {
+                    returnToOcrOnBack = false
+                    selectedTab = it
+                }
             )
         }
     ) { innerPadding ->
@@ -115,6 +144,7 @@ fun MainScreen() {
                     onPendingSettingsCategoryConsumed = { pendingSettingsCategory = null },
                     onReadBlock = { query ->
                         pendingSearchQuery = query
+                        returnToOcrOnBack = true
                         selectedTab = MainTab.Search
                     },
                     pendingSearchQuery = pendingSearchQuery,
