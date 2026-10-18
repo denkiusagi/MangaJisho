@@ -68,7 +68,6 @@ class FuriganaSentence internal constructor(
             plainOfAnnotated = identity(text.length),
             annotatedOfPlain = identity(text.length)
         )
-
         /**
          * Builds a sentence from a one-way annotated→plain map (one entry per
          * annotated offset, `0..annotated.length`), deriving the reverse by
@@ -187,6 +186,41 @@ class FuriganaSentence internal constructor(
             }
             forward += plain.length
             return of(annotated.toString(), plain.toString(), ruby, forward)
+        }
+
+        /**
+         * The sub-passage `[plainStart, plainEndExclusive)` of [sentence] in
+         * both of its forms, with every index map re-based onto the slice —
+         * the popup's sentence unit shows one sentence of a longer block while
+         * the host keeps anchors in block coordinates ([app.mangajisho.overlay.OcrSelectionView]
+         * adds [plainStart] back to the anchors a slice reports).
+         *
+         * A boundary that cuts through a word+reading unit maps the reading's
+         * offsets to the clamped word start, the same "first wins" convention
+         * [of] builds the inverse map with.
+         */
+        fun slice(
+            sentence: FuriganaSentence,
+            plainStart: Int,
+            plainEndExclusive: Int
+        ): FuriganaSentence {
+            val s = plainStart.coerceIn(0, sentence.plain.length)
+            val e = plainEndExclusive.coerceIn(s, sentence.plain.length)
+            val annotatedStart = sentence.annotatedIndexOf(s)
+            val annotatedEnd = sentence.annotatedIndexOf(e)
+            val annotated = sentence.annotated.substring(annotatedStart, annotatedEnd)
+            val plain = sentence.plain.substring(s, e)
+            val forward = IntArray(annotated.length + 1) { i ->
+                if (i < annotated.length) {
+                    (sentence.plainIndexOf(annotatedStart + i) - s).coerceIn(0, plain.length)
+                } else {
+                    plain.length
+                }
+            }
+            val ruby = sentence.rubyRanges
+                .filter { it.first >= annotatedStart && it.last < annotatedEnd }
+                .map { (it.first - annotatedStart)..(it.last - annotatedStart) }
+            return of(annotated, plain, ruby, forward.toList())
         }
     }
 }

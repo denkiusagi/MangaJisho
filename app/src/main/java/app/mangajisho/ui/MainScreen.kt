@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.mangajisho.MangaJishoApp
 import app.mangajisho.ui.anki.AnkiScreen
+import app.mangajisho.ui.ocr.OcrScreen
 import app.mangajisho.ui.search.SearchScreen
 import app.mangajisho.ui.settings.SETTINGS_DICTIONARIES_CATEGORY
 import app.mangajisho.ui.settings.SettingsScreen
@@ -73,6 +74,10 @@ fun MainScreen() {
     // Settings → Dictionaries. SettingsScreen consumes the pending category
     // on arrival (cleared here), so an ordinary tab switch never re-opens it.
     var pendingSettingsCategory by remember { mutableStateOf<String?>(null) }
+
+    // One-shot lookup from the OCR tab: tapping a detected balloon searches
+    // its text in the Dictionary tab (the full result host).
+    var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -107,7 +112,13 @@ fun MainScreen() {
                         selectedTab = MainTab.Settings
                     },
                     pendingSettingsCategory = pendingSettingsCategory,
-                    onPendingSettingsCategoryConsumed = { pendingSettingsCategory = null }
+                    onPendingSettingsCategoryConsumed = { pendingSettingsCategory = null },
+                    onReadBlock = { query ->
+                        pendingSearchQuery = query
+                        selectedTab = MainTab.Search
+                    },
+                    pendingSearchQuery = pendingSearchQuery,
+                    onPendingSearchQueryConsumed = { pendingSearchQuery = null }
                 )
             }
         }
@@ -119,11 +130,18 @@ private fun MainTabContent(
     tab: MainTab,
     onOpenDictionaries: () -> Unit,
     pendingSettingsCategory: String?,
-    onPendingSettingsCategoryConsumed: () -> Unit
+    onPendingSettingsCategoryConsumed: () -> Unit,
+    onReadBlock: (String) -> Unit,
+    pendingSearchQuery: String?,
+    onPendingSearchQueryConsumed: () -> Unit
 ) {
     when (tab) {
-        MainTab.Search -> SearchScreen(onOpenDictionaries = onOpenDictionaries)
-        MainTab.Ocr -> OcrScreen()
+        MainTab.Search -> SearchScreen(
+            onOpenDictionaries = onOpenDictionaries,
+            pendingExternalQuery = pendingSearchQuery,
+            onPendingExternalQueryConsumed = onPendingSearchQueryConsumed
+        )
+        MainTab.Ocr -> OcrScreen(onReadBlock = onReadBlock)
         MainTab.Anki -> AnkiScreen()
         MainTab.Settings -> SettingsScreen(
             pendingCategory = pendingSettingsCategory,

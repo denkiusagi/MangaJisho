@@ -26,6 +26,9 @@ materialColorUtilities = "3.0.1"
 # last release built against a Kotlin/Compose version this project's toolchain
 # (Kotlin 2.2.10, Compose BOM 2026.02.01) can consume.
 colorpickerCompose = "1.1.2"
+# Camera still capture for the OCR tab (photograph physical manga). CameraX is
+# the supported camera stack; only camera2 + lifecycle + view are pulled in.
+camerax = "1.4.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -62,6 +65,10 @@ androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version
 codeview = { group = "io.github.amrdeveloper", name = "codeview", version.ref = "codeview" }
 material-color-utilities = { group = "com.materialkolor", name = "material-color-utilities", version.ref = "materialColorUtilities" }
 colorpicker-compose = { group = "com.github.skydoves", name = "colorpicker-compose", version.ref = "colorpickerCompose" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

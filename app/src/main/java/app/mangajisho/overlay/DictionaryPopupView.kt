@@ -79,6 +79,12 @@ class DictionaryPopupView(
 
     /** Fired when the user picks a new word start; host looks the remainder up. */
     var onAnchorChanged: ((anchorIndex: Int) -> Unit)? = null
+
+    /**
+     * Fired when the user taps a sentence chevron in the OCR field; [delta] is
+     * -1/+1. The host swaps the displayed sentence and re-anchors the lookup.
+     */
+    var onSentenceStep: ((delta: Int) -> Unit)? = null
     /** Fired when an Anki add button is tapped; host runs the add flow. */
     var onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
 
@@ -167,6 +173,9 @@ class DictionaryPopupView(
             // resolve to this OcrSelectionView's own property and recurse forever.
             onAnchorChanged = { index ->
                 this@DictionaryPopupView.onAnchorChanged?.invoke(index)
+            }
+            onSentenceStep = { delta ->
+                this@DictionaryPopupView.onSentenceStep?.invoke(delta)
             }
             onTextEdited = { text ->
                 this@DictionaryPopupView.onTextEdited?.invoke(text)
@@ -272,6 +281,21 @@ class DictionaryPopupView(
      */
     fun setOcrText(sentence: FuriganaSentence, showFurigana: Boolean) {
         ocrSelectionView.setText(sentence, showFurigana)
+    }
+
+    /**
+     * Shows one sentence of the passage (the sentence unit). [plainOffset] is
+     * the sentence's start inside the passage the anchors are reported in;
+     * the chevrons appear per [canPrev]/[canNext].
+     */
+    fun showOcrSentence(
+        slice: FuriganaSentence,
+        plainOffset: Int,
+        canPrev: Boolean,
+        canNext: Boolean,
+        showFurigana: Boolean
+    ) {
+        ocrSelectionView.showSentenceSlice(slice, plainOffset, canPrev, canNext, showFurigana)
     }
 
     /** Highlights the engine-matched word span for the given plain-text start. */

@@ -365,6 +365,10 @@ suspend fun buildTemplateData(
         "page" to context.page,
         "pageCount" to context.pageCount,
         "readerApp" to context.readerApp,
+        // App-specific: the whole OCR'd text block (balloon) the lookup came
+        // from, of which `sentence` is one sentence when the popup works in
+        // sentence units. Reached as `{ocr-text}` via its own partial.
+        "ocrText" to context.ocrText.ifBlank { sentence },
         "context" to mapOf(
             "query" to context.fullQuery,
             "fullQuery" to context.fullQuery,

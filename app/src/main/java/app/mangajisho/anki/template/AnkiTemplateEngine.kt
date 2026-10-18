@@ -263,6 +263,9 @@ class AnkiTemplateEngine {
             {{#*inline "reader-app"}}
                 {{~#if readerApp}}{{{readerApp}}}{{/if~}}
             {{/inline}}
+            {{#*inline "ocr-text"}}
+                {{~#if ocrText}}{{{ocrText}}}{{/if~}}
+            {{/inline}}
         """.trimIndent() + "\n"
 
         /** Appends the marker-dispatch line when a custom template omits it. */

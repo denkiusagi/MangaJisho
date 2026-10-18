@@ -133,6 +133,31 @@ class AnkiTemplateTest {
         assertEquals("ご飯(ごはん)を食べる", renderInline("{{sentenceWithFurigana}}", build.root))
     }
 
+    /**
+     * `{ocr-text}` carries the whole balloon the lookup came from, of which
+     * `{sentence}` is one sentence when the popup works in sentence units.
+     * With no block structure it degrades to the sentence itself.
+     */
+    @Test
+    fun ocrTextMarkerCarriesTheWholeBlock() = runBlocking {
+        val blockText = "全校朝礼を始めます。それから教室へ。"
+        val context = context().copy(ocrText = blockText)
+        val build = buildTemplateData(richEntry(), context, emptyMap(), ::tagResolver, { _, _ -> null })
+        assertEquals(blockText, build.root["ocrText"])
+        val (rendered, errors) = renderMarker(defaultSource(), "ocr-text", build)
+        assertTrue(errors.isEmpty())
+        assertEquals(blockText, rendered)
+    }
+
+    @Test
+    fun ocrTextMarkerFallsBackToTheSentence() = runBlocking {
+        val build = build(richEntry())
+        assertEquals("ご飯を食べる", build.root["ocrText"])
+        val (rendered, errors) = renderMarker(defaultSource(), "ocr-text", build)
+        assertTrue(errors.isEmpty())
+        assertEquals("ご飯を食べる", rendered)
+    }
+
     private fun build(
         entry: LookupResult = richEntry(),
         mediaLoader: suspend (String, String) -> ByteArray? = { _, _ -> null }

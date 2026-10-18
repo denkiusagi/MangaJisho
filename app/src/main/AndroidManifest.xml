@@ -7,6 +7,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- AnkiConnect HTTP backend (default http://127.0.0.1:8765). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Camera still capture (OCR tab): photograph physical manga to read. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+      The camera feature is optional: gallery-image OCR works without it, so
+      devices without a camera can still install (photo picker needs none).
+    -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
     <!-- AnkiDroid native backend: flashcard provider (runtime-granted). -->
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
     <!--

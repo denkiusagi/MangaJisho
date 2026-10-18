@@ -256,7 +256,14 @@ data class AnkiNoteContext(
      */
     val pageCount: Int = 0,
     /** Reader app the source came from ("Komikku"), for templates that want it. */
-    val readerApp: String = ""
+    val readerApp: String = "",
+    /**
+     * The whole OCR'd text block (speech balloon) the lookup came from, of
+     * which [sentence] is one sentence when the popup works in sentence
+     * units. Exposed to templates as `{ocr-text}` / `{{ocrText}}`; falls back
+     * to [fullQuery] on hosts with no block structure.
+     */
+    val ocrText: String = ""
 ) {
     /**
      * What a card's `{source}` field actually holds: the user's own answer when

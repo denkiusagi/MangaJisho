@@ -52,6 +52,7 @@ import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ocr.OcrBox
 import app.mangajisho.ocr.OcrLine
 import app.mangajisho.ocr.OcrResult
+import app.mangajisho.ocr.SentenceSplitter
 import app.mangajisho.ocr.models.ModelRepository
 import app.mangajisho.ocr.models.ModelsMissingException
 import app.mangajisho.source.MangaSourceInfo
@@ -249,6 +250,26 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /** Bare main text of [popupFurigana]; what [popupQuery] indexes into. */
     private var popupPlainSentence: String = ""
+
+    /**
+     * Sentence ranges of [popupPlainSentence] (see [SentenceSplitter]) — the
+     * popup's read unit. A multi-sentence balloon shows one sentence at a time
+     * in the OCR field, and both the dictionary lookup and the Anki
+     * `{sentence}` field are scoped to the sentence containing the anchor.
+     * Empty when the passage never got sentence state (plain text hosts).
+     */
+    private var popupSentences: List<IntRange> = emptyList()
+
+    /** Sentence of [popupSentences] currently displayed / anchored. */
+    private var popupSentenceIndex = 0
+
+    /**
+     * The full OCR'd block (balloon) the current lookup came from, for the
+     * Anki `{ocr-text}` marker — the whole unit, of which `{sentence}` is one
+     * sentence. Empty when there is no block structure.
+     */
+    @Volatile
+    private var popupBlockText: String = ""
 
     /**
      * The same span as [popupQuery] but with the readings attached, for the
@@ -918,10 +939,15 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // logcat outside debug builds, where other processes can read it.
                 if (BuildConfig.DEBUG) Log.i(TAG, "OCR result: ${result.text}")
 
-                // Both display forms of the passage; identical when the run
-                // produced no readings. `furigana` is null in that case, which is
-                // what keeps the kana toggle out of the popup header.
-                val sentence = result.furigana ?: FuriganaSentence.plain(result.text)
+                // The read unit is one block (balloon): a selection spanning
+                // several opens on the first in reading order, the others are
+                // reachable through the image stage (camera flow). Without
+                // block geometry (detection off, whole-image engine) the whole
+                // passage stays the one unit, as before.
+                val block = result.blocks.firstOrNull()
+                val sentence = block?.let { it.furigana ?: FuriganaSentence.plain(it.text) }
+                    ?: (result.furigana ?: FuriganaSentence.plain(result.text))
+                popupBlockText = block?.plainText ?: result.text
 
                 // Start the lookup at the first character that can begin a word:
                 // hoshidicts only matches prefixes of the string it is given, so
@@ -929,8 +955,22 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // The dictionary always sees the bare main text (the readings are
                 // annotation for the eye, never part of a query); the highlight
                 // lives in plain-text coordinates and the popup maps it onto
-                // whichever form is displayed.
+                // whichever form is displayed. Both the lookup and the Anki
+                // `{sentence}` data are scoped to the sentence containing the
+                // anchor — the popup reads one sentence at a time.
                 val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                val sentences = SentenceSplitter.split(sentence.plain)
+                val sentenceIndex = SentenceSplitter.sentenceIndexAt(sentences, lookupStart)
+                val range = sentences.getOrNull(sentenceIndex)
+                val lookupEnd =
+                    ((range?.last ?: sentence.plain.length - 1) + 1)
+                        .coerceAtMost(sentence.plain.length)
+                val ankiSentence = range?.let { sentence.plain.substring(it) } ?: sentence.plain
+                val ankiSentenceFurigana = if (sentence.hasFurigana && range != null) {
+                    FuriganaSentence.slice(sentence, range.first, range.last + 1).annotated
+                } else {
+                    ""
+                }
                 // Build the dictionary page while source detection is still
                 // running. The lookup + rendering run on Dispatchers.Default,
                 // the reveal/read choreography polls on the main thread, so the
@@ -938,8 +978,9 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // paying source detection's whole cost on top of the lookup.
                 val page = async {
                     buildResultsHtml(
-                        sentence.plain.substring(lookupStart),
-                        furiganaSuffixAt(result.furigana, lookupStart)
+                        sentence.plain.substring(lookupStart, lookupEnd),
+                        ankiSentence,
+                        ankiSentenceFurigana
                     )
                 }
                 popupSource = source.await()
@@ -1239,15 +1280,22 @@ class SideTabAccessibilityService : AccessibilityService() {
     )
 
     /**
- * Looks [text] up and renders the page. [textWithFurigana] is the same span of
- * the same passage with the readings attached; it is stored for the Anki
- * `{sentenceWithFurigana}` field and never sent to the dictionary.
- */
-    private suspend fun buildResultsHtml(text: String, textWithFurigana: String = ""): LookupPage =
+     * Looks [text] up and renders the page. [ankiSentence] is what the Anki
+     * `{sentence}` field receives — the **full sentence containing the anchor**
+     * when the popup is in sentence units (not the looked-up remainder, which
+     * only runs from the anchor); [ankiSentenceFurigana] is the same span with
+     * the readings attached, for `{sentenceWithFurigana}`. Neither is sent to
+     * the dictionary.
+     */
+    private suspend fun buildResultsHtml(
+        text: String,
+        ankiSentence: String = text,
+        ankiSentenceFurigana: String = ""
+    ): LookupPage =
         withContext(Dispatchers.Default) {
         val app = app
-        popupQuery = text
-        popupSentenceFurigana = textWithFurigana
+        popupQuery = ankiSentence
+        popupSentenceFurigana = ankiSentenceFurigana
         if (app.dictionaryManager.dictionaries.value.isEmpty()) {
             app.dictionaryManager.importFromZipDir(
                 File(getExternalFilesDir(null), "dictionaries")
@@ -1260,7 +1308,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAnkiStates = emptyMap()
         popupAudioStates = emptyMap()
         val page = renderResultsHtml(results, text)
-        schedulePopupAnkiRefresh(results, text)
+        schedulePopupAnkiRefresh(results, ankiSentence)
         page
     }
 
@@ -1302,6 +1350,10 @@ class SideTabAccessibilityService : AccessibilityService() {
         fullQuery = query,
         sentence = query,
         sentenceWithFurigana = sentenceWithFurigana,
+        // The whole OCR'd block (balloon) the lookup came from — of which
+        // `{sentence}` is one sentence when the popup is in sentence units.
+        // Degrades to the lookup text when there was no block structure.
+        ocrText = popupBlockText.ifBlank { query },
         mangaTitle = popupSource?.mangaTitle.orEmpty(),
         chapterNumber = popupSource?.chapterNumber.orEmpty(),
         chapterName = popupSource?.chapterName.orEmpty(),
@@ -1443,10 +1495,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         val previousResults = popupResults
         val previousQuery = popupQuery
         val previousSource = popupSource
+        val previousBlockText = popupBlockText
         dismissDictionaryPopup()
         popupResults = previousResults
         popupQuery = previousQuery
         popupSource = previousSource
+        popupBlockText = previousBlockText
 
         // Store the passage *after* the teardown above: `dismissDictionaryPopup`
         // clears these fields (a popup without a passage owns none), so setting
@@ -1456,10 +1510,24 @@ class SideTabAccessibilityService : AccessibilityService() {
         // rejected the tap. Highlight and tap kept working; no lookup ran.
         popupFurigana = sentence.takeIf { it.hasFurigana }
         popupPlainSentence = sentence.plain
+        // Sentence units for the popup's OCR field: the anchored sentence is
+        // what shows (and what `{sentence}` receives), chevrons navigate.
+        popupSentences = SentenceSplitter.split(sentence.plain)
+        popupSentenceIndex = SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
         // Same teardown wiped the Anki `{sentenceWithFurigana}` payload, which
         // `buildResultsHtml` had stored just before this call. Recompute it from
-        // the restored passage so the two never disagree.
-        popupSentenceFurigana = furiganaSuffixAt(popupFurigana, plainAnchor)
+        // the restored passage so the two never disagree — scoped to the
+        // anchored sentence, exactly as `scheduleLookup` would write it.
+        popupSentenceFurigana = if (popupFurigana?.hasFurigana == true) {
+            val range = popupSentences.getOrNull(popupSentenceIndex)
+            if (range != null) {
+                FuriganaSentence.slice(popupFurigana!!, range.first, range.last + 1).annotated
+            } else {
+                furiganaSuffixAt(popupFurigana, plainAnchor)
+            }
+        } else {
+            ""
+        }
 
         val style = popupStyle()
         refreshScreenSizeCache()
@@ -1520,12 +1588,13 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (style != POPUP_STYLE_BOTTOM_SHEET) {
             view.setResizeEnabled(!preferences.getBoolean(KEY_POPUP_FLOAT_LOCK, false))
         }
-        view.setOcrText(sentence, app.ocrEngineManager.isFuriganaShowEnabled())
+        applyPopupSentenceView(view, popupSentenceIndex, sentence)
         view.setSelectionBarVisible(
             preferences.getBoolean(KEY_POPUP_SHOW_BAR, true)
         )
         view.showOcrWord(plainAnchor, page.matchedLength)
         view.onAnchorChanged = { scheduleLookup(currentPopupAnchor()) }
+        view.onSentenceStep = { delta -> stepPopupSentence(delta) }
         view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
         view.onEditModeChanged = { editing -> setPopupEditMode(editing) }
         view.onClose = { dismissDictionaryPopup() }
@@ -1884,13 +1953,27 @@ class SideTabAccessibilityService : AccessibilityService() {
      * chooses the end). Debounced so dragging the picker stays smooth; the
      * result replaces the current page (it is not pushed onto the back-stack).
      *
-     * [plainAnchor] indexes the bare main text, so the readings never reach the
-     * dictionary no matter which form the field is showing.
+     * [plainAnchor] indexes the bare main text of the whole block, so the
+     * readings never reach the dictionary no matter which form the field is
+     * showing. The lookup — and the Anki `{sentence}` data — cover the
+     * **sentence containing the anchor** ([popupSentences]), not the rest of
+     * the balloon: the popup reads one sentence at a time.
      */
     private fun scheduleLookup(plainAnchor: Int) {
         if (plainAnchor < 0 || plainAnchor >= popupPlainSentence.length) return
-        val remainder = popupPlainSentence.substring(plainAnchor)
+        val index = SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
+        val range = popupSentences.getOrNull(index)
+        popupSentenceIndex = index
+        val end = (range?.last ?: popupPlainSentence.length - 1) + 1
+        val remainder = popupPlainSentence.substring(plainAnchor, end.coerceAtMost(popupPlainSentence.length))
         if (remainder.isBlank()) return
+        val sentenceText = range?.let { popupPlainSentence.substring(it) } ?: popupPlainSentence
+        val furigana = popupFurigana
+        val sentenceFurigana = if (furigana?.hasFurigana == true && range != null) {
+            FuriganaSentence.slice(furigana, range.first, range.last + 1).annotated
+        } else {
+            ""
+        }
         selectionLookupJob?.cancel()
         selectionLookupJob = ocrScope.launch {
             delay(SELECTION_DEBOUNCE_MS)
@@ -1900,7 +1983,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // (-1 means the text was just edited and is awaiting an anchor).
                 val current = view.currentOcrAnchor()
                 if (current >= 0 && current != plainAnchor) return@launch
-                val page = buildResultsHtml(remainder, furiganaSuffixAt(popupFurigana, plainAnchor))
+                val page = buildResultsHtml(remainder, sentenceText, sentenceFurigana)
                 view.replaceHtml(page.html)
                 view.showOcrWord(plainAnchor, page.matchedLength)
             } catch (e: CancellationException) {
@@ -1909,6 +1992,52 @@ class SideTabAccessibilityService : AccessibilityService() {
                 Log.e(TAG, "Word lookup failed", e)
             }
         }
+    }
+
+    /**
+     * Steps the popup's sentence unit ([delta] -1/+1): swaps the displayed
+     * sentence slice and re-anchors the lookup at the new sentence's first
+     * word-worthy character. No-op at either end.
+     */
+    private fun stepPopupSentence(delta: Int) {
+        val view = dictionaryPopupView ?: return
+        val index = popupSentenceIndex + delta
+        if (index < 0 || index >= popupSentences.size) return
+        val passage = popupFurigana ?: FuriganaSentence.plain(popupPlainSentence)
+        popupSentenceIndex = index
+        applyPopupSentenceView(view, index, passage)
+        val range = popupSentences[index]
+        val start = JapaneseText.firstJapaneseIndex(
+            popupPlainSentence.substring(range)
+        )
+        if (start < (range.last - range.first + 1)) {
+            scheduleLookup(range.first + start)
+        }
+    }
+
+    /**
+     * Puts sentence [index] of the popup's passage in the OCR field: the whole
+     * passage when there is nothing to navigate (single sentence / plain text),
+     * otherwise the sentence's slice with the chevrons shown per position.
+     */
+    private fun applyPopupSentenceView(
+        view: DictionaryPopupView,
+        index: Int,
+        passage: FuriganaSentence
+    ) {
+        val range = popupSentences.getOrNull(index)
+        if (popupSentences.size <= 1 || range == null) {
+            view.setOcrText(passage, app.ocrEngineManager.isFuriganaShowEnabled())
+            return
+        }
+        val slice = FuriganaSentence.slice(passage, range.first, range.last + 1)
+        view.showOcrSentence(
+            slice,
+            range.first,
+            canPrev = index > 0,
+            canNext = index < popupSentences.lastIndex,
+            showFurigana = app.ocrEngineManager.isFuriganaShowEnabled()
+        )
     }
 
     /**
@@ -1927,7 +2056,21 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupFurigana = null
         popupPlainSentence =
             FuriganaCleanup.stripAnnotations(text, app.ocrEngineManager.furiganaBrackets())
-        scheduleLookup(JapaneseText.firstJapaneseIndex(popupPlainSentence))
+        // The edited text is the passage now: re-derive its sentence units
+        // (it may still hold several sentences), and put the anchored one in
+        // the field.
+        popupSentences = SentenceSplitter.split(popupPlainSentence)
+        popupBlockText = popupPlainSentence
+        val anchor = JapaneseText.firstJapaneseIndex(popupPlainSentence)
+        popupSentenceIndex = SentenceSplitter.sentenceIndexAt(popupSentences, anchor)
+        dictionaryPopupView?.let { view ->
+            applyPopupSentenceView(
+                view,
+                popupSentenceIndex,
+                FuriganaSentence.plain(popupPlainSentence)
+            )
+        }
+        scheduleLookup(anchor)
     }
 
     /**
@@ -2564,6 +2707,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAudioStates = emptyMap()
         popupFurigana = null
         popupPlainSentence = ""
+        popupSentences = emptyList()
+        popupSentenceIndex = 0
+        popupBlockText = ""
         popupSentenceFurigana = ""
         popupHiddenForScreenshot = false
         popupCollapsed = false

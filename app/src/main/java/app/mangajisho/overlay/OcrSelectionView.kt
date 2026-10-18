@@ -1,10 +1,14 @@
 package app.mangajisho.overlay
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.os.Build
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.Drawable
 import android.text.InputType
 import android.text.Spannable
 import android.text.SpannableString
@@ -77,10 +81,22 @@ class OcrSelectionView(
      */
     var onEditModeChanged: ((editing: Boolean) -> Unit)? = null
 
+    /**
+     * Fired when the user taps a sentence chevron: [delta] is -1 for the
+     * previous sentence, +1 for the next. Only reachable while a sentence
+     * slice is displayed (see [showSentenceSlice]); the host swaps the slice
+     * and re-anchors the lookup.
+     */
+    var onSentenceStep: ((delta: Int) -> Unit)? = null
+
     private val box: LinearLayout
+    private val textRow: LinearLayout
     private val scrollView: HorizontalScrollView
     private val textView: TextView
     private val bar: TextSelectionBar
+    private val sentenceNav: LinearLayout
+    private lateinit var prevSentenceButton: TextView
+    private lateinit var nextSentenceButton: TextView
     private lateinit var editContainer: LinearLayout
     private lateinit var editText: EditText
 
@@ -95,10 +111,19 @@ class OcrSelectionView(
     /** Whether [fullText] currently shows the readings. */
     private var furiganaShown = false
 
+    /**
+     * Where the displayed text starts inside the host's plain passage: the
+     * field can show one sentence of a longer block (the popup's sentence
+     * unit), and the anchor the dictionary engine is queried from is a
+     * position in the whole passage. 0 when the whole passage is displayed —
+     * which is every configuration except an active sentence slice.
+     */
+    private var plainOffset = 0
+
     /** Anchor in [fullText] coordinates. */
     private var anchorIndex = -1
 
-    /** Anchor in [plainText] coordinates; the one the engine is queried from. */
+    /** Anchor in [plainText] coordinates (slice-local); the engine gets [plainAnchorIndex]. */
     private var plainAnchorIndex = -1
 
     /** Engine-matched length, in [plainText] characters. */
@@ -138,13 +163,45 @@ class OcrSelectionView(
             onAnchorPick = { x -> pickAnchor(x + scrollView.scrollX) }
         }
 
+        // Sentence chevrons (‹ ›), stacked at the trailing edge of the text row
+        // and hidden unless the host is showing one sentence of a multi-sentence
+        // block. GONE, not transparent: the text viewport widens back when they
+        // are not there.
+        prevSentenceButton = chevronButton("‹", "Previous sentence") { onSentenceStep?.invoke(-1) }
+        nextSentenceButton = chevronButton("›", "Next sentence") { onSentenceStep?.invoke(1) }
+        sentenceNav = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(
+                prevSentenceButton,
+                LinearLayout.LayoutParams(dp(SENTENCE_NAV_DP), dp(SENTENCE_NAV_DP))
+            )
+            addView(
+                nextSentenceButton,
+                LinearLayout.LayoutParams(dp(SENTENCE_NAV_DP), dp(SENTENCE_NAV_DP))
+            )
+            visibility = View.GONE
+        }
+
+        textRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(
+                scrollView,
+                LinearLayout.LayoutParams(0, dp(TEXT_ROW_DP), 1f)
+            )
+            addView(
+                sentenceNav,
+                LinearLayout.LayoutParams(dp(SENTENCE_NAV_DP * 2), dp(TEXT_ROW_DP))
+            )
+        }
+
         box = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = boxBackground()
             setPadding(dp(BOX_PAD_H), 0, dp(BOX_PAD_H), 0)
         }
         box.addView(
-            scrollView,
+            textRow,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(TEXT_ROW_DP)
@@ -187,11 +244,13 @@ class OcrSelectionView(
     fun currentAnchor(): Int = anchorIndex
 
     /**
-     * The picked word start in [plain] coordinates — the position the dictionary
-     * engine has to be queried from. Equal to [currentAnchor] unless the
-     * readings are on screen, where it skips over them.
+     * The picked word start in the **host passage's** plain coordinates — the
+     * position the dictionary engine has to be queried from. The displayed
+     * sentence's offset ([showSentenceSlice]) is added to the slice-local
+     * anchor, skipping readings when they are on screen.
      */
-    fun plainAnchor(): Int = plainAnchorIndex
+    fun plainAnchor(): Int =
+        if (plainAnchorIndex < 0) -1 else plainOffset + plainAnchorIndex
 
     /** True when the passage carries readings that can be shown or hidden. */
     fun hasFurigana(): Boolean = furigana?.hasFurigana == true
@@ -238,8 +297,10 @@ class OcrSelectionView(
         val next = showFurigana && sentence.hasFurigana
         furigana = sentence
         furiganaShown = next
+        plainOffset = 0
         fullText = sentence.text(next)
         plainText = sentence.plain
+        sentenceNav.visibility = View.GONE
         resetSelection()
         onFuriganaStateChanged?.invoke()
     }
@@ -248,9 +309,40 @@ class OcrSelectionView(
     fun setPlainText(text: String) {
         furigana = null
         furiganaShown = false
+        plainOffset = 0
         fullText = text
         plainText = text
+        sentenceNav.visibility = View.GONE
         resetSelection()
+        onFuriganaStateChanged?.invoke()
+    }
+
+    /**
+     * Shows one sentence of the passage the host is holding — the popup's
+     * sentence unit. [slice] carries that sentence in both of its forms with
+     * slice-local maps; [plainOffsetInPassage] is where it starts in the
+     * host's plain text, so anchors this view reports are passage coordinates.
+     *
+     * The chevrons appear only when the passage has a sentence on that side;
+     * with everything hidden this is exactly a plain [setText]/[setPlainText]
+     * field (a single-sentence block shows no navigation).
+     */
+    fun showSentenceSlice(
+        slice: FuriganaSentence,
+        plainOffsetInPassage: Int,
+        canPrev: Boolean,
+        canNext: Boolean,
+        showFurigana: Boolean
+    ) {
+        plainOffset = plainOffsetInPassage.coerceAtLeast(0)
+        furigana = slice
+        furiganaShown = showFurigana && slice.hasFurigana
+        fullText = slice.text(furiganaShown)
+        plainText = slice.plain
+        resetSelection()
+        prevSentenceButton.visibility = if (canPrev) View.VISIBLE else View.GONE
+        nextSentenceButton.visibility = if (canNext) View.VISIBLE else View.GONE
+        sentenceNav.visibility = if (canPrev || canNext) View.VISIBLE else View.GONE
         onFuriganaStateChanged?.invoke()
     }
 
@@ -269,17 +361,19 @@ class OcrSelectionView(
 
     /**
      * Sets the word span from the engine result. [anchor] and [length] are in
-     * **plain** coordinates (the form the engine was queried with), so the host
-     * never has to know which form is on screen. A [anchor] that no longer
-     * matches the picked one is a stale reply and ignored.
+     * **passage** plain coordinates (the form the engine was queried with), so
+     * the host never has to know which sentence slice or furigana form is on
+     * screen. An [anchor] outside the displayed slice — a reply to a previous
+     * sentence — is a stale reply and ignored.
      */
     fun showWord(anchor: Int, length: Int) {
-        if (plainText.isEmpty()) return
+        val local = anchor - plainOffset
+        if (local < 0 || local >= plainText.length) return
         // No anchor yet (initial lookup / after an edit): adopt the host's.
         if (plainAnchorIndex < 0) {
-            plainAnchorIndex = anchor.coerceIn(0, plainText.length - 1)
+            plainAnchorIndex = local.coerceIn(0, plainText.length - 1)
         }
-        if (anchor != plainAnchorIndex) return
+        if (local != plainAnchorIndex) return
         plainMatchLength = length.coerceAtLeast(0)
         anchorIndex = displayedAnchorOf(plainAnchorIndex)
         updateHighlight()
@@ -583,6 +677,31 @@ class OcrSelectionView(
         setStroke(dp(BOX_STROKE_DP), palette.boxStroke)
     }
 
+    /** One ‹ / › sentence-navigation button at the trailing edge of the text row. */
+    private fun chevronButton(glyph: String, description: String, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = glyph
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            contentDescription = description
+            setTextColor(palette.text)
+            isClickable = true
+            isFocusable = true
+            background = circularRipple()
+            setOnClickListener { onClick() }
+        }
+
+    /** Tap feedback shared with the popup header (circular ripple, no resting state). */
+    private fun circularRipple(): Drawable = RippleDrawable(
+        ColorStateList.valueOf(palette.highlight),
+        null,
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        }
+    )
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun dpF(value: Int): Float = value * resources.displayMetrics.density
@@ -605,6 +724,9 @@ class OcrSelectionView(
         private const val ACTION_PAD_DP = 10
         private const val BOX_CORNER_DP = 10
         private const val BOX_STROKE_DP = 1
+
+        /** Size of one ‹/› sentence-navigation chevron button. */
+        private const val SENTENCE_NAV_DP = 22
     }
 }
 

@@ -79,6 +79,11 @@ fun SearchScreen(
     // Opens Settings -> Dictionaries (the "add dictionaries" deep link from
     // the no-dictionaries empty state).
     onOpenDictionaries: () -> Unit = {},
+    // One-shot lookup from another tab (the OCR tab's image stage): searched
+    // like a followed dictionary link (the current query goes to the back
+    // history) and consumed immediately.
+    pendingExternalQuery: String? = null,
+    onPendingExternalQueryConsumed: () -> Unit = {},
     viewModel: SearchViewModel = viewModel(factory = SearchViewModelFactory(LocalContext.current.applicationContext))
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -86,6 +91,13 @@ fun SearchScreen(
     val ankiMessage by viewModel.ankiMessage.collectAsState()
     val audioMessage by viewModel.audioMessage.collectAsState()
     val toastContext = LocalContext.current
+    LaunchedEffect(pendingExternalQuery) {
+        val query = pendingExternalQuery
+        if (!query.isNullOrBlank()) {
+            viewModel.onLinkLookup(query)
+            onPendingExternalQueryConsumed()
+        }
+    }
     LaunchedEffect(ankiMessage) {
         val message = ankiMessage
         if (message != null) {

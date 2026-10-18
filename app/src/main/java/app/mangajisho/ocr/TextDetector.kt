@@ -470,19 +470,22 @@ internal object DbPostProcess {
         return vertical >= horizontal
     }
 
-    private class BoxGroup {
-        val lines = ArrayList<Box>()
+    /**
+     * Column/row accumulator for the ordering passes.
+     */
+    private class BoxGroup<T> {
+        val items = ArrayList<T>()
         var minX = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxY = -Float.MAX_VALUE
 
-        fun add(b: Box) {
-            lines.add(b)
-            if (b.left < minX) minX = b.left
-            if (b.right > maxX) maxX = b.right
-            if (b.top < minY) minY = b.top
-            if (b.bottom > maxY) maxY = b.bottom
+        fun add(item: T, box: Box) {
+            items.add(item)
+            if (box.left < minX) minX = box.left
+            if (box.right > maxX) maxX = box.right
+            if (box.top < minY) minY = box.top
+            if (box.bottom > maxY) maxY = box.bottom
         }
     }
 
@@ -491,36 +494,68 @@ internal object DbPostProcess {
      * top-to-bottom; horizontal -> rows top-to-bottom, each left-to-right. A
      * direct port of the demo's `_order_lines`.
      */
-    private fun orderLines(lines: List<Box>, vertical: Boolean): List<Box> {
+    private fun orderLines(lines: List<Box>, vertical: Boolean): List<Box> =
+        orderItemsByLines(lines, { it }, vertical)
+
+    /**
+     * Generic form of [orderLines]: the same column/row ordering applied to the
+     * caller's own objects, so a block's members come out in exactly the order
+     * the flat reading order puts its boxes in.
+     */
+    private fun <T> orderItemsByLines(
+        lines: List<T>,
+        boxOf: (T) -> Box,
+        vertical: Boolean
+    ): List<T> {
         if (vertical) {
-            val cols = ArrayList<BoxGroup>()
-            for (b in lines.sortedByDescending { (it.left + it.right) / 2f }) {
+            val cols = ArrayList<BoxGroup<T>>()
+            for (b in lines.sortedByDescending { (boxOf(it).left + boxOf(it).right) / 2f }) {
+                val box = boxOf(b)
                 var placed = false
                 for (c in cols) {
-                    val overlap = min(b.right, c.maxX) - max(b.left, c.minX)
-                    if (overlap > 0.5f * min(b.right - b.left, c.maxX - c.minX)) {
-                        c.add(b); placed = true; break
+                    val overlap = min(box.right, c.maxX) - max(box.left, c.minX)
+                    if (overlap > 0.5f * min(box.right - box.left, c.maxX - c.minX)) {
+                        c.add(b, box); placed = true; break
                     }
                 }
-                if (!placed) cols.add(BoxGroup().also { it.add(b) })
+                if (!placed) cols.add(BoxGroup<T>().also { it.add(b, box) })
             }
             cols.sortByDescending { it.minX + it.maxX }
-            return cols.flatMap { c -> c.lines.sortedBy { it.top } }
+            return cols.flatMap { c -> c.items.sortedBy { boxOf(it).top } }
         }
-        val rows = ArrayList<BoxGroup>()
-        for (b in lines.sortedBy { (it.top + it.bottom) / 2f }) {
+        val rows = ArrayList<BoxGroup<T>>()
+        for (b in lines.sortedBy { (boxOf(it).top + boxOf(it).bottom) / 2f }) {
+            val box = boxOf(b)
             var placed = false
             for (r in rows) {
-                val overlap = min(b.bottom, r.maxY) - max(b.top, r.minY)
-                if (overlap > 0.5f * min(b.bottom - b.top, r.maxY - r.minY)) {
-                    r.add(b); placed = true; break
+                val overlap = min(box.bottom, r.maxY) - max(box.top, r.minY)
+                if (overlap > 0.5f * min(box.bottom - box.top, r.maxY - r.minY)) {
+                    r.add(b, box); placed = true; break
                 }
             }
-            if (!placed) rows.add(BoxGroup().also { it.add(b) })
+            if (!placed) rows.add(BoxGroup<T>().also { it.add(b, box) })
         }
         rows.sortBy { it.minY + it.maxY }
-        return rows.flatMap { r -> r.lines.sortedBy { it.left } }
+        return rows.flatMap { r -> r.items.sortedBy { boxOf(it).left } }
     }
+
+    /** One proximity block (a balloon): its lines in reading order + union bounds. */
+    class MangaBlock(
+        val lines: List<Box>,
+        val minX: Float,
+        val maxX: Float,
+        val minY: Float,
+        val maxY: Float
+    )
+
+    /** A whole page's blocks in reading order, plus the page's writing direction. */
+    class GroupedPage(
+        val blocks: List<MangaBlock>,
+        val isVertical: Boolean
+    )
+
+    /** Block groups over arbitrary items: item lists in reading order + direction. */
+    class GroupedItems<T>(val blocks: List<List<T>>, val isVertical: Boolean)
 
     /**
      * Block-aware manga reading order (port of the demo's `sort_reading_order_v2`):
@@ -528,15 +563,77 @@ internal object DbPostProcess {
      * on the page, then lines inside each block. Vertical pages read right-to-left,
      * horizontal pages left-to-right. Unlike [sortReadingOrder], this handles
      * vertical Japanese text correctly.
+     *
+     * [groupMangaBlocks] exposes the same grouping with the block structure
+     * kept; this flat form is its concatenation, unchanged.
      */
     fun sortMangaReadingOrder(
         boxes: List<Box>,
         pagePortrait: Boolean = true,
         grow: Float = 0.6f
     ): List<Box> {
-        if (boxes.isEmpty()) return emptyList()
+        val page = groupMangaBlocks(boxes, pagePortrait, grow)
+        if (page.blocks.isEmpty()) return emptyList()
+        val out = ArrayList<Box>(boxes.size)
+        for (block in page.blocks) out.addAll(block.lines)
+        return out
+    }
+
+    /**
+     * The block structure behind [sortMangaReadingOrder], kept instead of
+     * flattened: lines are grouped into blocks (balloons) by proximity
+     * (union-find over same-direction neighbours closer than [grow] line
+     * thicknesses), blocks are ordered on the page in reading order, and the
+     * lines inside each block are ordered by [orderLines]. Each block carries
+     * the union bounds of its lines, which is the text's bounding box — not
+     * the balloon outline (that would need a segmentation model; proximity is
+     * what the reading order has always used and it is what the block units
+     * are built from).
+     */
+    fun groupMangaBlocks(
+        boxes: List<Box>,
+        pagePortrait: Boolean = true,
+        grow: Float = 0.6f
+    ): GroupedPage {
+        val page = groupItemsIntoBlocks(boxes, { it }, pagePortrait, grow)
+        return GroupedPage(
+            page.blocks.map { ls ->
+                MangaBlock(
+                    ls,
+                    ls.minOf { it.left }, ls.maxOf { it.right },
+                    ls.minOf { it.top }, ls.maxOf { it.bottom }
+                )
+            },
+            page.isVertical
+        )
+    }
+
+    /**
+     * Generic core of the block grouping: same union-find / band ordering as
+     * the box version, but it permutes the *items* the caller gave it, so a
+     * host can group its own line objects without re-associating bounds back
+     * to them. Item order within a block and block order are identical to
+     * [sortMangaReadingOrder]'s flat output.
+     *
+     * [requireSameDirection] relaxes the union rule for block units: the flat
+     * reading order only merges same-direction lines (the demo's rule), but a
+     * balloon's furigana is horizontal over vertical kanji columns — the most
+     * common layout in manga — and a block that excludes it would hand the
+     * per-block furigana cleanup a main text with its readings amputated into
+     * a neighbouring block. Block units therefore merge across directions;
+     * the bubble wall still separates everything else.
+     */
+    fun <T> groupItemsIntoBlocks(
+        items: List<T>,
+        boxOf: (T) -> Box,
+        pagePortrait: Boolean = true,
+        grow: Float = 0.6f,
+        requireSameDirection: Boolean = true
+    ): GroupedItems<T> {
+        if (items.isEmpty()) return GroupedItems(emptyList(), pagePortrait)
+        val boxes = items.map(boxOf)
         val isVertical = isVerticalOrientation(boxes, pagePortrait)
-        val n = boxes.size
+        val n = items.size
 
         val parent = IntArray(n) { it }
         fun find(i: Int): Int {
@@ -549,19 +646,29 @@ internal object DbPostProcess {
         }
         for (i in 0 until n) {
             for (j in i + 1 until n) {
-                if (isVerticalBox(boxes[i]) == isVerticalBox(boxes[j]) &&
+                val sameDir = isVerticalBox(boxes[i]) == isVerticalBox(boxes[j])
+                val joined = if (sameDir) {
                     touches(boxes[i], boxes[j], grow)
-                ) {
+                } else {
+                    // Cross-direction (a horizontal ruby beside a vertical
+                    // column): double radius. Ruby hugs its own column
+                    // (measured pairing gap <= ~0.35 column width, 8-16px)
+                    // but sits far from the *next* column over, so the wider
+                    // reach still never bridges two columns of one balloon.
+                    !requireSameDirection && touches(boxes[i], boxes[j], grow * 2f)
+                }
+                if (joined) {
                     parent[find(i)] = find(j)
                 }
             }
         }
 
-        val grouped = LinkedHashMap<Int, MutableList<Box>>()
-        for (i in 0 until n) grouped.getOrPut(find(i)) { ArrayList() }.add(boxes[i])
+        val grouped = LinkedHashMap<Int, MutableList<T>>()
+        for (i in 0 until n) grouped.getOrPut(find(i)) { ArrayList() }.add(items[i])
 
         data class Block(
             val lines: List<Box>,
+            val members: List<T>,
             val minX: Float,
             val maxX: Float,
             val minY: Float,
@@ -570,21 +677,27 @@ internal object DbPostProcess {
 
         val blocks = ArrayList<Block>(grouped.size)
         for (ls in grouped.values) {
+            val lsBoxes = ls.map(boxOf)
             val v = if (ls.size > 1) {
-                ls.count { isVerticalBox(it) } * 2 >= ls.size
+                lsBoxes.count { isVerticalBox(it) } * 2 >= ls.size
             } else {
-                val b = ls[0]
+                val b = lsBoxes[0]
                 if (abs((b.bottom - b.top) - (b.right - b.left)) > 4f) {
                     isVerticalBox(b)
                 } else {
                     isVertical
                 }
             }
+            // Members ordered exactly like their boxes: the block's line order
+            // and the caller's item order are the same permutation.
+            val orderedMembers = orderItemsByLines(ls, boxOf, v)
+            val orderedBoxes = orderedMembers.map(boxOf)
             blocks.add(
                 Block(
-                    orderLines(ls, v),
-                    ls.minOf { it.left }, ls.maxOf { it.right },
-                    ls.minOf { it.top }, ls.maxOf { it.bottom }
+                    orderedBoxes,
+                    orderedMembers,
+                    lsBoxes.minOf { it.left }, lsBoxes.maxOf { it.right },
+                    lsBoxes.minOf { it.top }, lsBoxes.maxOf { it.bottom }
                 )
             )
         }
@@ -607,15 +720,15 @@ internal object DbPostProcess {
             if (!placed) bands.add(Band(mutableListOf(b), b.minY, b.maxY))
         }
 
-        val out = ArrayList<Box>(n)
+        val ordered = ArrayList<List<T>>(blocks.size)
         for (bd in bands.sortedBy { it.minY }) {
-            val ordered = if (isVertical) {
+            val inBand = if (isVertical) {
                 bd.blocks.sortedByDescending { it.minX + it.maxX }
             } else {
                 bd.blocks.sortedBy { it.minX + it.maxX }
             }
-            for (b in ordered) out.addAll(b.lines)
+            for (b in inBand) ordered.add(b.members)
         }
-        return out
+        return GroupedItems(ordered, isVertical)
     }
 }

@@ -77,7 +77,17 @@ sealed interface OcrResult {
     data class Success(
         val text: String,
         /** Both display forms of [text] plus the index maps between them. */
-        val furigana: FuriganaSentence? = null
+        val furigana: FuriganaSentence? = null,
+        /**
+         * The passage split into blocks (speech balloons / narration boxes),
+         * in reading order — the unit a multi-block page is read in. Empty
+         * when there is no line geometry to group (whole-image engine, or
+         * detection off): [text] is then the only unit there is.
+         *
+         * Each block carries its own stitched text and per-block furigana, so
+         * a host can show one balloon at a time and anchor lookups inside it.
+         */
+        val blocks: List<OcrBlock> = emptyList()
     ) : OcrResult
     data object DetectionEmpty : OcrResult
     data class EngineEmpty(val engineName: String) : OcrResult

@@ -33,6 +33,8 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Owns all OCR engines and routes recognition to the user-selected one.
@@ -416,55 +418,99 @@ class OcrEngineManager(
             Log.i(TAG, "Text detection found no lines")
             return OcrResult.DetectionEmpty
         }
+        val pagePortrait = image.height >= image.width
+        // Prefer the engine's own statement: Google Lens reports a writing
+        // direction per paragraph, which is strictly better than inferring
+        // orientation from box shapes. Engines that cannot say (null) keep
+        // the heuristic, which is all the DBNet path has ever had.
+        //
+        // Only consulted when the engine produced these lines. When the
+        // shared detector ran, the engine's value describes a *previous*
+        // lookup, and believing it would silently mis-orient this one.
+        val vertical = if (sharedDetectorRan) {
+            null
+        } else {
+            engine.isVerticalText
+        } ?: DbPostProcess.isVerticalOrientation(
+            lines.map { it.box.toDbBox() }, pagePortrait
+        )
+        // Blocks (balloons) are the read unit: each groups its lines, stitches
+        // its text and carries its own furigana sentence. `furigana` on every
+        // block is non-null by construction (plain fallback), so the whole-
+        // passage forms below can join them losslessly.
+        val blocks = assembleBlocks(lines, pagePortrait, vertical)
         if (isFuriganaCleanupEnabled()) {
-            val pagePortrait = image.height >= image.width
-            // Prefer the engine's own statement: Google Lens reports a writing
-            // direction per paragraph, which is strictly better than inferring
-            // orientation from box shapes. Engines that cannot say (null) keep
-            // the heuristic, which is all the DBNet path has ever had.
-            //
-            // Only consulted when the engine produced these lines. When the
-            // shared detector ran, the engine's value describes a *previous*
-            // lookup, and believing it would silently mis-orient this one.
-            val vertical = if (sharedDetectorRan) {
-                null
-            } else {
-                engine.isVerticalText
-            } ?: DbPostProcess.isVerticalOrientation(
-                lines.map { it.box.toDbBox() }, pagePortrait
+            // Whole-passage forms joined from the per-block sentences: joining
+            // with the stitch rule reproduces the flat cleaned text exactly
+            // (block texts are already stitched, and no ruby pair ever crosses
+            // a balloon boundary).
+            val joined = FuriganaSentence.joinLines(
+                blocks.map { it.furigana ?: FuriganaSentence.plain(it.text) }
             )
-            val cleaned = try {
-                FuriganaCleanup.clean(lines, vertical, furiganaDictionary, furiganaBrackets())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Furigana cleanup failed; using raw text", e)
-                null
-            }
-            // Both forms are kept even when only one is displayed, so the popup
-            // can show/hide the readings for one lookup without re-running OCR.
-            // The cleaned text is preferred whenever the run produced any: its
-            // ruby lines were identified and absorbed, so falling back to the
-            // raw join would put them back in as stray kana.
-            if (cleaned != null) {
-                val shown = cleaned.text(isFuriganaShowEnabled())
-                if (shown.isNotBlank()) {
-                    // No payload when no reading actually resolved onto a word:
-                    // there is then nothing for the popup's kana toggle to do.
-                    return OcrResult.Success(shown, cleaned.takeIf { it.hasFurigana })
-                }
+            val shown = joined.text(isFuriganaShowEnabled())
+            if (shown.isNotBlank()) {
+                // No payload when no reading actually resolved onto a word:
+                // there is then nothing for the popup's kana toggle to do.
+                return OcrResult.Success(
+                    shown,
+                    joined.takeIf { it.hasFurigana },
+                    blocks
+                )
             }
         }
-        return resultOf(engine, lines.joinToString("\n") { it.text })
+        return resultOf(engine, lines.joinToString("\n") { it.text }, blocks)
+    }
+
+    /**
+     * Groups recognized lines into blocks (balloons), recognizes nothing again:
+     * each block's text is its lines stitched, and — with cleanup enabled — its
+     * readings re-associated within the block only ([FuriganaCleanup.clean] on
+     * the block's lines; ruby never annotates a line in another balloon). A
+     * block whose cleanup produced nothing usable carries a plain sentence.
+     */
+    private suspend fun assembleBlocks(
+        lines: List<OcrLine>,
+        pagePortrait: Boolean,
+        vertical: Boolean
+    ): List<OcrBlock> {
+        val cleanupEnabled = isFuriganaCleanupEnabled()
+        return groupOcrLinesIntoBlocks(lines, pagePortrait).map { blockLines ->
+            val text = stitchOcrLines(blockLines.joinToString("\n") { it.text })
+            val sentence = if (cleanupEnabled && blockLines.size > 0) {
+                try {
+                    FuriganaCleanup.clean(blockLines, vertical, furiganaDictionary, furiganaBrackets())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Furigana cleanup failed for a block; using raw text", e)
+                    null
+                }
+            } else {
+                null
+            }
+            OcrBlock(
+                box = blockLines.fold(OcrBox(Int.MAX_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MIN_VALUE)) { acc, l ->
+                    OcrBox(
+                        min(acc.left, l.box.left),
+                        min(acc.top, l.box.top),
+                        max(acc.right, l.box.right),
+                        max(acc.bottom, l.box.bottom)
+                    )
+                },
+                lines = blockLines,
+                text = text,
+                furigana = sentence?.takeIf { it.hasFurigana || it.plain.isNotEmpty() }
+            )
+        }
     }
 
     /** Wraps a raw engine string, attributing an empty result to [engine]. */
-    private fun resultOf(engine: OcrEngine, text: String): OcrResult {
+    private fun resultOf(engine: OcrEngine, text: String, blocks: List<OcrBlock> = emptyList()): OcrResult {
         val stitched = stitchOcrLines(text)
         return if (stitched.isBlank()) {
             OcrResult.EngineEmpty(engine.displayName)
         } else {
-            OcrResult.Success(stitched)
+            OcrResult.Success(stitched, blocks = blocks)
         }
     }
 
@@ -531,9 +577,6 @@ class OcrEngineManager(
         }
         return lines
     }
-
-    private fun OcrBox.toDbBox(): DbPostProcess.Box =
-        DbPostProcess.Box(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), 1f)
 
     /**
      * Crops [rect] from [source] with a small white border so glyph edges

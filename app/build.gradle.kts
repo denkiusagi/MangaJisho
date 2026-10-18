@@ -101,6 +101,11 @@ dependencies {
     // colour + the HSV picker used to choose that seed.
     implementation(libs.material.color.utilities)
     implementation(libs.colorpicker.compose)
+    // Camera still capture (OCR tab): photograph a page, OCR the blocks.
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     implementation(project(":hoshidicts"))
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests (shadows android.jar's stub so the

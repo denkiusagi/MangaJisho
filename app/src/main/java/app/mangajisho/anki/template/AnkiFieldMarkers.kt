@@ -40,12 +40,13 @@ object AnkiFieldMarkers {
     private val INLINE_REGEX = Regex("\\{\\{~?#\\*inline\\s+\"((?:[^\"\\\\]|\\\\.)*)\"")
 
     /**
-     * Markers the app owns. The first seven are [AnkiTemplateEngine]'s own
+     * Markers the app owns. The first eight are [AnkiTemplateEngine]'s own
      * partials, which resolve against *any* template — including one pasted
      * before they existed — so they must be offered even when the template
      * says nothing about them. `sentenceWithFurigana` is a bare root variable
      * the Yomitan template has no equivalent of; it renders the OCR'd reading
-     * that a `{sentence}` marker loses.
+     * that a `{sentence}` marker loses. `ocr-text` is the whole OCR'd block
+     * (balloon) the lookup came from, of which `{sentence}` is one sentence.
      */
     val APP_MARKERS: List<String> = listOf(
         "source",
@@ -55,6 +56,7 @@ object AnkiFieldMarkers {
         "page",
         "page-count",
         "reader-app",
+        "ocr-text",
         "sentenceWithFurigana"
     )
 
