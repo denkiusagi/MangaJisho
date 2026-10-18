@@ -85,6 +85,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -222,6 +223,9 @@ private enum class SettingsCategory(
 private const val TAB_SIZE_MIN_DP = 36f
 private const val TAB_SIZE_MAX_DP = 64f
 
+/** [SettingsCategory] name for the Settings → Dictionaries deep link. */
+const val SETTINGS_DICTIONARIES_CATEGORY = "DICTIONARIES"
+
 /** Audio-timeout slider bounds, mirroring [AudioManager] limits. */
 private const val TIMEOUT_MIN_SEC =
     app.mangajisho.audio.AudioManager.MIN_TIMEOUT_MS / 1000f
@@ -232,10 +236,21 @@ private const val TIMEOUT_MAX_SEC =
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
+    // One-shot deep link from another tab (e.g. the Search empty state):
+    // a [SettingsCategory] name opened on arrival, then consumed so later
+    // visits to this tab behave normally.
+    pendingCategory: String? = null,
+    onPendingCategoryConsumed: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(factory = SettingsViewModelFactory(LocalContext.current.applicationContext))
 ) {
     // Stored as a name string: rememberSaveable has no built-in saver for enums.
     var openCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingCategory) {
+        if (pendingCategory != null) {
+            openCategory = pendingCategory
+            onPendingCategoryConsumed()
+        }
+    }
     // Debug-only category: only reachable in debuggable builds.
     val context = LocalContext.current
     val debuggable = remember {

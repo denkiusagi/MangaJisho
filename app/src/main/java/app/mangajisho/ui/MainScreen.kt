@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import app.mangajisho.MangaJishoApp
 import app.mangajisho.ui.anki.AnkiScreen
 import app.mangajisho.ui.search.SearchScreen
+import app.mangajisho.ui.settings.SETTINGS_DICTIONARIES_CATEGORY
 import app.mangajisho.ui.settings.SettingsScreen
 
 enum class MainTab(
@@ -67,6 +68,11 @@ fun MainScreen() {
         (context.applicationContext as MangaJishoApp).appearanceManager
     }
     val appearance by appearanceManager.state.collectAsState()
+
+    // One-shot deep link: the Search tab's empty state sends the user to
+    // Settings → Dictionaries. SettingsScreen consumes the pending category
+    // on arrival (cleared here), so an ordinary tab switch never re-opens it.
+    var pendingSettingsCategory by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -94,19 +100,35 @@ fun MainScreen() {
                 },
                 label = "tabContent"
             ) { tab ->
-                MainTabContent(tab)
+                MainTabContent(
+                    tab,
+                    onOpenDictionaries = {
+                        pendingSettingsCategory = SETTINGS_DICTIONARIES_CATEGORY
+                        selectedTab = MainTab.Settings
+                    },
+                    pendingSettingsCategory = pendingSettingsCategory,
+                    onPendingSettingsCategoryConsumed = { pendingSettingsCategory = null }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MainTabContent(tab: MainTab) {
+private fun MainTabContent(
+    tab: MainTab,
+    onOpenDictionaries: () -> Unit,
+    pendingSettingsCategory: String?,
+    onPendingSettingsCategoryConsumed: () -> Unit
+) {
     when (tab) {
-        MainTab.Search -> SearchScreen()
+        MainTab.Search -> SearchScreen(onOpenDictionaries = onOpenDictionaries)
         MainTab.Ocr -> OcrScreen()
         MainTab.Anki -> AnkiScreen()
-        MainTab.Settings -> SettingsScreen()
+        MainTab.Settings -> SettingsScreen(
+            pendingCategory = pendingSettingsCategory,
+            onPendingCategoryConsumed = onPendingSettingsCategoryConsumed
+        )
     }
 }
 

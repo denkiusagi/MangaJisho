@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -73,6 +77,9 @@ class SearchViewModelFactory(private val context: android.content.Context) :
 @Composable
 fun SearchScreen(
     modifier: Modifier = Modifier,
+    // Opens Settings -> Dictionaries (the "add dictionaries" deep link from
+    // the no-dictionaries empty state).
+    onOpenDictionaries: () -> Unit = {},
     viewModel: SearchViewModel = viewModel(factory = SearchViewModelFactory(LocalContext.current.applicationContext))
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -208,12 +215,13 @@ fun SearchScreen(
             }
 
             state.dictionaries.isEmpty() -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No dictionaries found.\nAdd .zip dictionaries to your app's dictionaries folder.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                EmptySearchHint(
+                    icon = Icons.Outlined.Inventory2,
+                    text = "No dictionaries installed"
+                ) {
+                    TextButton(onClick = onOpenDictionaries) {
+                        Text("Add dictionaries")
+                    }
                 }
             }
 
@@ -286,18 +294,10 @@ fun SearchScreen(
                         }
 
                         state.query.isBlank() -> {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.background),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "Type a word to search ${state.dictionaries.size} dictionary/dictionaries.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            EmptySearchHint(
+                                icon = Icons.AutoMirrored.Outlined.MenuBook,
+                                text = "Search Dictionaries"
+                            )
                         }
 
                         html.isNullOrBlank() -> {
@@ -524,6 +524,41 @@ private fun WebView.patchAudio(entryIndex: Int, buttonHtml: String) {
     val quoted = JSONObject.quote(buttonHtml)
     post {
         evaluateJavascript("try{mjPatchAudio($entryIndex,$quoted)}catch(e){}", null)
+    }
+}
+
+/**
+ * Empty-state hint for the results area: a large, dimmed watermark icon with
+ * a one-line caption beneath it, centered. Used for "no dictionaries
+ * installed" (empty inventory box) and the idle "search dictionaries" prompt
+ * (book). An optional trailing [action] (e.g. a subtle button) sits under the
+ * caption.
+ */
+@Composable
+private fun EmptySearchHint(
+    icon: ImageVector,
+    text: String,
+    action: (@Composable () -> Unit)? = null
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(96.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (action != null) {
+                Spacer(Modifier.height(4.dp))
+                action()
+            }
+        }
     }
 }
 
