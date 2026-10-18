@@ -537,6 +537,12 @@ class DictionaryPopupView(
         // stripped at render unless the user trusts the dictionary.
         settings.javaScriptEnabled = true
         settings.textZoom = 100
+        // The renderer's clear color, not the View drawable, is what shows
+        // before the first page paint (and between loadDataWithBaseURL
+        // reloads, e.g. the Anki probe refresh / sentence re-lookups): unset,
+        // Chromium clears WHITE, which flashed over the dark frame while the
+        // page parsed. Same fix the Search tab's ResultWebView applies.
+        setBackgroundColor(palette.background)
         background = roundedBackground(palette.background)
         clipToOutline = true
     }

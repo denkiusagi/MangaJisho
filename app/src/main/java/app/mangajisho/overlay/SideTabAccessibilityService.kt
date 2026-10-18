@@ -1495,12 +1495,27 @@ class SideTabAccessibilityService : AccessibilityService() {
                 AnkiNoteContext(fullQuery = text, sentence = text)
             )
             if (gen != popupAnkiGen || popupResults !== results || states.isEmpty()) return@launch
-            popupAnkiStates = states
-            val refreshed = withContext(Dispatchers.Default) {
-                renderResultsHtml(results, text)
+            // Patch the buttons in place (mjPatchAnki + server-rendered
+            // snippets — the exact mechanism a button tap uses) instead of
+            // re-rendering and `replaceHtml`-ing the whole page: a full reload
+            // blanks the WebView and re-parses the entire page right after the
+            // popup's first paint, which read as the popup flashing/drawing
+            // twice on every show. Patch parity (patched DOM == rebuilt DOM)
+            // is guaranteed by AnkiPhase1Test, so the page ends up identical
+            // to what a rebuild would have produced.
+            val formats = app.ankiManager.settings.value.cardFormats
+            for ((entryIndex, cells) in states) {
+                for (state in cells) {
+                    val format = formats.getOrNull(state.formatIndex) ?: continue
+                    putPopupAnki(
+                        entryIndex,
+                        AnkiButtonRenderer.Button(
+                            state.formatIndex, state, format.name, format.icon,
+                            state.addAnyway
+                        )
+                    )
+                }
             }
-            if (gen != popupAnkiGen || popupResults !== results) return@launch
-            dictionaryPopupView?.replaceHtml(refreshed.html, preserveScroll = true)
         }
     }
 
