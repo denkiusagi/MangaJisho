@@ -473,9 +473,14 @@ fun loadDictionaries() {
             }
             val theme = _pageTheme.value
             val html = withContext(Dispatchers.Default) {
+                val anki = ankiManager.settings.value
                 DuplicateCardPageBuilder.build(
                     record = card.record,
-                    previewFields = ankiManager.settings.value.previewFields,
+                    previewFields = if (anki.previewUseDefault) {
+                        emptyList()
+                    } else {
+                        anki.previewFields
+                    },
                     media = card.media,
                     dark = theme.dark,
                     backgroundHex = theme.backgroundHex,

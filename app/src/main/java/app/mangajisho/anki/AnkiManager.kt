@@ -318,7 +318,14 @@ class AnkiManager(
         } catch (e: Exception) {
             val kind = runCatching { backendFor(settings).second }
                 .getOrDefault(AnkiBackendKind.ANKICONNECT)
-            AnkiConnectionStatus(false, kind, null, e.message ?: e.toString(), false)
+            val message = if (kind == AnkiBackendKind.ANKIDROID) {
+                // A raw provider exception is meaningless to the user; the
+                // overwhelmingly common cause is the missing runtime grant.
+                "AnkiDroid is installed but needs permission"
+            } else {
+                e.message ?: e.toString()
+            }
+            AnkiConnectionStatus(false, kind, null, message, false)
         }
         _status.value = next
         next

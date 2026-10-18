@@ -92,6 +92,13 @@ data class AnkiSettings(
      * the card actually has, under its own label.
      */
     val previewFields: List<AnkiPreviewField> = emptyList(),
+    /**
+     * Toggle for the Preview fields screen: when true the duplicate preview
+     * shows every field the card has ("Use Default") — user rows stay stored
+     * but unused (they are greyed out in the UI, not deleted); when false the
+     * rows in [previewFields] drive the preview.
+     */
+    val previewUseDefault: Boolean = true,
     val cardFormats: List<AnkiCardFormat> = defaultCardFormats()
 ) {
     /**
@@ -168,6 +175,7 @@ data class AnkiSettings(
             preview.put(po)
         }
         o.put("previewFields", preview)
+        o.put("previewUseDefault", previewUseDefault)
         val formats = JSONArray()
         cardFormats.forEach { f ->
             val fo = JSONObject()
@@ -363,6 +371,10 @@ val tags = mutableListOf<String>()
                 fieldTemplate = o.optString("fieldTemplate", ""),
                 availableMarkers = markers,
                 previewFields = previewFields,
+                // Absent key = pre-toggle payload: rows configured means the
+                // user fields were in force, no rows means "all card fields"
+                // (identical to the old empty-list behavior).
+                previewUseDefault = o.optBoolean("previewUseDefault", previewFields.isEmpty()),
                 cardFormats = formats.ifEmpty { defaultCardFormats() }.take(5)
             )
         }

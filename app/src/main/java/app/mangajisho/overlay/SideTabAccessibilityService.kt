@@ -1951,9 +1951,14 @@ class SideTabAccessibilityService : AccessibilityService() {
             }
             val theme = popupPageTheme()
             val html = withContext(Dispatchers.Default) {
+                val anki = app.ankiManager.settings.value
                 DuplicateCardPageBuilder.build(
                     record = card.record,
-                    previewFields = app.ankiManager.settings.value.previewFields,
+                    previewFields = if (anki.previewUseDefault) {
+                        emptyList()
+                    } else {
+                        anki.previewFields
+                    },
                     media = card.media,
                     dark = theme.dark,
                     backgroundHex = theme.backgroundHex,

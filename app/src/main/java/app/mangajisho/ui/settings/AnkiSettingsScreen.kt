@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileOpen
@@ -57,6 +59,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentEnforcement
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,7 +80,9 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -91,11 +96,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -367,9 +378,7 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         )
                     }
                 } else {
-                    PreferenceContentRow(title = "AnkiDroid access") {
-                        AnkiDroidAccessRow()
-                    }
+                    AnkiDroidAccessRow()
                 }
                 PreferenceActionRow {
                     FilledTonalButton(
@@ -863,6 +872,7 @@ private fun PreviewFieldsScreen(
     val rows = settings.previewFields
     // Index of the row whose field picker is open; null when none.
     var picking by remember { mutableStateOf<Int?>(null) }
+    var showClearDialog by remember { mutableStateOf(false) }
 
     // The candidate list comes from the note types the card formats actually
     // use, so it is the user's real collection rather than a guess. Missing
@@ -913,16 +923,58 @@ private fun PreviewFieldsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
         ) {
-            InfoPreferenceRow(
-                "Choose what the duplicate-card preview shows. Each line displays the " +
-                        "first of its Anki fields the card actually has, so one " +
-                        "configuration works across note types. With no lines the " +
-                        "preview shows every field the card has."
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Clear fields: remove every line the user configured.
+                Button(
+                    onClick = { showClearDialog = true },
+                    enabled = rows.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Clear Fields")
+                }
+                // Use Default: toggle between the lines configured below and
+                // every field the card has. When default is in force the
+                // configured lines stay (greyed out), they just don't drive
+                // the preview.
+                Button(
+                    onClick = {
+                        onUpdate(settings.copy(previewUseDefault = !settings.previewUseDefault))
+                    },
+                    enabled = rows.isNotEmpty(),
+                    colors = if (settings.previewUseDefault) {
+                        // Filled (highlight) only while default is in force.
+                        ButtonDefaults.buttonColors()
+                    } else {
+                        ButtonDefaults.outlinedButtonColors()
+                    },
+                    border = if (settings.previewUseDefault) {
+                        null
+                    } else {
+                        ButtonDefaults.outlinedButtonBorder()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Use Default")
+                }
+            }
             PreferenceGroupSpacer()
+            val rowsEnabled = !settings.previewUseDefault
             rows.forEachIndexed { index, row ->
                 PreviewFieldRow(
                     row = row,
+                    enabled = rowsEnabled,
                     onLabelChange = { updateRow(index, row.copy(label = it)) },
                     onRemoveField = { name ->
                         updateRow(index, row.copy(fieldNames = row.fieldNames - name))
@@ -944,19 +996,38 @@ private fun PreviewFieldsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
-            } else {
-                PreferenceActionRow {
-                    FilledTonalButton(
-                        onClick = {
-                            onUpdate(settings.copy(previewFields = emptyList()))
-                        }
-                    ) {
-                        Text("Use all card fields")
-                    }
-                }
             }
             Spacer(Modifier.height(96.dp))
         }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("Clear fields?") },
+            text = {
+                Text(
+                    "Remove all ${rows.size} preview line${if (rows.size == 1) "" else "s"} " +
+                        "and show every field the card has? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearDialog = false
+                        onUpdate(
+                            settings.copy(
+                                previewFields = emptyList(),
+                                previewUseDefault = true
+                            )
+                        )
+                    }
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     val index = picking
@@ -988,12 +1059,19 @@ private fun PreviewFieldsScreen(
 }
 
 /**
- * One configured preview line: its label, the Anki fields feeding it (as
- * removable chips), and a picker button to add more.
+ * One configured preview line: its label in a *filled* text box (delete icon
+ * inside, trailing), the stacked move arrows next to it, and the Anki fields
+ * feeding it as removable chips on a single horizontally scrollable line.
+ *
+ * [enabled] is false when "Use Default" is in force: the row is greyed out
+ * (its stored value keeps previewing nothing) but never deleted, so flipping
+ * the toggle back restores the user's own lines untouched.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PreviewFieldRow(
     row: AnkiPreviewField,
+    enabled: Boolean,
     onLabelChange: (String) -> Unit,
     onRemoveField: (String) -> Unit,
     onPickFields: () -> Unit,
@@ -1006,61 +1084,120 @@ private fun PreviewFieldRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextField(
                 value = row.label,
                 onValueChange = onLabelChange,
                 label = { Text("Label") },
                 singleLine = true,
+                enabled = enabled,
+                trailingIcon = {
+                    IconButton(onClick = onDelete, enabled = enabled) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete line")
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onMoveUp, enabled = canMoveUp) {
-                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
-            }
-            IconButton(onClick = onMoveDown, enabled = canMoveDown) {
-                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Delete line")
+            // Stacked (vertical) arrows instead of side-by-side IconButtons:
+            // one narrow control column instead of a wide button row.
+            CompositionLocalProvider(
+                LocalMinimumInteractiveComponentEnforcement provides false
+            ) {
+                Column {
+                    IconButton(
+                        onClick = onMoveUp,
+                        enabled = enabled && canMoveUp,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.KeyboardArrowUp,
+                            contentDescription = "Move up",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onMoveDown,
+                        enabled = enabled && canMoveDown,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Move down",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.weight(1f)
+        // Chips scroll horizontally; the `+` picker button stays parked at the
+        // right. The scroll viewport fades its content out at the trailing
+        // edge with an alpha (DstIn) blend, so chips dissolve into whatever is
+        // behind them — true transparency, no background-color match needed.
+        if (row.fieldNames.isEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                row.fieldNames.forEach { name ->
-                    FilterChip(
-                        selected = true,
-                        onClick = { onRemoveField(name) },
-                        label = { Text(name, maxLines = 1) },
-                        trailingIcon = {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(FilterChipDefaults.IconSize)
-                            )
-                        }
-                    )
-                }
-                if (row.fieldNames.isEmpty()) {
-                    Text(
-                        "No Anki fields — this line is not shown in the preview",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
+                Text(
+                    "No Anki fields — this line is not shown in the preview",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onPickFields, enabled = enabled) {
+                    Icon(Icons.Filled.Add, contentDescription = "Choose Anki fields")
                 }
             }
-            IconButton(onClick = onPickFields) {
-                Icon(Icons.Filled.Add, contentDescription = "Choose Anki fields")
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(brush = fadeToTransparent, blendMode = BlendMode.DstIn)
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        row.fieldNames.forEach { name ->
+                            FilterChip(
+                                selected = true,
+                                onClick = { onRemoveField(name) },
+                                enabled = enabled,
+                                label = { Text(name, maxLines = 1) },
+                                trailingIcon = {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = onPickFields, enabled = enabled) {
+                    Icon(Icons.Filled.Add, contentDescription = "Choose Anki fields")
+                }
             }
         }
     }
@@ -1163,9 +1300,11 @@ private fun browserSummary(settings: AnkiSettings): String =
         "Swipe right: ${swipeActionLabel(settings.swipeRightAction)}"
 
 private fun previewFieldsSummary(settings: AnkiSettings): String {
+    if (settings.previewUseDefault || settings.previewFields.isEmpty()) {
+        return "All card fields"
+    }
     val rows = settings.previewFields
-    if (rows.isEmpty()) return "All card fields"
-    val lines = "$rows.size line${if (rows.size == 1) "" else "s"}"
+    val lines = "${rows.size} line${if (rows.size == 1) "" else "s"}"
     val inactive = rows.count { !it.isConfigured }
     // Surfaced here because a line with no Anki field silently shows nothing,
     // which otherwise reads as the setting not being applied.
@@ -1770,6 +1909,14 @@ private fun ButtonStyleOption(
         )
     }
 }
+
+/** Alpha ramp for the chip scroll fade: stays fully visible until the last
+ *  ~12% of the viewport, then dissolves to nothing at the right edge. */
+private val fadeToTransparent = Brush.horizontalGradient(
+    0f to Color.Black,
+    0.88f to Color.Black,
+    1f to Color.Transparent
+)
 
 /**
  * Miniature of the WebView button: same plus, same container language, same
@@ -2441,17 +2588,19 @@ private fun probeAnkiDroidAccess(context: Context): AnkiDroidAccessState {
 }
 
 /**
- * AnkiDroid access status + runtime permission request. The flashcard
- * provider needs `READ_WRITE_DATABASE` (runtime-granted on M+) and the user
- * must enable Settings → Advanced → AnkiDroid API inside AnkiDroid itself.
+ * AnkiDroid access (Settings → Anki → Connection): a single menu row whose
+ * subtitle summarizes the current grant state; tapping it opens a popup with
+ * the grant/revoke controls.
  */
 @Composable
 private fun AnkiDroidAccessRow() {
     val context = LocalContext.current
-    var refreshTick by remember { mutableIntStateOf(0) }
+    var showAccessDialog by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    // Re-check after returning from the system "All files access" screen.
-    DisposableEffect(lifecycleOwner) {
+    // Re-probe on resume (returning from the system permission screens) and
+    // after in-dialog grant/revoke actions.
+    var refreshTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, refreshTick) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) refreshTick++
         }
@@ -2461,101 +2610,141 @@ private fun AnkiDroidAccessRow() {
     val access by produceState<AnkiDroidAccessState?>(null, refreshTick) {
         value = withContext(Dispatchers.IO) { probeAnkiDroidAccess(context) }
     }
-    // Render nothing until the (off-thread) probe lands, so a first frame never
-    // flashes "AnkiDroid is not installed".
-    val state = access ?: return
-    val installed = state.installed
-    val granted = state.granted
-    val mediaGranted = state.mediaGranted
-    val safGranted = state.safGranted
+    val state = access
+    NavigationPreferenceRow(
+        title = "AnkiDroid Access",
+        subtitle = "Configure AnkiDroid permissions",
+        onClick = { showAccessDialog = true }
+    )
+    if (showAccessDialog) {
+        if (state != null) {
+            AnkiDroidAccessDialog(
+                state = state,
+                onRefresh = { refreshTick++ },
+                onDismiss = { showAccessDialog = false }
+            )
+        }
+    }
+}
+
+/** Popup with the grant/revoke controls for AnkiDroid access + media. */
+@Composable
+private fun AnkiDroidAccessDialog(
+    state: AnkiDroidAccessState,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {
-        refreshTick++
-    }
+    ) { onRefresh() }
     val treeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) AnkiDroidMediaAccess.setTreeUri(context, uri)
-        refreshTick++
+        onRefresh()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        when {
-            !installed -> Text(
-                "AnkiDroid is not installed — install it, or switch to AnkiConnect.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            granted -> Text(
-                "AnkiDroid access granted.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            else -> {
-                Text(
-                    "AnkiDroid is installed but MangaJisho cannot access it yet.",
+    CompactAlertDialog(
+        onDismissRequest = onDismiss,
+        title = "AnkiDroid Access",
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when {
+                !state.installed -> Text(
+                    "AnkiDroid is not installed — install it, or switch to AnkiConnect.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                FilledTonalButton(
-                    onClick = { launcher.launch(AnkiDroidBackend.READ_WRITE_PERMISSION) }
-                ) {
-                    Text("Grant access")
-                }
-            }
-        }
-        if (installed) {
-            if (mediaGranted) {
-                Text(
-                    "Card images can be read from AnkiDroid's media" +
-                        if (safGranted) " (folder access)." else ".",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (safGranted) {
-                    TextButton(onClick = {
-                        AnkiDroidMediaAccess.clear(context)
-                        refreshTick++
-                    }) {
-                        Text("Forget media folder")
-                    }
-                }
-            } else {
-                Text(
-                    "Allow media access so screenshots on cards created elsewhere " +
-                        "(or in AnkiDroid) load in the Anki tab.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FilledTonalButton(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            AnkiDroidBackend.openMediaAccessSettings(context)
-                        } else {
-                            launcher.launch(AnkiDroidBackend.READ_MEDIA_PERMISSION)
+
+                else -> {
+                    if (state.granted) {
+                        Text(
+                            "AnkiDroid access granted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            "AnkiDroid is installed but MangaJisho cannot access it yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                launcher.launch(AnkiDroidBackend.READ_WRITE_PERMISSION)
+                            }
+                        ) {
+                            Text("Grant access")
                         }
                     }
-                ) {
-                    Text("Allow media access")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    // Media access stays configurable independently of the
+                    // database permission.
+                    if (state.mediaGranted) {
+                        Text(
+                            "Card images can be read from AnkiDroid's media" +
+                                if (state.safGranted) " (folder access)." else ".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        // Revoke: the SAF folder grant is cleared in-app; the
+                        // "All files access" grant can only be turned off in
+                        // the system screen we can open for the user.
+                        if (state.safGranted) {
+                            TextButton(onClick = {
+                                AnkiDroidMediaAccess.clear(context)
+                                onRefresh()
+                            }) {
+                                Text("Revoke folder access")
+                            }
+                        } else {
+                            TextButton(onClick = {
+                                AnkiDroidBackend.openMediaAccessSettings(context)
+                            }) {
+                                Text("Revoke media access")
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Allow media access so screenshots on cards created " +
+                                "elsewhere (or in AnkiDroid) load in the Anki tab.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    AnkiDroidBackend.openMediaAccessSettings(context)
+                                } else {
+                                    launcher.launch(AnkiDroidBackend.READ_MEDIA_PERMISSION)
+                                }
+                            }
+                        ) {
+                            Text("Allow media access")
+                        }
+                        TextButton(onClick = { treeLauncher.launch(null) }) {
+                            Text("Or pick AnkiDroid's folder")
+                        }
+                        Text(
+                            "Picking AnkiDroid's folder needs no special permission — " +
+                                "choose the AnkiDroid folder (or its collection.media).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        "If adds still fail, enable Settings → Advanced → AnkiDroid API " +
+                            "inside AnkiDroid.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                TextButton(onClick = { treeLauncher.launch(null) }) {
-                    Text("Or pick AnkiDroid's folder")
-                }
-                Text(
-                    "Picking AnkiDroid's folder needs no special permission — " +
-                        "choose the AnkiDroid folder (or its collection.media).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
-        Text(
-            "If adds still fail, enable Settings → Advanced → AnkiDroid API inside AnkiDroid.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 

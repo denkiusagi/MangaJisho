@@ -55,7 +55,6 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -160,6 +159,8 @@ import app.mangajisho.ui.settings.widgets.RadioPreferenceRow
 import app.mangajisho.ui.settings.widgets.SwitchPreferenceRow
 import app.mangajisho.ui.settings.widgets.TagStyle
 import app.mangajisho.ui.settings.widgets.secondaryItemAlpha
+import app.mangajisho.ui.theme.MaterialSymbol
+import app.mangajisho.ui.theme.MaterialSymbols
 import kotlin.math.roundToInt
 
 private enum class SettingsCategory(
@@ -1978,9 +1979,8 @@ private fun ModelOptionRow(
             content = { ModelTags(tags, tagModifier) },
             trailing = {
                 IconButton(onClick = onDownload, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        // Material "download" icon (codepoint f090), regular weight.
-                        Icons.Outlined.Download,
+                    MaterialSymbol(
+                        MaterialSymbols.DOWNLOAD,
                         contentDescription = "Download $title",
                     )
                 }

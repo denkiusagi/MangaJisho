@@ -119,6 +119,12 @@ ONNX Runtime (MIT), codeview (MIT), and the OCR model weights (manga-ocr-mobile,
 Baberu OCR, PP-OCRv6 Manga, Hayai OCR — Apache-2.0) are distributed under their
 respective licenses.
 
+The bundled Material Symbols Outlined font
+(app/src/main/res/font/material_symbols_outlined.ttf) is from
+google/material-design-icons (Apache License 2.0, Copyright 2014 The Android
+Open Source Project), instanced at regular weight and subset to the glyphs the
+app uses (currently `download`, U+F090).
+
 
 ===============================================================================
                             FULL LICENSE TEXTS
