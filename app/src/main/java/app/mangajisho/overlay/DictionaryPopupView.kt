@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.material3.ColorScheme
 import app.mangajisho.R
 import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ui.theme.PopupPalette
@@ -53,6 +54,13 @@ class DictionaryPopupView(
     context: Context,
     /** Theme colours for the header, OCR field and selection bar. */
     private val palette: PopupPalette,
+    /**
+     * The host's resolved Material color scheme — the same `appColorScheme`
+     * the settings screens use — handed to the trim slider's real Compose
+     * `RangeSlider` so it renders with the identical default colors. Null
+     * falls back to Compose's own dark scheme (hosts always pass one).
+     */
+    private val scheme: ColorScheme? = null,
     /** Bottom sheets round only their top corners. */
     private val roundTopOnly: Boolean = false,
     /** Floating windows get a dotted bottom-right resize corner. */
@@ -85,6 +93,14 @@ class DictionaryPopupView(
      * -1/+1. The host swaps the displayed sentence and re-anchors the lookup.
      */
     var onSentenceStep: ((delta: Int) -> Unit)? = null
+
+    /**
+     * Fired when the user moves a trim handle in the OCR field: [lead]/[trail]
+     * are the character counts chopped off the displayed unit's start/end.
+     * The host re-derives the lookup and the Anki sentence from the kept
+     * window; the field has already re-rendered its preview.
+     */
+    var onTrimChanged: ((lead: Int, trail: Int) -> Unit)? = null
     /** Fired when an Anki add button is tapped; host runs the add flow. */
     var onAnkiAction: ((entryIndex: Int, formatIndex: Int) -> Unit)? = null
 
@@ -119,6 +135,15 @@ class DictionaryPopupView(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val history = PopupHistory()
 
+    /**
+     * The overlay window's Compose lifecycle. The Material trim slider
+     * composes through it; the owner has to be installed on **this view** —
+     * the window root — because the recomposer factory resolves
+     * `ViewTreeLifecycleOwner` from the root, not from the ComposeView.
+     * [destroy] disposes it, cancelling that recomposer.
+     */
+    private val composeLifecycle = OverlayComposeLifecycle()
+
     /** Thin highlight-coloured outline around the whole window. */
     private var outlineEnabled = outline
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -129,6 +154,14 @@ class DictionaryPopupView(
 
     /** True while the picker bar under the OCR text is shown. */
     private var barVisible = true
+
+    /** True while the two-handle trim slider under the picker bar is shown. */
+    private var trimVisible = false
+
+    /** True while the trim feature is on (row + its header toggle exist). */
+    private var trimFeatureEnabled = false
+
+    private lateinit var trimButton: ImageView
 
     /** True while the dictionary WebView is hidden (only the OCR field shows). */
     private var collapsed = false
@@ -158,6 +191,12 @@ class DictionaryPopupView(
         background = roundedBackground(palette.background)
         clipToOutline = true
 
+        // The trim slider composes in this window; without an Activity decor
+        // the view tree has no lifecycle owner, so supply one on the root
+        // before the window can attach anything (see [composeLifecycle]).
+        composeLifecycle.installOn(this)
+        composeLifecycle.activate()
+
         content.orientation = LinearLayout.VERTICAL
         val header = buildHeader()
         content.addView(
@@ -168,7 +207,7 @@ class DictionaryPopupView(
             )
         )
 
-        ocrSelectionView = OcrSelectionView(context, palette).apply {
+        ocrSelectionView = OcrSelectionView(context, palette, scheme).apply {
             // Qualify the outer property: unqualified `onAnchorChanged` here would
             // resolve to this OcrSelectionView's own property and recurse forever.
             onAnchorChanged = { index ->
@@ -176,6 +215,9 @@ class DictionaryPopupView(
             }
             onSentenceStep = { delta ->
                 this@DictionaryPopupView.onSentenceStep?.invoke(delta)
+            }
+            onTrimChanged = { lead, trail ->
+                this@DictionaryPopupView.onTrimChanged?.invoke(lead, trail)
             }
             onTextEdited = { text ->
                 this@DictionaryPopupView.onTextEdited?.invoke(text)
@@ -219,7 +261,7 @@ class DictionaryPopupView(
     /** Height of the popup when the dictionary WebView is hidden. */
     fun collapsedHeightPx(): Int =
         dp(HEADER_SIZE) +
-            dp(if (barVisible) OcrSelectionView.HEIGHT_DP else OcrSelectionView.HEIGHT_NO_BAR_DP)
+            dp(OcrSelectionView.heightDpFor(barVisible, trimVisible))
 
     /** Hides/shows the dictionary WebView; the grabber is highlighted when hidden. */
     fun setCollapsed(value: Boolean) {
@@ -313,13 +355,61 @@ class DictionaryPopupView(
     fun setSelectionBarVisible(visible: Boolean) {
         barVisible = visible
         ocrSelectionView.setSelectionBarVisible(visible)
-        val params = ocrSelectionView.layoutParams
-        if (params != null) {
-            params.height = dp(
-                if (visible) OcrSelectionView.HEIGHT_DP else OcrSelectionView.HEIGHT_NO_BAR_DP
-            )
-            ocrSelectionView.layoutParams = params
+        updateOcrFieldHeight()
+    }
+
+    /**
+     * Shows or hides the two-handle trim slider under the picker bar, growing
+     * or shrinking the field to fit it. The quick per-popup toggle (the header
+     * button) and the at-start setting both go through this.
+     */
+    fun setTrimSliderVisible(visible: Boolean) {
+        if (visible && !trimFeatureEnabled) return
+        trimVisible = visible
+        ocrSelectionView.setTrimSliderVisible(visible)
+        updateOcrFieldHeight()
+        applyTrimButtonState()
+    }
+
+    /**
+     * Enables the trim feature for this popup: when [enabled] the header keeps
+     * its quick show/hide button (left of the kana toggle) and the slider row
+     * starts [shownAtStart]; when disabled both the row and the button are
+     * gone for the popup's lifetime. Read once per popup from Settings →
+     * Popup dictionary.
+     */
+    fun setTrimFeatureEnabled(enabled: Boolean, shownAtStart: Boolean) {
+        trimFeatureEnabled = enabled
+        trimButton.visibility = if (enabled) View.VISIBLE else View.GONE
+        updateHeaderButtonSpacing()
+        setTrimSliderVisible(enabled && shownAtStart)
+    }
+
+    /** Tints the trim show/hide button for the row's current visibility. */
+    private fun applyTrimButtonState() {
+        if (trimButton.visibility != View.VISIBLE) return
+        trimButton.setColorFilter(if (trimVisible) palette.confirm else palette.hint)
+        trimButton.contentDescription =
+            if (trimVisible) "Hide trim slider" else "Show trim slider"
+    }
+
+    /**
+     * Moves the kana toggle over by one header slot while the trim button
+     * shares the right-hand side; resetting the spacing is what keeps the two
+     * right-edge buttons — and the close button at the edge — from overlapping.
+     */
+    private fun updateHeaderButtonSpacing() {
+        (furiganaButton.layoutParams as? FrameLayout.LayoutParams)?.let {
+            it.marginEnd = dp(HEADER_SIZE * if (trimFeatureEnabled) 2 else 1)
+            furiganaButton.layoutParams = it
         }
+    }
+
+    /** Sizes the OCR field for the current picker-bar/trim-slider visibility. */
+    private fun updateOcrFieldHeight() {
+        val params = ocrSelectionView.layoutParams ?: return
+        params.height = dp(OcrSelectionView.heightDpFor(barVisible, trimVisible))
+        ocrSelectionView.layoutParams = params
     }
 
     /**
@@ -375,6 +465,35 @@ class DictionaryPopupView(
                 Gravity.END or Gravity.CENTER_VERTICAL
             ).apply { marginEnd = dp(HEADER_SIZE) }
         )
+
+        // The trim slider's quick show/hide button, left of the kana toggle;
+        // enabled per popup by [setTrimFeatureEnabled] from the settings.
+        // One slot from the close button; the kana toggle gets pushed left
+        // over this slot only while the feature is enabled (see
+        // [updateHeaderButtonSpacing]).
+        trimButton = ImageView(context).apply {
+            setImageResource(R.drawable.ic_tune_24)
+            setColorFilter(palette.hint)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = circularRipple()
+            contentDescription = "Show trim slider"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                // The row is the toggle's own state: read it back after the
+                // flip, like the kana toggle does.
+                setTrimSliderVisible(!trimVisible)
+            }
+        }
+        row.addView(
+            trimButton,
+            FrameLayout.LayoutParams(
+                dp(HEADER_SIZE),
+                dp(HEADER_SIZE),
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply { marginEnd = dp(HEADER_SIZE) }
+        )
+        trimButton.visibility = View.GONE
 
         val close = ImageView(context).apply {
             setImageResource(R.drawable.ic_close_rounded_24)
@@ -627,6 +746,10 @@ class DictionaryPopupView(
     }
 
     fun destroy() {
+        // Compose first: the trim slider's recomposer is rooted at the popup's
+        // overlay-window lifecycle owner; cancelling it before the WebView
+        // teardown keeps the destroy order deterministic.
+        composeLifecycle.dispose()
         try {
             webView.stopLoading()
             webView.loadUrl("about:blank")

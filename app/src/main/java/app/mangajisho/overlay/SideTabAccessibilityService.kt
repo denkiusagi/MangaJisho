@@ -266,6 +266,17 @@ class SideTabAccessibilityService : AccessibilityService() {
     private var popupSentenceIndex = 0
 
     /**
+     * Characters the user chopped off the displayed sentence's start
+     * ([popupTrimLead]) and end ([popupTrimTrail]) with the popup's trim
+     * slider, in the current sentence's own coordinates. Both reset to 0 on
+     * every passage/sentence change, so they always describe the sentence
+     * [popupSentenceIndex] shows; the lookup and the Anki `{sentence}` data
+     * are scoped to the kept window.
+     */
+    private var popupTrimLead = 0
+    private var popupTrimTrail = 0
+
+    /**
      * The full OCR'd block (balloon) the current lookup came from, for the
      * Anki `{ocr-text}` marker — the whole unit, of which `{sentence}` is one
      * sentence. Empty when there is no block structure.
@@ -1634,6 +1645,10 @@ class SideTabAccessibilityService : AccessibilityService() {
         // what shows (and what `{sentence}` receives), chevrons navigate.
         popupSentences = SentenceSplitter.split(sentence.plain)
         popupSentenceIndex = SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
+        // A fresh popup starts untrimmed: the slider's window belongs to the
+        // sentence it was set on and never outlives it.
+        popupTrimLead = 0
+        popupTrimTrail = 0
         // Same teardown wiped the Anki `{sentenceWithFurigana}` payload, which
         // `buildResultsHtml` had stored just before this call. Recompute it from
         // the restored passage so the two never disagree — scoped to the
@@ -1701,6 +1716,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         val view = DictionaryPopupView(
             this,
             popupPalette(theme.scheme),
+            theme.scheme,
             roundTopOnly = style == POPUP_STYLE_BOTTOM_SHEET,
             resizable = style != POPUP_STYLE_BOTTOM_SHEET,
             outline = app.appearanceManager.state.value.dictionaryOutline
@@ -1712,9 +1728,14 @@ class SideTabAccessibilityService : AccessibilityService() {
         view.setSelectionBarVisible(
             preferences.getBoolean(KEY_POPUP_SHOW_BAR, true)
         )
+        view.setTrimFeatureEnabled(
+            preferences.getBoolean(KEY_POPUP_SHOW_TRIM, false),
+            preferences.getBoolean(KEY_POPUP_TRIM_SHOWN_AT_START, true)
+        )
         view.showOcrWord(plainAnchor, page.matchedLength)
         view.onAnchorChanged = { scheduleLookup(currentPopupAnchor()) }
         view.onSentenceStep = { delta -> stepPopupSentence(delta) }
+        view.onTrimChanged = { lead, trail -> handlePopupTrim(lead, trail) }
         view.onTextEdited = { newText -> scheduleEditedLookup(newText) }
         view.onEditModeChanged = { editing -> setPopupEditMode(editing) }
         view.onClose = { dismissDictionaryPopup() }
@@ -2084,13 +2105,24 @@ class SideTabAccessibilityService : AccessibilityService() {
         val index = SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
         val range = popupSentences.getOrNull(index)
         popupSentenceIndex = index
-        val end = (range?.last ?: popupPlainSentence.length - 1) + 1
-        val remainder = popupPlainSentence.substring(plainAnchor, end.coerceAtMost(popupPlainSentence.length))
+        val sentenceStart = range?.first ?: 0
+        val sentenceEnd = ((range?.last ?: popupPlainSentence.length - 1) + 1)
+            .coerceAtMost(popupPlainSentence.length)
+        // The trim slider's window — characters the user chopped off the
+        // current sentence's ends — narrows the read unit for both the lookup
+        // and the Anki `{sentence}` data. It always belongs to the sentence
+        // the popup shows (it resets on every sentence/passage change).
+        val start = (sentenceStart + popupTrimLead).coerceAtMost(sentenceEnd)
+        val end = (sentenceEnd - popupTrimTrail).coerceAtLeast(start)
+        val remainder = popupPlainSentence.substring(
+            plainAnchor.coerceIn(start, (end - 1).coerceAtLeast(start)),
+            end
+        )
         if (remainder.isBlank()) return
-        val sentenceText = range?.let { popupPlainSentence.substring(it) } ?: popupPlainSentence
+        val sentenceText = popupPlainSentence.substring(start, end)
         val furigana = popupFurigana
-        val sentenceFurigana = if (furigana?.hasFurigana == true && range != null) {
-            FuriganaSentence.slice(furigana, range.first, range.last + 1).annotated
+        val sentenceFurigana = if (furigana?.hasFurigana == true) {
+            FuriganaSentence.slice(furigana, start, end).annotated
         } else {
             ""
         }
@@ -2115,6 +2147,31 @@ class SideTabAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Applies the popup trim slider's window — [lead]/[trail] characters
+     * chopped off the displayed sentence's start/end, in the sentence's own
+     * coordinates — and re-anchors the lookup. The view has already
+     * re-rendered its preview and kept the picked word when it survived; an
+     * anchor that was chopped away (or none) re-anchors on the first
+     * word-worthy character of the kept text.
+     */
+    private fun handlePopupTrim(lead: Int, trail: Int) {
+        val range = popupSentences.getOrNull(popupSentenceIndex)
+        val unitLen = range?.let { it.last - it.first + 1 } ?: popupPlainSentence.length
+        popupTrimLead = lead.coerceIn(0, unitLen)
+        popupTrimTrail = trail.coerceIn(0, unitLen - popupTrimLead)
+        val start = (range?.first ?: 0) + popupTrimLead
+        val end = (((range?.last ?: (popupPlainSentence.length - 1)) + 1) - popupTrimTrail)
+            .coerceAtMost(popupPlainSentence.length)
+        val anchor = currentPopupAnchor()
+        if (anchor in start until end.coerceAtLeast(start + 1)) {
+            scheduleLookup(anchor)
+        } else {
+            val trimmed = popupPlainSentence.substring(start, end.coerceAtLeast(start + 1))
+            scheduleLookup(start + JapaneseText.firstJapaneseIndex(trimmed))
+        }
+    }
+
+    /**
      * Steps the popup's sentence unit ([delta] -1/+1): swaps the displayed
      * sentence slice and re-anchors the lookup at the new sentence's first
      * word-worthy character. No-op at either end.
@@ -2125,6 +2182,9 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (index < 0 || index >= popupSentences.size) return
         val passage = popupFurigana ?: FuriganaSentence.plain(popupPlainSentence)
         popupSentenceIndex = index
+        // The trim window belongs to the sentence it was set on.
+        popupTrimLead = 0
+        popupTrimTrail = 0
         applyPopupSentenceView(view, index, passage)
         val range = popupSentences[index]
         val start = JapaneseText.firstJapaneseIndex(
@@ -2178,7 +2238,9 @@ class SideTabAccessibilityService : AccessibilityService() {
             FuriganaCleanup.stripAnnotations(text, app.ocrEngineManager.furiganaBrackets())
         // The edited text is the passage now: re-derive its sentence units
         // (it may still hold several sentences), and put the anchored one in
-        // the field.
+        // the field. The trim window is gone with the text it trimmed.
+        popupTrimLead = 0
+        popupTrimTrail = 0
         popupSentences = SentenceSplitter.split(popupPlainSentence)
         popupBlockText = popupPlainSentence
         val anchor = JapaneseText.firstJapaneseIndex(popupPlainSentence)
@@ -2829,6 +2891,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupPlainSentence = ""
         popupSentences = emptyList()
         popupSentenceIndex = 0
+        popupTrimLead = 0
+        popupTrimTrail = 0
         popupBlockText = ""
         popupSentenceFurigana = ""
         popupHiddenForScreenshot = false
@@ -3581,6 +3645,20 @@ class SideTabAccessibilityService : AccessibilityService() {
         const val KEY_SIDE_TAB_SHAPE = "side_tab_shape"
         const val KEY_POPUP_STYLE = "popup_style"
         const val KEY_POPUP_SHOW_BAR = "popup_show_selection_bar"
+        /**
+         * When true, the popup's OCR field also shows the two-handle trim
+         * slider: each notch chops a character off the start or the end of
+         * the displayed sentence, for cutting out stray leading/trailing
+         * artefacts the OCR picked up. Off by default — the field is compact
+         * enough without it for passages that OCR cleanly.
+         */
+        const val KEY_POPUP_SHOW_TRIM = "popup_show_trim_slider"
+        /**
+         * With the trim feature on: whether a fresh popup opens with the
+         * slider row visible. Alternative is hidden-until-toggled — the
+         * sliders button left of the kana toggle shows it for that popup.
+         */
+        const val KEY_POPUP_TRIM_SHOWN_AT_START = "popup_trim_shown_at_start"
         /**
          * When true, capturing a screenshot for an Anki add closes the popup
          * outright instead of hiding it (and restoring it after the add).

@@ -1200,6 +1200,14 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
     var showSelectionBar by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, true))
     }
+    var showTrimSlider by remember {
+        mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_TRIM, false))
+    }
+    var trimShownAtStart by remember {
+        mutableStateOf(
+            prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_TRIM_SHOWN_AT_START, true)
+        )
+    }
     var dragHide by remember {
         mutableStateOf(prefs.getBoolean(SideTabAccessibilityService.KEY_POPUP_DRAG_HIDE, true))
     }
@@ -1325,6 +1333,36 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     showSelectionBar = enabled
                     prefs.edit()
                         .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_BAR, enabled)
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Trim slider",
+                subtitle = "Two-handle slider under the text; each notch chops a character " +
+                    "off the start or end of the recognised sentence, for cutting out " +
+                    "stray leading or trailing characters",
+                checked = showTrimSlider,
+                onCheckedChange = { enabled ->
+                    showTrimSlider = enabled
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_SHOW_TRIM, enabled)
+                        .apply()
+                }
+            )
+            SwitchPreferenceRow(
+                title = "Show slider at start",
+                subtitle = "The popup opens with the trim slider visible. When off, the popup " +
+                    "opens without it and the sliders button next to the kana toggle " +
+                    "shows it for that popup.",
+                checked = trimShownAtStart,
+                enabled = showTrimSlider,
+                onCheckedChange = { enabled ->
+                    trimShownAtStart = enabled
+                    prefs.edit()
+                        .putBoolean(
+                            SideTabAccessibilityService.KEY_POPUP_TRIM_SHOWN_AT_START,
+                            enabled
+                        )
                         .apply()
                 }
             )

@@ -26,9 +26,13 @@ import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.platform.ComposeView
 import app.mangajisho.R
 import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ui.theme.PopupPalette
+import kotlin.math.abs
 
 /**
  * Interactive OCR text field for the dictionary popup, modelled on how Yomitan
@@ -50,12 +54,25 @@ import app.mangajisho.ui.theme.PopupPalette
  * viewport, a bar x maps 1:1 to the character shown directly above it (the
  * current horizontal scroll offset is added when resolving the character).
  *
+ * An optional two-handle trim slider (see [setTrimSliderVisible]) sits under
+ * the picker bar: each notch chops a character off the start or the end of
+ * the displayed unit, re-rendering the preview live and re-anchoring the
+ * lookup through [onTrimChanged] — the quick way to cut a stray artefact the
+ * OCR picked up at either edge of the sentence.
+ *
  * Long-pressing the text enters edit mode (an inline [EditText] with save/
  * cancel); saving reports the new string through [onTextEdited].
  */
 class OcrSelectionView(
     context: Context,
     private val palette: PopupPalette,
+    /**
+     * The host's resolved Material color scheme — the same one the settings
+     * screens theme their sliders with, so the real M3 trim RangeSlider picks
+     * identical default colors. Null keeps Compose's fallback (unused in the
+     * app; hosts always have a theme).
+     */
+    private val scheme: ColorScheme? = null,
 ) : FrameLayout(context) {
 
     /**
@@ -89,11 +106,21 @@ class OcrSelectionView(
      */
     var onSentenceStep: ((delta: Int) -> Unit)? = null
 
+    /**
+     * Fired when the user moves a trim handle: [lead] is the number of
+     * characters chopped off the start of the displayed unit, [trail] the
+     * number chopped off its end — both in the unit's own plain coordinates.
+     * The view has already re-rendered the preview; the host re-derives the
+     * lookup (and the Anki sentence) from the kept window.
+     */
+    var onTrimChanged: ((lead: Int, trail: Int) -> Unit)? = null
+
     private val box: LinearLayout
     private val textRow: LinearLayout
     private val scrollView: HorizontalScrollView
     private val textView: TextView
     private val bar: TextSelectionBar
+    private val trimSlider: ComposeView
     private val sentenceNav: LinearLayout
     private lateinit var prevSentenceButton: TextView
     private lateinit var nextSentenceButton: TextView
@@ -105,8 +132,42 @@ class OcrSelectionView(
     /** Bare main text; identical to [fullText] when there is no furigana. */
     private var plainText: String = ""
 
-    /** Both forms of the current passage, or null when nothing was annotated. */
+    /** Both forms of the currently displayed text, or null when none. */
     private var furigana: FuriganaSentence? = null
+
+    /**
+     * The displayed **unit** — the passage or sentence slice the host last
+     * gave via [setText]/[setPlainText]/[showSentenceSlice] — in both of its
+     * forms. The trim slider carves the display out of this; it is kept
+     * whole so every tick re-slices the original rather than a slice of a
+     * slice.
+     */
+    private var unitFurigana: FuriganaSentence? = null
+
+    /** Bare main text of [unitFurigana], or of the plain text given. */
+    private var unitPlain: String = ""
+
+    /**
+     * Where the unit starts inside the host's plain passage — the sentence
+     * slice's offset ([showSentenceSlice]), 0 for a whole passage.
+     */
+    private var unitOffset = 0
+
+    /** Characters chopped off the unit's start (the slider's left handle). */
+    private var trimLead = 0
+
+    /** Characters chopped off the unit's end (the slider's right handle). */
+    private var trimTrail = 0
+
+    /**
+     * Snapshot state the trim RangeSlider composable reads — mirrors
+     * [unitPlain]/[trimLead]/[trimTrail], written from [updateTrimSlider] on
+     * every display rebuild, so the composition survives the popup's
+     * detach/re-attach screenshot cycles and its state stays view-owned.
+     */
+    private val trimCountState = mutableIntStateOf(0)
+    private val trimLeadState = mutableIntStateOf(0)
+    private val trimTrailState = mutableIntStateOf(0)
 
     /** Whether [fullText] currently shows the readings. */
     private var furiganaShown = false
@@ -115,8 +176,9 @@ class OcrSelectionView(
      * Where the displayed text starts inside the host's plain passage: the
      * field can show one sentence of a longer block (the popup's sentence
      * unit), and the anchor the dictionary engine is queried from is a
-     * position in the whole passage. 0 when the whole passage is displayed —
-     * which is every configuration except an active sentence slice.
+     * position in the whole passage. Moves with the trim window so the
+     * anchors this view reports stay passage coordinates — 0 when the whole
+     * passage is displayed untrimmed.
      */
     private var plainOffset = 0
 
@@ -161,6 +223,23 @@ class OcrSelectionView(
         // by adding the scroll offset, the same space text taps already use.
         bar = TextSelectionBar(context, palette.boxStroke, palette.accent).apply {
             onAnchorPick = { x -> pickAnchor(x + scrollView.scrollX) }
+        }
+
+        // The trim slider: the real Material3 RangeSlider — the exact control
+        // and style the settings screens' sliders render with — themed by the
+        // host's color scheme. Its compose lifecycle comes from the popup
+        // window's owner (see DictionaryPopupView); its state is the snapshot
+        // state above, which mirrors this view's own trim fields.
+        trimSlider = ComposeView(context).apply {
+            setContent {
+                PopupTrimSlider(
+                    scheme = scheme,
+                    count = trimCountState.intValue,
+                    lead = trimLeadState.intValue,
+                    trail = trimTrailState.intValue,
+                    onTrim = { lead, trail -> onTrimTicked(lead, trail) },
+                )
+            }
         }
 
         // Sentence chevrons (‹ ›), stacked at the trailing edge of the text row
@@ -214,6 +293,13 @@ class OcrSelectionView(
                 dp(BAR_ROW_DP)
             )
         )
+        box.addView(
+            trimSlider,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(TRIM_ROW_DP)
+            )
+        )
         addView(box, boxLayoutParams())
 
         editContainer = buildEditContainer()
@@ -246,8 +332,9 @@ class OcrSelectionView(
     /**
      * The picked word start in the **host passage's** plain coordinates — the
      * position the dictionary engine has to be queried from. The displayed
-     * sentence's offset ([showSentenceSlice]) is added to the slice-local
-     * anchor, skipping readings when they are on screen.
+     * text's offset inside the passage — the sentence slice's offset
+     * ([showSentenceSlice]) plus the trim window's start — is added to the
+     * display-local anchor, skipping readings when they are on screen.
      */
     fun plainAnchor(): Int =
         if (plainAnchorIndex < 0) -1 else plainOffset + plainAnchorIndex
@@ -268,18 +355,10 @@ class OcrSelectionView(
      * popup's toggle never writes the Settings preference.
      */
     fun setFuriganaShown(shown: Boolean): Boolean {
-        val sentence = furigana?.takeIf { it.hasFurigana } ?: return false
-        val next = shown
-        if (next == furiganaShown) return false
-        furiganaShown = next
-        val keepAnchor = plainAnchorIndex
-        val keepMatch = plainMatchLength
-        fullText = sentence.text(next)
-        anchorIndex = -1
-        plainAnchorIndex = -1
-        plainMatchLength = 0
-        renderText()
-        if (keepAnchor >= 0) showWord(keepAnchor, keepMatch)
+        if (unitFurigana?.hasFurigana != true) return false
+        if (shown == furiganaShown) return false
+        furiganaShown = shown
+        reRenderKeepingAnchor(resetScroll = false)
         onFuriganaStateChanged?.invoke()
         return true
     }
@@ -290,16 +369,34 @@ class OcrSelectionView(
     }
 
     /**
+     * Shows or hides the two-handle trim slider under the picker bar. Hiding
+     * drops the trim window with it — an interactive correction the user can
+     * no longer see or move must not keep silently scoping the lookups.
+     */
+    fun setTrimSliderVisible(visible: Boolean) {
+        trimSlider.visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible) {
+            updateTrimSlider()
+        } else if (trimLead != 0 || trimTrail != 0) {
+            trimLead = 0
+            trimTrail = 0
+            reRenderKeepingAnchor(resetScroll = false)
+            onTrimChanged?.invoke(0, 0)
+        }
+    }
+
+    /**
      * Replaces the displayed text with a passage that carries furigana in both
      * forms, clears the highlight and scrolls to the start.
      */
     fun setText(sentence: FuriganaSentence, showFurigana: Boolean) {
         val next = showFurigana && sentence.hasFurigana
-        furigana = sentence
+        unitFurigana = sentence
+        unitPlain = sentence.plain
+        unitOffset = 0
+        trimLead = 0
+        trimTrail = 0
         furiganaShown = next
-        plainOffset = 0
-        fullText = sentence.text(next)
-        plainText = sentence.plain
         sentenceNav.visibility = View.GONE
         resetSelection()
         onFuriganaStateChanged?.invoke()
@@ -307,11 +404,12 @@ class OcrSelectionView(
 
     /** Replaces the displayed text with plain text (no furigana available). */
     fun setPlainText(text: String) {
-        furigana = null
+        unitFurigana = null
+        unitPlain = text
+        unitOffset = 0
+        trimLead = 0
+        trimTrail = 0
         furiganaShown = false
-        plainOffset = 0
-        fullText = text
-        plainText = text
         sentenceNav.visibility = View.GONE
         resetSelection()
         onFuriganaStateChanged?.invoke()
@@ -319,8 +417,7 @@ class OcrSelectionView(
 
     /**
      * Shows one sentence of the passage the host is holding — the popup's
-     * sentence unit. [slice] carries that sentence in both of its forms with
-     * slice-local maps; [plainOffsetInPassage] is where it starts in the
+     * sentence unit. [plainOffsetInPassage] is where it starts in the
      * host's plain text, so anchors this view reports are passage coordinates.
      *
      * The chevrons appear only when the passage has a sentence on that side;
@@ -334,11 +431,12 @@ class OcrSelectionView(
         canNext: Boolean,
         showFurigana: Boolean
     ) {
-        plainOffset = plainOffsetInPassage.coerceAtLeast(0)
-        furigana = slice
+        unitOffset = plainOffsetInPassage.coerceAtLeast(0)
+        unitFurigana = slice
+        unitPlain = slice.plain
+        trimLead = 0
+        trimTrail = 0
         furiganaShown = showFurigana && slice.hasFurigana
-        fullText = slice.text(furiganaShown)
-        plainText = slice.plain
         resetSelection()
         prevSentenceButton.visibility = if (canPrev) View.VISIBLE else View.GONE
         nextSentenceButton.visibility = if (canNext) View.VISIBLE else View.GONE
@@ -348,6 +446,7 @@ class OcrSelectionView(
 
     private fun resetSelection() {
         cancelEdit()
+        rebuildDisplay()
         anchorIndex = -1
         plainAnchorIndex = -1
         plainMatchLength = 0
@@ -357,6 +456,78 @@ class OcrSelectionView(
             scrollView.scrollTo(0, 0)
             updateBarSelection()
         }
+    }
+
+    /**
+     * Rebuilds the display strings from the unit + trim window: the display is
+     * the unit's `[trimLead, length - trimTrail)` slice in both forms, and
+     * [plainOffset] moves with the window so the anchors this view reports
+     * stay in the host passage's coordinates.
+     */
+    private fun rebuildDisplay() {
+        val unit = unitFurigana
+        val unitLen = unit?.plain?.length ?: unitPlain.length
+        val start = trimLead.coerceIn(0, unitLen)
+        val end = (unitLen - trimTrail).coerceIn(start, unitLen)
+        furigana = when {
+            unit == null -> null
+            start == 0 && end == unitLen -> unit
+            else -> FuriganaSentence.slice(unit, start, end)
+        }
+        plainText = furigana?.plain ?: unitPlain.substring(start, end)
+        plainOffset = unitOffset + start
+        fullText = furigana?.text(furiganaShown) ?: plainText
+        updateTrimSlider()
+    }
+
+    /**
+     * Re-renders after the trim window or the furigana visibility changed,
+     * keeping the picked word when it is still inside the displayed text
+     * (translated through the passage coordinates) and clearing it when it
+     * was chopped away — the host re-anchors that case.
+     */
+    private fun reRenderKeepingAnchor(resetScroll: Boolean) {
+        val passageAnchor = if (plainAnchorIndex < 0) -1 else plainOffset + plainAnchorIndex
+        val keepMatch = plainMatchLength
+        rebuildDisplay()
+        var kept = false
+        if (passageAnchor >= 0) {
+            val local = passageAnchor - plainOffset
+            if (local in 0 until plainText.length) {
+                plainAnchorIndex = local
+                anchorIndex = displayedAnchorOf(local)
+                plainMatchLength = keepMatch
+                kept = true
+            }
+        }
+        if (!kept) {
+            anchorIndex = -1
+            plainAnchorIndex = -1
+            plainMatchLength = 0
+        }
+        renderText()
+        if (!kept) bar.clearSelection()
+        if (resetScroll) {
+            scrollView.post {
+                scrollView.scrollTo(0, 0)
+                updateBarSelection()
+            }
+        }
+    }
+
+    /** A trim tick: adopt the new window, re-render the preview, tell the host. */
+    private fun onTrimTicked(lead: Int, trail: Int) {
+        if (lead == trimLead && trail == trimTrail) return
+        trimLead = lead
+        trimTrail = trail
+        reRenderKeepingAnchor(resetScroll = true)
+        onTrimChanged?.invoke(lead, trail)
+    }
+
+    private fun updateTrimSlider() {
+        trimCountState.intValue = unitPlain.length
+        trimLeadState.intValue = trimLead
+        trimTrailState.intValue = trimTrail
     }
 
     /**
@@ -659,15 +830,20 @@ class OcrSelectionView(
         }
 
     /**
-     * Edit-mode container params: slimmer vertical margins so the taller
-     * action row (40dp touch targets) still fits the host's fixed height.
+     * Edit-mode container params: a fixed height (its own two rows) anchored
+     * to the top, so a trim slider growing the field below leaves plain
+     * background instead of stretching the editor's rounded box over empty
+     * space.
      */
     private fun editLayoutParams(): LayoutParams =
-        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+        LayoutParams(
+            LayoutParams.MATCH_PARENT,
+            dp(EDIT_TEXT_ROW_DP + EDIT_ACTION_ROW_DP + EDIT_MARGIN_V * 2)
+        ).apply {
             leftMargin = dp(BOX_MARGIN)
             rightMargin = dp(BOX_MARGIN)
             topMargin = dp(EDIT_MARGIN_V)
-            bottomMargin = dp(EDIT_MARGIN_V)
+            gravity = Gravity.TOP
         }
 
     private fun boxBackground(): GradientDrawable = GradientDrawable().apply {
@@ -707,17 +883,33 @@ class OcrSelectionView(
     private fun dpF(value: Int): Float = value * resources.displayMetrics.density
 
     companion object {
-        /** Total height of the view; the host adds it at this height. */
+        /** Total height with the picker bar shown and nothing trimmed; the host adds it at this height. */
         const val HEIGHT_DP = 84
 
         /** Height when the picker bar is hidden (text row + box margins). */
         const val HEIGHT_NO_BAR_DP = 56
+
+        /**
+         * Field height in dp for the given picker-bar/trim-slider visibility —
+         * the text row plus box margins, plus a row for each visible control.
+         */
+        fun heightDpFor(barVisible: Boolean, trimVisible: Boolean): Int =
+            HEIGHT_NO_BAR_DP +
+                (if (barVisible) BAR_ROW_DP else 0) +
+                (if (trimVisible) TRIM_ROW_DP else 0)
 
         private const val BOX_MARGIN = 6
         private const val EDIT_MARGIN_V = 2
         private const val BOX_PAD_H = 12
         private const val TEXT_ROW_DP = 44
         private const val BAR_ROW_DP = 28
+
+        /**
+         * Row height of the trim slider — the real Material3 RangeSlider's
+         * minimum interactive size (its pill track is 16dp, its tall handle
+         * ~42dp, both centred inside).
+         */
+        private const val TRIM_ROW_DP = 48
         private const val EDIT_TEXT_ROW_DP = 40
         private const val EDIT_ACTION_ROW_DP = 40
         private const val ACTION_SIZE_DP = 40
@@ -835,4 +1027,24 @@ private class TextSelectionBar(
         const val TRACK_Y_DP = 9f
         const val HANDLE_RADIUS_DP = 3f
     }
+}
+
+/**
+ * Pure math for the trim slider — the clamps that keep at least one character
+ * between the two handles. The x↔char mapping and its snapping are the real
+ * Material3 RangeSlider's (`steps = count - 1` over `0..count`); only the
+ * collapse rule is the app's.
+ */
+object TextTrimSliderMath {
+
+    /**
+     * The left handle's position (characters chopped off the start), clamped
+     * so the kept window always holds at least one character.
+     */
+    fun clampLead(lead: Int, trail: Int, count: Int): Int =
+        lead.coerceIn(0, (count - trail - 1).coerceAtLeast(0))
+
+    /** The right handle's position (characters chopped off the end), same rule. */
+    fun clampTrail(lead: Int, trail: Int, count: Int): Int =
+        trail.coerceIn(0, (count - lead - 1).coerceAtLeast(0))
 }
