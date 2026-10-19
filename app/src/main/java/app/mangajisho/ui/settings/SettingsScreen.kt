@@ -145,6 +145,8 @@ import app.mangajisho.source.MangaSourceInfo
 import app.mangajisho.overlay.SideTabView
 import app.mangajisho.ui.AnimatedScreenContent
 import app.mangajisho.ui.ScreenHeader
+import app.mangajisho.ui.TwoPanelBox
+import app.mangajisho.ui.rememberIsTabletUi
 import app.mangajisho.ui.settings.widgets.BasePreferenceRow
 import app.mangajisho.ui.settings.widgets.CompactAlertDialog
 import app.mangajisho.ui.settings.widgets.InfoPreferenceRow
@@ -180,7 +182,7 @@ private enum class SettingsCategory(
         Icons.Filled.Book
     ),
     POPUP(
-        "Popup dictionary",
+        "Popup Dictionary",
         "How OCR results are shown",
         Icons.Filled.PictureInPicture
     ),
@@ -190,7 +192,7 @@ private enum class SettingsCategory(
         Icons.Filled.DocumentScanner
     ),
     OVERLAY(
-        "OCR overlay",
+        "OCR Overlay",
         "Side tab handle and screen selection",
         Icons.Filled.Layers
     ),
@@ -232,12 +234,6 @@ private const val TAB_SIZE_MAX_DP = 64f
 /** [SettingsCategory] name for the Settings → Dictionaries deep link. */
 const val SETTINGS_DICTIONARIES_CATEGORY = "DICTIONARIES"
 
-/** Audio-timeout slider bounds, mirroring [AudioManager] limits. */
-private const val TIMEOUT_MIN_SEC =
-    app.mangajisho.audio.AudioManager.MIN_TIMEOUT_MS / 1000f
-private const val TIMEOUT_MAX_SEC =
-    app.mangajisho.audio.AudioManager.MAX_TIMEOUT_MS / 1000f
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -271,12 +267,9 @@ fun SettingsScreen(
         runCatching { SettingsCategory.valueOf(name) }.getOrNull()
     }
     val goBack = { openCategory = null }
+    val isTablet = rememberIsTabletUi()
 
-    AnimatedScreenContent(
-        targetState = category,
-        forward = category != null,
-        contentKey = { it?.name ?: "root" }
-    ) { current ->
+    val categoryContent: @Composable (SettingsCategory?) -> Unit = { current ->
         when (current) {
             null -> SettingsRoot(
                 modifier = modifier,
@@ -306,12 +299,66 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (isTablet) {
+        // Tablet: the category list stays put on the left with the open one
+        // highlighted; the right pane swaps between it and a placeholder.
+        TwoPanelBox(
+            startContent = {
+                SettingsRoot(
+                    modifier = modifier,
+                    twoPane = true,
+                    selected = category,
+                    onOpen = { openCategory = it.name }
+                )
+            },
+            endContent = {
+                AnimatedScreenContent(
+                    targetState = category,
+                    forward = true,
+                    contentKey = { it?.name ?: "empty" }
+                ) { current ->
+                    if (current == null) {
+                        EmptySettingsPane()
+                    } else {
+                        categoryContent(current)
+                    }
+                }
+            }
+        )
+    } else {
+        AnimatedScreenContent(
+            targetState = category,
+            forward = category != null,
+            contentKey = { it?.name ?: "root" }
+        ) { current ->
+            categoryContent(current)
+        }
+    }
+}
+
+/** Right-pane placeholder shown on tablets before a category is chosen. */
+@Composable
+private fun EmptySettingsPane() {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            "Select a setting",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.secondaryItemAlpha()
+        )
+    }
 }
 
 @Composable
 private fun SettingsRoot(
     modifier: Modifier = Modifier,
-    onOpen: (SettingsCategory) -> Unit
+    onOpen: (SettingsCategory) -> Unit,
+    twoPane: Boolean = false,
+    selected: SettingsCategory? = null
 ) {
     // Debug-only: the Debug entry only exists in debuggable builds, so the
     // release list is exactly what it was before.
@@ -335,11 +382,20 @@ private fun SettingsRoot(
             ScreenHeader(title = "Settings")
             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 visible.forEach { category ->
+                    val highlighted = twoPane && category == selected
                     NavigationPreferenceRow(
                         icon = category.icon,
                         title = category.title,
                         subtitle = category.subtitle,
-                        onClick = { onOpen(category) }
+                        onClick = { onOpen(category) },
+                        modifier = if (highlighted) {
+                            Modifier
+                                .padding(horizontal = 8.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -1252,7 +1308,7 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
         )
     )
 
-    SettingsScaffold(title = "Popup dictionary", onBack = onBack) {
+    SettingsScaffold(title = "Popup Dictionary", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1276,10 +1332,6 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     Text("Show dictionary")
                 }
             }
-            InfoPreferenceRow(
-                "Opens the popup on the sample word 漫画(まんが), with its furigana, " +
-                    "so you can try these settings on it."
-            )
             if (!accessibilityEnabled) {
                 PreferenceGroupHeader("Accessibility permission")
                 InfoPreferenceRow(
@@ -1323,11 +1375,10 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            InfoPreferenceRow(options.first { it.first == popupStyle }.second.second)
             PreferenceGroupHeader("Sentence")
             SwitchPreferenceRow(
                 title = "Selection bar",
-                subtitle = "Underline bar under the recognised text for picking the word start",
+                subtitle = "Underline selected text",
                 checked = showSelectionBar,
                 onCheckedChange = { enabled ->
                     showSelectionBar = enabled
@@ -1338,9 +1389,7 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
             )
             SwitchPreferenceRow(
                 title = "Trim slider",
-                subtitle = "Two-handle slider under the text; each notch chops a character " +
-                    "off the start or end of the recognised sentence, for cutting out " +
-                    "stray leading or trailing characters",
+                subtitle = "Trim sentence using slider",
                 checked = showTrimSlider,
                 onCheckedChange = { enabled ->
                     showTrimSlider = enabled
@@ -1350,26 +1399,23 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                 }
             )
             SwitchPreferenceRow(
-                title = "Show slider at start",
-                subtitle = "The popup opens with the trim slider visible. When off, the popup " +
-                    "opens without it and the sliders button next to the kana toggle " +
-                    "shows it for that popup.",
-                checked = trimShownAtStart,
+                title = "Hide Trim Controls",
+                subtitle = "Hide trim slider by default",
+                checked = !trimShownAtStart,
                 enabled = showTrimSlider,
-                onCheckedChange = { enabled ->
-                    trimShownAtStart = enabled
+                onCheckedChange = { hide ->
+                    trimShownAtStart = !hide
                     prefs.edit()
                         .putBoolean(
                             SideTabAccessibilityService.KEY_POPUP_TRIM_SHOWN_AT_START,
-                            enabled
+                            !hide
                         )
                         .apply()
                 }
             )
             SwitchPreferenceRow(
-                title = "Lowering hides the sheet",
-                subtitle = "Dragging the bottom sheet down past the sentence row hides " +
-                    "the dictionary instead of only resizing it",
+                title = "Hide Sheet when lowered",
+                subtitle = "Lowering the sheet auto closes it",
                 checked = dragHide,
                 onCheckedChange = { enabled ->
                     dragHide = enabled
@@ -1379,9 +1425,8 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                 }
             )
             SwitchPreferenceRow(
-                title = "Hidden at start",
-                subtitle = "Open the popup on the sentence row only, with the dictionary " +
-                    "hidden until you tap the grabber",
+                title = "Minimize Dictionary",
+                subtitle = "Popup dictionary starts minimized",
                 checked = hiddenAtStart,
                 onCheckedChange = { enabled ->
                     hiddenAtStart = enabled
@@ -1393,11 +1438,23 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                         .apply()
                 }
             )
+            PreferenceGroupHeader("Floating window")
+            SwitchPreferenceRow(
+                title = "Lock window",
+                subtitle = "Disable popup window resizing",
+                checked = resizeLocked,
+                onCheckedChange = { locked ->
+                    resizeLocked = locked
+                    prefs.edit()
+                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, locked)
+                        .apply()
+                    SideTabAccessibilityService.instance?.setPopupResizeLocked(locked)
+                }
+            )
             PreferenceGroupHeader("Anki screenshots")
             SwitchPreferenceRow(
-                title = "Close popup when screenshotting",
-                subtitle = "Close the dictionary instead of hiding it while picking a " +
-                    "region for an Anki card, and don't restore it afterwards",
+                title = "Auto close popup",
+                subtitle = "Auto close the popup dictionary when screenshotting for Anki",
                 checked = closeForAnkiScreenshot,
                 onCheckedChange = { enabled ->
                     closeForAnkiScreenshot = enabled
@@ -1407,19 +1464,6 @@ private fun PopupDictionaryScreen(onBack: () -> Unit) {
                             enabled
                         )
                         .apply()
-                }
-            )
-            PreferenceGroupHeader("Floating window")
-            SwitchPreferenceRow(
-                title = "Lock window size",
-                subtitle = "Disable resizing from the bottom edge of the floating window",
-                checked = resizeLocked,
-                onCheckedChange = { locked ->
-                    resizeLocked = locked
-                    prefs.edit()
-                        .putBoolean(SideTabAccessibilityService.KEY_POPUP_FLOAT_LOCK, locked)
-                        .apply()
-                    SideTabAccessibilityService.instance?.setPopupResizeLocked(locked)
                 }
             )
             Spacer(Modifier.height(16.dp))
@@ -2092,7 +2136,7 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    SettingsScaffold(title = "OCR overlay", onBack = onBack) {
+    SettingsScaffold(title = "OCR Overlay", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2182,14 +2226,6 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            InfoPreferenceRow(
-                when (tabShape) {
-                    SideTabView.Shape.SQUARE ->
-                        "Square handle with the scan-frame glyph, flat against the edge"
-                    SideTabView.Shape.SLIM ->
-                        "A third as wide as it is tall, with just a vertical grabber"
-                }
-            )
             PreferenceContentRow(
                 title = "Handle size",
                 subtitle = "${tabSizeDp.roundToInt()} dp${if (tabShape == SideTabView.Shape.SLIM) " tall" else ""}"
@@ -2215,8 +2251,8 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
 
             PreferenceGroupHeader("Selection")
             SwitchPreferenceRow(
-                title = "Confirm button",
-                subtitle = "Show a Confirm button after selecting. When off, releasing a drag runs OCR immediately.",
+                title = "Confirm selection",
+                subtitle = "Confirm selection before sending to OCR",
                 checked = showConfirm,
                 onCheckedChange = { enabled ->
                     showConfirm = enabled
@@ -2229,8 +2265,8 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 }
             )
             SwitchPreferenceRow(
-                title = "Tap outside to close",
-                subtitle = "When the Confirm button is shown, a quick tap outside the selection closes the overlay. Dragging still starts a new selection.",
+                title = "Tap to close",
+                subtitle = "Tap the background to close OCR",
                 checked = tapOutsideClose,
                 enabled = showConfirm,
                 onCheckedChange = { enabled ->
@@ -2244,8 +2280,8 @@ private fun OverlaySettingsScreen(onBack: () -> Unit) {
                 }
             )
             SwitchPreferenceRow(
-                title = "Full screenshot on double-tap",
-                subtitle = "Double-tapping the overlay captures the whole screen and reads it in the Camera OCR view — also while a selection is drawn, and on the Anki screenshot picker (where it becomes the card's screenshot).",
+                title = "Double tap for screenshot",
+                subtitle = "Double tap background to screenshot fullscreen",
                 checked = doubleTapFull,
                 onCheckedChange = { enabled ->
                     doubleTapFull = enabled
@@ -2308,7 +2344,7 @@ private fun IntegrationsScreen(onBack: () -> Unit) {
                 item {
                     Text(
                         text = "The MangaJisho accessibility service is not running, so " +
-                            "detection cannot run. Turn it on under Settings → OCR overlay.",
+                            "detection cannot run. Turn it on under Settings → OCR Overlay.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(
@@ -2665,8 +2701,7 @@ private fun CameraOcrSettingsScreen(onBack: () -> Unit) {
             }
             SwitchPreferenceRow(
                 title = "Return to camera on back",
-                subtitle = "When a tapped balloon opened the Dictionary tab, OS " +
-                    "back goes back to the image instead of leaving the app",
+                subtitle = "Return to camera when backing from dictionary",
                 checked = returnOnBack,
                 onCheckedChange = { enabled ->
                     returnOnBack = enabled
@@ -2698,20 +2733,11 @@ private fun CameraOcrSettingsScreen(onBack: () -> Unit) {
                         Text("Open accessibility settings")
                     }
                 }
-            } else {
-                InfoPreferenceRow(
-                    if (resultDestination == app.mangajisho.ocr.CameraOcrPrefs.DEST_POPUP) {
-                        "Tapping a balloon opens the floating popup over the image, " +
-                            "so you can keep tapping balloons."
-                    } else {
-                        "Tapping a balloon searches its text in the Dictionary tab."
-                    }
-                )
             }
             PreferenceGroupHeader("Block display")
             SwitchPreferenceRow(
                 title = "Number badges",
-                subtitle = "Reading-order numbers over the block outlines",
+                subtitle = "Numbers on text boxes",
                 checked = showBadges,
                 onCheckedChange = { enabled ->
                     showBadges = enabled
@@ -2722,8 +2748,7 @@ private fun CameraOcrSettingsScreen(onBack: () -> Unit) {
             )
             SwitchPreferenceRow(
                 title = "Hide small boxes",
-                subtitle = "Boxes too small to read on screen (small text or false " +
-                    "positives) are hidden until zooming makes them bigger",
+                subtitle = "Hides smaller text boxes unless zoomed in",
                 checked = hideSmallBoxes,
                 onCheckedChange = { enabled ->
                     hideSmallBoxes = enabled
@@ -2746,7 +2771,6 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
         (context.applicationContext as MangaJishoApp).audioManager
     }
     val sources by audioManager.sources.collectAsState()
-    val timeoutMs by audioManager.timeoutMs.collectAsState()
     val parallel by audioManager.parallel.collectAsState()
     val parallelPreferPriority by audioManager.parallelPreferPriority.collectAsState()
     val scope = rememberCoroutineScope()
@@ -2834,16 +2858,12 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
                 )
             }
             item(key = "lookup-header") {
-                PreferenceGroupHeader(
-                    title = "Lookup",
-                    subtitle = "How the play button and Anki {audio} query the sources"
-                )
+                PreferenceGroupHeader(title = "Lookup")
             }
             item(key = "lookup-parallel") {
                 SwitchPreferenceRow(
                     title = "Parallel lookup",
-                    subtitle = "Ask all sources at the same time instead of one by one. " +
-                        "Faster, but uses more connections at once.",
+                    subtitle = "Query all audio sources at once",
                     checked = parallel,
                     onCheckedChange = { enabled ->
                         scope.launch { audioManager.setParallel(enabled) }
@@ -2853,43 +2873,13 @@ private fun AudioSourcesScreen(onBack: () -> Unit) {
             item(key = "lookup-priority") {
                 SwitchPreferenceRow(
                     title = "Wait for highest priority",
-                    subtitle = "On: parallel lookups still use the highest-priority source " +
-                        "that has audio. Off: play the fastest source that has audio.",
+                    subtitle = "On parallel lookup wait for top priority result",
                     checked = parallelPreferPriority,
                     enabled = parallel,
                     onCheckedChange = { prefer ->
                         scope.launch { audioManager.setParallelPreferPriority(prefer) }
                     }
                 )
-            }
-            item(key = "timeout-header") {
-                PreferenceGroupHeader(
-                    title = "Timeout",
-                    subtitle = "How long to wait for an audio source to respond before giving up on it"
-                )
-            }
-            item(key = "timeout") {
-                // Local mirror while dragging (persisted on release); resyncs
-                // from the manager whenever the flow value changes.
-                var timeoutSec by remember(timeoutMs) {
-                    mutableFloatStateOf(timeoutMs / 1000f)
-                }
-                PreferenceContentRow(
-                    title = "Audio timeout",
-                    subtitle = "${timeoutSec.roundToInt()} seconds"
-                ) {
-                    Slider(
-                        value = timeoutSec,
-                        onValueChange = { timeoutSec = it },
-                        valueRange = TIMEOUT_MIN_SEC..TIMEOUT_MAX_SEC,
-                        steps = (TIMEOUT_MAX_SEC - TIMEOUT_MIN_SEC - 1).toInt(),
-                        onValueChangeFinished = {
-                            scope.launch {
-                                audioManager.setTimeoutMs(timeoutSec.roundToInt() * 1000)
-                            }
-                        }
-                    )
-                }
             }
         }
     }

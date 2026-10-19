@@ -99,6 +99,8 @@ import app.mangajisho.overlay.AppToast
 import app.mangajisho.overlay.SideTabAccessibilityService
 import app.mangajisho.ui.AnimatedScreenContent
 import app.mangajisho.ui.ScreenHeader
+import app.mangajisho.ui.TwoPanelBox
+import app.mangajisho.ui.rememberIsTabletUi
 import app.mangajisho.ui.search.AnkiScreenshotOverlay
 import app.mangajisho.ui.search.SCREENSHOT_HIDE_SETTLE_MS
 import app.mangajisho.ui.search.captureWindowRegion
@@ -133,6 +135,9 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     val error by manager.browser.error.collectAsState()
     val settings by manager.settings.collectAsState()
     val scope = rememberCoroutineScope()
+    // The Anki tab has its own tablet toggle (Settings → Anki → Card list), so
+    // it can stay single-pane independently of the app-wide Tablet mode.
+    val isTablet = rememberIsTabletUi() && settings.ankiTabletMode
 
     // Lazy: only touch Anki when the tab is actually opened (never at launch).
     LaunchedEffect(Unit) { manager.browser.refreshIfNeeded() }
@@ -170,6 +175,16 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
     val viewer = viewerId?.let { id -> cards.firstOrNull { it.noteId == id } }
     val unavailable = unavailableId?.let { id -> cards.firstOrNull { it.noteId == id } }
 
+    // Tablet: the right pane is never empty on arrival — show the newest card
+    // (once; deselecting it must not immediately re-select).
+    var autoSelected by remember { mutableStateOf(false) }
+    LaunchedEffect(isTablet, cards) {
+        if (isTablet && !autoSelected && selectedId == null && cards.isNotEmpty()) {
+            selectedId = cards.first().noteId
+            autoSelected = true
+        }
+    }
+
     BackHandler(enabled = pickingScreenshot) {
         pickingScreenshot = false
         replaceTargetId = null
@@ -200,44 +215,62 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    val listContent: @Composable () -> Unit = {
+        AnkiCardList(
+            cards = cards,
+            settings = settings,
+            manager = manager,
+            hasMore = hasMore,
+            loading = loading,
+            error = error,
+            showKey = resumeTick,
+            onOpen = { selectedId = it.noteId },
+            onImageClick = { viewerId = it.noteId },
+            onAddScreenshot = {
+                replaceTargetId = it.noteId
+                pickingScreenshot = true
+            },
+            onUnavailableImage = { unavailableId = it.noteId },
+            onLoadMore = { scope.launch { manager.browser.loadMore() } },
+            onHardRefresh = {
+                scope.launch {
+                    manager.hardRefresh()
+                    toast("Reloaded from Anki")
+                }
+            }
+        )
+    }
+    val detailContent: @Composable (AnkiCardRecord) -> Unit = { record ->
+        AnkiCardDetail(
+            record = record,
+            manager = manager,
+            settings = settings,
+            onImageClick = { viewerId = it.noteId },
+            onBack = { selectedId = null }
+        )
+    }
+
     Box(modifier.fillMaxSize()) {
-        AnimatedScreenContent(
-            targetState = selected,
-            forward = selected != null,
-            contentKey = { it?.noteId ?: -1L }
-        ) { record ->
-            if (record != null) {
-                AnkiCardDetail(
-                    record = record,
-                    manager = manager,
-                    settings = settings,
-                    onImageClick = { viewerId = it.noteId },
-                    onBack = { selectedId = null }
-                )
-            } else {
-                AnkiCardList(
-                    cards = cards,
-                    settings = settings,
-                    manager = manager,
-                    hasMore = hasMore,
-                    loading = loading,
-                    error = error,
-                    showKey = resumeTick,
-                    onOpen = { selectedId = it.noteId },
-                    onImageClick = { viewerId = it.noteId },
-                    onAddScreenshot = {
-                        replaceTargetId = it.noteId
-                        pickingScreenshot = true
-                    },
-                    onUnavailableImage = { unavailableId = it.noteId },
-                    onLoadMore = { scope.launch { manager.browser.loadMore() } },
-                    onHardRefresh = {
-                        scope.launch {
-                            manager.hardRefresh()
-                            toast("Reloaded from Anki")
-                        }
+        if (isTablet) {
+            TwoPanelBox(
+                startContent = listContent,
+                endContent = {
+                    AnimatedScreenContent(
+                        targetState = selected,
+                        forward = true,
+                        contentKey = { it?.noteId ?: -1L }
+                    ) { record ->
+                        if (record != null) detailContent(record) else EmptyAnkiPane()
                     }
-                )
+                }
+            )
+        } else {
+            AnimatedScreenContent(
+                targetState = selected,
+                forward = selected != null,
+                contentKey = { it?.noteId ?: -1L }
+            ) { record ->
+                if (record != null) detailContent(record) else listContent()
             }
         }
 
@@ -321,6 +354,19 @@ fun AnkiScreen(modifier: Modifier = Modifier) {
                 unavailableId = null
                 pickingScreenshot = true
             }
+        )
+    }
+}
+
+/** Right-pane placeholder shown on tablets when no card is selected. */
+@Composable
+private fun EmptyAnkiPane() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+            "Select a card",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.secondaryItemAlpha()
         )
     }
 }

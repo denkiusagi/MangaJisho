@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +30,8 @@ import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -122,19 +128,16 @@ fun MainScreen() {
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            FloatingTabBar(
-                selected = selectedTab,
-                onSelect = {
-                    returnToOcrOnBack = false
-                    selectedTab = it
-                }
-            )
-        }
-    ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+    val isTablet = rememberIsTabletUi()
+    val selectTab: (MainTab) -> Unit = {
+        returnToOcrOnBack = false
+        selectedTab = it
+    }
+
+    // The tab host is shared by both layouts; only where the tab switcher
+    // lives changes (floating bottom bar vs side navigation rail).
+    val tabHost: @Composable () -> Unit = {
+        Box(modifier = Modifier.fillMaxSize()) {
             // Always an AnimatedContent (never a plain `when`): the structure
             // stays stable when the animation setting is toggled from the
             // Appearance screen, so sub-screen state isn't dropped.
@@ -168,6 +171,73 @@ fun MainScreen() {
                     onPendingSearchQueryConsumed = { pendingSearchQuery = null }
                 )
             }
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            if (!isTablet) {
+                FloatingTabBar(selected = selectedTab, onSelect = selectTab)
+            }
+        }
+    ) { innerPadding ->
+        // One Row with a single `tabHost()` call site for both layouts: the
+        // rail is only *added/removed* as the first child, so toggling Tablet
+        // mode from a Settings sub-screen does not move the tab content to a
+        // different composition slot (which would recreate it and drop the
+        // open sub-screen). Do not split this into a tablet/phone `if`.
+        Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (isTablet) {
+                TabletNavigationRail(selected = selectedTab, onSelect = selectTab)
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { tabHost() }
+        }
+    }
+}
+
+/**
+ * Side navigation rail for the tablet layout: the same four tabs and the same
+ * filled/outlined icon swap as [FloatingTabBar], parked in a floating
+ * rounded container so it reads as part of the same visual family.
+ */
+@Composable
+private fun TabletNavigationRail(
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .padding(start = 12.dp, top = 8.dp, bottom = 12.dp)
+            .fillMaxHeight(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 6.dp
+    ) {
+        NavigationRail(
+            // The parent Scaffold already applied the window insets.
+            windowInsets = WindowInsets(0, 0, 0, 0),
+            containerColor = Color.Transparent
+        ) {
+            // NavigationRail's content column is top-aligned by default; the
+            // weighted spacers centre the items vertically.
+            Spacer(Modifier.weight(1f))
+            MainTab.entries.forEach { tab ->
+                val isSelected = tab == selected
+                NavigationRailItem(
+                    selected = isSelected,
+                    onClick = { onSelect(tab) },
+                    icon = {
+                        Icon(
+                            if (isSelected) tab.iconFilled else tab.iconOutlined,
+                            contentDescription = tab.label
+                        )
+                    },
+                    label = { Text(tab.label) },
+                    alwaysShowLabel = true
+                )
+            }
+            Spacer(Modifier.weight(1f))
         }
     }
 }

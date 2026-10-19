@@ -65,6 +65,12 @@ data class AnkiSettings(
     val swipeLeftAction: AnkiSwipeAction = AnkiSwipeAction.DELETE,
     val swipeRightAction: AnkiSwipeAction = AnkiSwipeAction.NONE,
     val confirmDelete: Boolean = true,
+    /**
+     * Anki tab layout: show the card list and the card detail side by side on
+     * large screens. A separate toggle from the app-wide Tablet mode so the
+     * Anki tab can stay single-pane (or split) independently of the shell.
+     */
+    val ankiTabletMode: Boolean = true,
     val useUniversalOverwrite: Boolean = false,
     val universalOverwriteMode: OverwriteMode = OverwriteMode.OVERWRITE,
     /**
@@ -163,6 +169,7 @@ data class AnkiSettings(
         o.put("swipeLeftAction", swipeLeftAction.name)
         o.put("swipeRightAction", swipeRightAction.name)
         o.put("confirmDelete", confirmDelete)
+        o.put("ankiTabletMode", ankiTabletMode)
         o.put("useUniversalOverwrite", useUniversalOverwrite)
         o.put("universalOverwriteMode", universalOverwriteMode.name)
         o.put("fieldTemplate", fieldTemplate)
@@ -362,6 +369,7 @@ val tags = mutableListOf<String>()
                     swipeRightDefault
                 },
                 confirmDelete = o.optBoolean("confirmDelete", true),
+                ankiTabletMode = o.optBoolean("ankiTabletMode", true),
                 useUniversalOverwrite = o.optBoolean("useUniversalOverwrite", false),
                 universalOverwriteMode = enumOf(
                     o.optString("universalOverwriteMode", "OVERWRITE"),

@@ -72,6 +72,7 @@ import app.mangajisho.ui.theme.AppTheme
 import app.mangajisho.ui.theme.CustomThemeStyle
 import app.mangajisho.ui.theme.MangaJishoTheme
 import app.mangajisho.ui.theme.ScreenTransition
+import app.mangajisho.ui.theme.TabletUiMode
 import app.mangajisho.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
@@ -90,6 +91,12 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
         (context.applicationContext as MangaJishoApp).appearanceManager
     }
     val state by manager.state.collectAsState()
+    // The Anki tab's own tablet toggle lives here, right under the app-wide
+    // Tablet mode setting, even though it is persisted with the Anki config.
+    val ankiManager = remember {
+        (context.applicationContext as MangaJishoApp).ankiManager
+    }
+    val ankiSettings by ankiManager.settings.collectAsState()
     val dark = when (state.themeMode) {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
@@ -106,7 +113,7 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
         ) {
             PreferenceGroupHeader("Theme")
-            PreferenceContentRow(title = "Theme mode") {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     val options = ThemeMode.entries
                     options.forEachIndexed { index, mode ->
@@ -160,8 +167,7 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
 
             PreferenceGroupHeader(
                 "Dictionary background",
-                "Use the app theme colour behind dictionary text. Turn off to use " +
-                    "the dictionary's own background (white / dark grey)."
+                "Use the app theme color behind dictionary text"
             )
             SwitchPreferenceRow(
                 title = "Search tab",
@@ -176,7 +182,7 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
 
             PreferenceGroupHeader("Popup window")
             SwitchPreferenceRow(
-                title = "Thin outline",
+                title = "Outline",
                 subtitle = "Draw a hairline highlight-coloured border around the popup and bottom sheet",
                 checked = state.dictionaryOutline,
                 onCheckedChange = { enabled ->
@@ -185,19 +191,13 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                 }
             )
 
-            PreferenceGroupHeader(
-                "Animations",
-                "Animate view changes. Turn off for instant, battery-friendly switching."
-            )
+            PreferenceGroupHeader("Animations")
             SwitchPreferenceRow(
                 title = "Enable animations",
                 checked = state.animationsEnabled,
                 onCheckedChange = { manager.setAnimationsEnabled(it) }
             )
-            PreferenceContentRow(
-                title = "Screen transition",
-                subtitle = "Applies to tabs and every sub-screen. Slide moves in the direction of travel"
-            ) {
+            PreferenceContentRow(title = "Screen transition") {
                 MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     val options = ScreenTransition.entries
                     options.forEachIndexed { index, transition ->
@@ -213,6 +213,29 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+
+            PreferenceContentRow(title = "Tablet mode") {
+                MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    val options = TabletUiMode.entries
+                    options.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            checked = mode == state.tabletUiMode,
+                            onCheckedChange = { manager.setTabletUiMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                            icon = {}
+                        ) {
+                            Text(mode.displayName, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            SwitchPreferenceRow(
+                title = "Anki tablet mode",
+                checked = ankiSettings.ankiTabletMode,
+                onCheckedChange = { enabled ->
+                    ankiManager.updateSettings(ankiSettings.copy(ankiTabletMode = enabled))
+                }
+            )
             Spacer(Modifier.height(16.dp))
         }
     }

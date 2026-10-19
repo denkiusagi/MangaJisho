@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,6 +59,7 @@ import app.mangajisho.anki.AnkiButtonRenderer
 import app.mangajisho.audio.AudioButtonRenderer
 import app.mangajisho.overlay.AppToast
 import app.mangajisho.overlay.SideTabAccessibilityService
+import app.mangajisho.ui.rememberIsTabletUi
 import app.mangajisho.webview.DictionaryWebViewClient
 import app.mangajisho.webview.RESULT_BASE_URL
 import kotlinx.coroutines.delay
@@ -120,6 +123,7 @@ fun SearchScreen(
     var resultWebView by remember { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
     val activity = rememberActivity()
+    val isTablet = rememberIsTabletUi()
 
     // In-app screenshot add: the ViewModel emits a request, this layer shows
     // the OCR selection overlay over the whole screen, captures the picked
@@ -157,9 +161,16 @@ fun SearchScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize()
     ) { innerPadding ->
+        // Tablet: keep dictionary entries to a comfortable reading measure
+        // instead of letting definition lines run the full width of the screen.
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxHeight()
+                .then(if (isTablet) Modifier.widthIn(max = 900.dp) else Modifier.fillMaxWidth())
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
                 .padding(top = 4.dp, bottom = 8.dp)
@@ -329,6 +340,7 @@ fun SearchScreen(
                 }
             }
         }
+    }
     }
     }
         // Region picker for Anki `{screenshot}` adds (in-app prompt toggle):

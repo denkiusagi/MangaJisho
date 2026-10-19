@@ -14,6 +14,20 @@ enum class ScreenTransition(val displayName: String) {
     SLIDE("Slide"),
 }
 
+/**
+ * How the app chooses between the phone layout (floating bottom bar) and the
+ * tablet layout (side navigation rail + two-pane master/detail).
+ *
+ * [AUTOMATIC] keys off [android.content.res.Configuration.smallestScreenWidthDp];
+ * the other modes force the choice (e.g. to get the tablet layout on a large
+ * phone, or the phone layout on a small tablet).
+ */
+enum class TabletUiMode(val displayName: String) {
+    AUTOMATIC("Auto"),
+    ON("On"),
+    OFF("Off"),
+}
+
 data class AppearanceState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appTheme: AppTheme = AppTheme.MONET,
@@ -32,6 +46,8 @@ data class AppearanceState(
     val animationsEnabled: Boolean = true,
     /** Transition used for every screen swap (tabs and push/pop alike). */
     val transition: ScreenTransition = ScreenTransition.FADE,
+    /** Phone (bottom bar) vs tablet (side rail + two-pane) layout selection. */
+    val tabletUiMode: TabletUiMode = TabletUiMode.AUTOMATIC,
 )
 
 /**
@@ -61,6 +77,10 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         transition = enumOrDefault(
             prefs.getString(KEY_TRANSITION, null) ?: prefs.getString(KEY_LEGACY_TAB_TRANSITION, null),
             ScreenTransition.FADE,
+        ),
+        tabletUiMode = enumOrDefault(
+            prefs.getString(KEY_TABLET_UI_MODE, null),
+            TabletUiMode.AUTOMATIC,
         ),
     )
 
@@ -114,6 +134,11 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         _state.value = _state.value.copy(transition = transition)
     }
 
+    fun setTabletUiMode(mode: TabletUiMode) {
+        prefs.edit().putString(KEY_TABLET_UI_MODE, mode.name).apply()
+        _state.value = _state.value.copy(tabletUiMode = mode)
+    }
+
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, fallback: T): T =
         name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
 
@@ -130,5 +155,6 @@ class AppearanceManager(private val prefs: SharedPreferences) {
         private const val KEY_ANIMATIONS_ENABLED = "animations_enabled"
         private const val KEY_TRANSITION = "screen_transition"
         private const val KEY_LEGACY_TAB_TRANSITION = "tab_transition"
+        private const val KEY_TABLET_UI_MODE = "tablet_ui_mode"
     }
 }
