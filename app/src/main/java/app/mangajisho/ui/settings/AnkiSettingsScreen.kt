@@ -128,10 +128,8 @@ import app.mangajisho.anki.AnkiSwipeAction
 import app.mangajisho.anki.backend.AnkiDroidBackend
 import app.mangajisho.anki.backend.AnkiDroidMediaAccess
 import app.mangajisho.anki.CardFormatType
-import app.mangajisho.anki.DisplayTagsAndFlags
 import app.mangajisho.anki.DuplicateBehavior
 import app.mangajisho.anki.DuplicateScope
-import app.mangajisho.anki.NoteGuiMode
 import app.mangajisho.anki.OverwriteMode
 import app.mangajisho.anki.template.AnkiFieldMarkers
 import app.mangajisho.overlay.AppToast
@@ -495,12 +493,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                SwitchPreferenceRow(
-                    title = "Check all note types",
-                    subtitle = "Otherwise only duplicates of the same model count",
-                    checked = settings.checkAllModels,
-                    onCheckedChange = { update(settings.copy(checkAllModels = it)) }
-                )
                 PreferenceGroupSpacer()
 
                 // Tags -------------------------------------------------------------------
@@ -521,25 +513,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                PreferenceContentRow(title = "Tag display in results") {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf(
-                            DisplayTagsAndFlags.NEVER to "Never",
-                            DisplayTagsAndFlags.ALWAYS to "Always",
-                            DisplayTagsAndFlags.NON_STANDARD to "Non-standard"
-                        )
-                        options.forEachIndexed { index, (value, label) ->
-                            SegmentedButton(
-                                selected = settings.displayTagsAndFlags == value,
-                                onClick = { update(settings.copy(displayTagsAndFlags = value)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = {}
-                            ) {
-                                Text(label, maxLines = 1)
-                            }
-                        }
-                    }
-                }
                 PreferenceGroupSpacer()
 
                 // Advanced ---------------------------------------------------------------
@@ -555,24 +528,6 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                     checked = settings.forceSync,
                     onCheckedChange = { update(settings.copy(forceSync = it)) }
                 )
-                PreferenceContentRow(title = "Note viewer") {
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf(
-                            NoteGuiMode.BROWSE to "Browse",
-                            NoteGuiMode.EDIT to "Edit"
-                        )
-                        options.forEachIndexed { index, (value, label) ->
-                            SegmentedButton(
-                                selected = settings.noteGuiMode == value,
-                                onClick = { update(settings.copy(noteGuiMode = value)) },
-                                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                                icon = {}
-                            ) {
-                                Text(label)
-                            }
-                        }
-                    }
-                }
                 PreferenceGroupSpacer()
 
                 // Backup & restore ------------------------------------------------------

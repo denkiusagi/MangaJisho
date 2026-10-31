@@ -318,10 +318,6 @@ class AnkiConnectBackend(
         invoke("suspend", JSONObject().put("cards", JSONArray().apply { noteIds.forEach { put(it) } }))
     }
 
-    override suspend fun guiBrowse(noteIds: List<Long>) {
-        invoke("guiBrowse", JSONObject().put("query", "nid:${noteIds.joinToString(",")}"))
-    }
-
     override suspend fun sync() {
         invoke("sync")
     }

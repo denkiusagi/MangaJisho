@@ -84,7 +84,6 @@ class AnkiCardBrowserTest {
         override suspend fun updateNoteFields(noteId: Long, fields: Map<String, String>) {}
         override suspend fun deleteNotes(noteIds: List<Long>) {}
         override suspend fun suspend(noteIds: List<Long>) {}
-        override suspend fun guiBrowse(noteIds: List<Long>) {}
         override suspend fun sync() {}
     }
 

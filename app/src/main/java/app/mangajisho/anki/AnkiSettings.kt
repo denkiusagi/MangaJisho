@@ -19,12 +19,7 @@ data class AnkiSettings(
     val duplicateScope: DuplicateScope = DuplicateScope.COLLECTION,
     val checkForDuplicates: Boolean = true,
     val duplicateBehavior: DuplicateBehavior = DuplicateBehavior.NEW,
-    val checkAllModels: Boolean = false,
-    val duplicateCheckFirst: Boolean = false,
     val suspendNewCards: Boolean = false,
-    val displayTagsAndFlags: DisplayTagsAndFlags = DisplayTagsAndFlags.NEVER,
-    val noteGuiMode: NoteGuiMode = NoteGuiMode.BROWSE,
-    val downloadTimeoutMs: Long = 0L,
     val forceSync: Boolean = false,
     val screenshotFormat: String = "png",
     val screenshotQuality: Int = 92,
@@ -151,12 +146,7 @@ data class AnkiSettings(
         o.put("duplicateScope", duplicateScope.name)
         o.put("checkForDuplicates", checkForDuplicates)
         o.put("duplicateBehavior", duplicateBehavior.name)
-        o.put("checkAllModels", checkAllModels)
-        o.put("duplicateCheckFirst", duplicateCheckFirst)
         o.put("suspendNewCards", suspendNewCards)
-        o.put("displayTagsAndFlags", displayTagsAndFlags.name)
-        o.put("noteGuiMode", noteGuiMode.name)
-        o.put("downloadTimeoutMs", downloadTimeoutMs)
         o.put("forceSync", forceSync)
         o.put("screenshotFormat", screenshotFormat)
         o.put("screenshotQuality", screenshotQuality)
@@ -335,12 +325,7 @@ val tags = mutableListOf<String>()
                 duplicateScope = enumOf(o.optString("duplicateScope", "COLLECTION"), DuplicateScope.COLLECTION, DuplicateScope.values()),
                 checkForDuplicates = o.optBoolean("checkForDuplicates", true),
                 duplicateBehavior = enumOf(o.optString("duplicateBehavior", "NEW"), DuplicateBehavior.NEW, DuplicateBehavior.values()),
-                checkAllModels = o.optBoolean("checkAllModels", false),
-                duplicateCheckFirst = o.optBoolean("duplicateCheckFirst", false),
                 suspendNewCards = o.optBoolean("suspendNewCards", false),
-                displayTagsAndFlags = enumOf(o.optString("displayTagsAndFlags", "NEVER"), DisplayTagsAndFlags.NEVER, DisplayTagsAndFlags.values()),
-                noteGuiMode = enumOf(o.optString("noteGuiMode", "BROWSE"), NoteGuiMode.BROWSE, NoteGuiMode.values()),
-                downloadTimeoutMs = o.optLong("downloadTimeoutMs", 0L),
                 forceSync = o.optBoolean("forceSync", false),
                 screenshotFormat = o.optString("screenshotFormat", "png"),
                 screenshotQuality = o.optInt("screenshotQuality", 92),

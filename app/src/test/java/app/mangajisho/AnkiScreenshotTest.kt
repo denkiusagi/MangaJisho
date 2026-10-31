@@ -795,6 +795,19 @@ class AnkiScreenshotTest {
         assertEquals(AnkiSettings.CURRENT_SCHEMA_VERSION, json.optInt("schemaVersion", -1))
     }
 
+    @Test
+    fun removedSettingsAreDiscardedWhenLegacyConfigurationIsLoaded() {
+        val legacy = AnkiSettings.fromJson(
+            """{"checkAllModels":true,"duplicateCheckFirst":true,"displayTagsAndFlags":"ALWAYS","noteGuiMode":"EDIT","downloadTimeoutMs":1234}"""
+        ).toJson()
+
+        assertFalse(legacy.has("checkAllModels"))
+        assertFalse(legacy.has("duplicateCheckFirst"))
+        assertFalse(legacy.has("displayTagsAndFlags"))
+        assertFalse(legacy.has("noteGuiMode"))
+        assertFalse(legacy.has("downloadTimeoutMs"))
+    }
+
     // ---- Template rendering ----
 
     @Test

@@ -99,10 +99,6 @@ enum class DuplicateBehavior { PREVENT, OVERWRITE, NEW }
  */
 enum class AnkiSwipeAction { NONE, DELETE }
 
-enum class DisplayTagsAndFlags { NEVER, ALWAYS, NON_STANDARD, CUSTOM }
-
-enum class NoteGuiMode { BROWSE, EDIT }
-
 enum class AnkiBackendKind { ANKIDROID, ANKICONNECT }
 
 data class AnkiField(

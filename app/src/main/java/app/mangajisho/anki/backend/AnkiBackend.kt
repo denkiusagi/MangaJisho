@@ -34,7 +34,6 @@ data class AnkiCapabilities(
     val canAddNotes: Boolean = true,
     val canUpdateNotes: Boolean = true,
     val canSuspend: Boolean = true,
-    val canBrowse: Boolean = true,
     val canSync: Boolean = true,
     val canStoreMedia: Boolean = true,
     val canListDecksModels: Boolean = true,
@@ -102,6 +101,5 @@ interface AnkiBackend {
     /** Permanently deletes notes (used by the Anki tab's delete actions). */
     suspend fun deleteNotes(noteIds: List<Long>)
     suspend fun suspend(noteIds: List<Long>)
-    suspend fun guiBrowse(noteIds: List<Long>)
     suspend fun sync()
 }

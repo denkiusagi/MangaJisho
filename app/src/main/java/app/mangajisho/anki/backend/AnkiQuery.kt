@@ -22,10 +22,6 @@ fun escapeQuery(value: String): String = value.replace("\"", "")
  * `"deck:<name>"` for deck scopes (`DECK_ROOT` arrives here already resolved
  * to its root deck name via [getRootDeckName]; Anki's `deck:` search already
  * covers child decks). Collection scope has no prefix.
- *
- * `checkChildren`/`checkAllModels` are stored in settings for the future
- * native path but play no role in this query — same as Yomitan, where they
- * are only written into `note.options` and never consumed here.
  */
 fun buildDuplicateQuery(
     firstFieldName: String,

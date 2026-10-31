@@ -57,7 +57,6 @@ class AnkiDroidBackend(
         canAddNotes = true,
         canUpdateNotes = true,
         canSuspend = false,
-        canBrowse = false,
         canSync = true,
         canStoreMedia = true,
         canListDecksModels = true,
@@ -290,10 +289,6 @@ class AnkiDroidBackend(
 
     override suspend fun suspend(noteIds: List<Long>) {
         throw AnkiException.unsupported("Suspend is not supported on the AnkiDroid backend")
-    }
-
-    override suspend fun guiBrowse(noteIds: List<Long>) {
-        throw AnkiException.unsupported("Browse is not supported on the AnkiDroid backend")
     }
 
     override suspend fun sync() = io {
