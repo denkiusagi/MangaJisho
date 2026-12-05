@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.StatFs
 import android.util.Log
 import app.mangajisho.BuildConfig
+import app.mangajisho.net.BoundedStreams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -363,7 +364,9 @@ class ModelRepository(
                 // Write to a temp name and rename so a crash mid-copy can't leave
                 // a half-written file that later looks installed.
                 appContext.assets.open(spec.assetPath).use { input ->
-                    tmp.outputStream().use { input.copyTo(it) }
+                    tmp.outputStream().use { output ->
+                        BoundedStreams.copy(input, output, spec.sizeBytes)
+                    }
                 }
                 if (tmp.length() != spec.sizeBytes) {
                     throw IOException("Bundled ${spec.fileName} is truncated")
@@ -475,16 +478,19 @@ class ModelRepository(
             }
             if (code == HttpURLConnection.HTTP_OK) resumeFrom = 0L
 
+            val downloadContext = currentCoroutineContext()
             var written = resumeFrom
             connection.inputStream.buffered().use { input ->
                 FileOutputStream(part, resumeFrom > 0).use { output ->
-                    val buffer = ByteArray(BUFFER)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        written += read
+                    val remaining = spec.sizeBytes - resumeFrom
+                    BoundedStreams.copy(
+                        input = input,
+                        output = output,
+                        maxBytes = remaining,
+                        contentLength = connection.contentLengthLong
+                    ) { copied ->
+                        downloadContext.ensureActive()
+                        written = resumeFrom + copied
                         onProgress(written)
                     }
                     output.fd.sync()
@@ -505,6 +511,7 @@ class ModelRepository(
             // only when the bytes are unusable (wrong length/checksum) or when
             // the server refused the resume (416 — the part is full-length, the
             // state tryFinalize already clears).
+            if (e is BoundedStreams.SizeLimitExceededException) part.delete()
             if (e is IOException && e.message?.contains("expected") == true) part.delete()
             if (e is IOException && e.message?.contains("checksum") == true) part.delete()
             if (e is IOException && e.message?.contains("416") == true) part.delete()

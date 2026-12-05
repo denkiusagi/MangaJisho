@@ -1,6 +1,7 @@
 package app.mangajisho.dictionary
 
 import android.content.SharedPreferences
+import app.mangajisho.net.BoundedStreams
 import de.manhhao.hoshi.HoshiDicts
 import de.manhhao.hoshi.ImportResult
 import de.manhhao.hoshi.LookupResult
@@ -191,33 +192,67 @@ class DictionaryManager(
         ZipFile(zip).use { zf ->
             // Some dictionaries nest banks under a subfolder; index.json is at root.
             val title = zf.getEntry("index.json")?.let { entry ->
-                val content = zf.getInputStream(entry).bufferedReader().use { it.readText() }
+                val content = zf.getInputStream(entry).use {
+                    BoundedStreams.readText(
+                        it,
+                        minOf(entry.size, DictionaryArchiveLimits.MAX_INDEX_BYTES),
+                        entry.size
+                    )
+                }
                 JSONObject(content).optString("title").takeIf { it.isNotBlank() }
             }
             val tags = HashMap<String, DictionaryTagInfo>()
-            zf.entries().asSequence()
-                .filter { !it.isDirectory }
-                .filter {
-                    val base = it.name.substringAfterLast('/')
-                    base.startsWith("tag_bank_") && base.endsWith(".json")
+            var tagBanks = 0
+            var tagBytes = 0L
+            var tagEntries = 0
+            val entries = zf.entries()
+            while (entries.hasMoreElements()) {
+                val bank = entries.nextElement()
+                if (bank.isDirectory) continue
+                val base = bank.name.substringAfterLast('/')
+                if (!base.startsWith("tag_bank_") || !base.endsWith(".json")) continue
+                tagBanks++
+                if (tagBanks > DictionaryArchiveLimits.MAX_TAG_BANKS) {
+                    throw DictionaryArchiveLimits.LimitException(
+                        "Dictionary has more than ${DictionaryArchiveLimits.MAX_TAG_BANKS} tag banks"
+                    )
                 }
-                .forEach { bank ->
-                    val content = zf.getInputStream(bank).bufferedReader().use { it.readText() }
-                    val arr = JSONArray(content)
-                    for (i in 0 until arr.length()) {
-                        val entry = arr.optJSONArray(i) ?: continue
-                        val name = entry.optString(0).takeIf { it.isNotEmpty() } ?: continue
-                        tags[name] = DictionaryTagInfo(
-                            name = name,
-                            category = entry.optString(1),
-                            order = entry.optInt(2),
-                            notes = entry.optString(3),
-                            score = entry.optInt(4)
-                        )
-                    }
+                if (bank.size < 0L || bank.size > DictionaryArchiveLimits.MAX_TAG_BANK_BYTES ||
+                    bank.size > DictionaryArchiveLimits.MAX_TAG_TOTAL_BYTES - tagBytes
+                ) {
+                    throw DictionaryArchiveLimits.LimitException("Tag banks exceed the supported size limits")
                 }
+                tagBytes += bank.size
+                val content = zf.getInputStream(bank).use {
+                    BoundedStreams.readText(
+                        it,
+                        minOf(bank.size, DictionaryArchiveLimits.MAX_TAG_BANK_BYTES),
+                        bank.size
+                    )
+                }
+                val arr = JSONArray(content)
+                if (arr.length() > DictionaryArchiveLimits.MAX_TAGS - tagEntries) {
+                    throw DictionaryArchiveLimits.LimitException(
+                        "Dictionary has more than ${DictionaryArchiveLimits.MAX_TAGS} tags"
+                    )
+                }
+                tagEntries += arr.length()
+                for (i in 0 until arr.length()) {
+                    val entry = arr.optJSONArray(i) ?: continue
+                    val name = entry.optString(0).takeIf { it.isNotEmpty() } ?: continue
+                    tags[name] = DictionaryTagInfo(
+                        name = name,
+                        category = entry.optString(1),
+                        order = entry.optInt(2),
+                        notes = entry.optString(3),
+                        score = entry.optInt(4)
+                    )
+                }
+            }
             ZipMeta(title, tags)
         }
+    } catch (e: DictionaryArchiveLimits.LimitException) {
+        throw e
     } catch (e: Exception) {
         // A missing/invalid index.json or unreadable bank yields null/empty.
         ZipMeta(null, emptyMap())
@@ -649,7 +684,16 @@ class DictionaryManager(
         totalBytes: Long = 0L,
         currentBytes: Long = runCatching { zip.length() }.getOrDefault(0L)
     ): ImportOutcome {
-        val title = readIndexTitle(zip)
+        try {
+            DictionaryArchiveLimits.validate(zip)
+        } catch (e: Exception) {
+            return ImportOutcome.Failed(e.message ?: "Dictionary archive exceeds the supported limits")
+        }
+        val title = try {
+            readIndexTitle(zip)
+        } catch (e: DictionaryArchiveLimits.LimitException) {
+            return ImportOutcome.Failed(e.message ?: "Dictionary metadata exceeds the supported limits")
+        }
         if (title == null) {
             return ImportOutcome.Failed(
                 "Not a valid Yomitan dictionary (missing or invalid index.json)"
@@ -716,7 +760,10 @@ class DictionaryManager(
             return ImportOutcome.Failed("Import failed: ${e.message ?: "unknown error"}")
         }
         if (!imp.success) {
-            return ImportOutcome.Failed("Import failed (dictionary could not be parsed)")
+            return ImportOutcome.Failed(
+                imp.errorMessage.takeIf { it.isNotBlank() }
+                    ?: "Import failed (dictionary could not be parsed)"
+            )
         }
 
         val kind = classify(imp.storagePath)
@@ -733,8 +780,10 @@ class DictionaryManager(
 
     /** Deterministic storage path for a zip: `storageDir/<index.json title>`. */
     private fun storagePathFor(zip: File): String? {
-        val title = readIndexTitle(zip) ?: return null
-        return DictionaryStoragePath.resolve(storageDir, title)?.absolutePath
+        return runCatching {
+            val title = readIndexTitle(zip) ?: return null
+            DictionaryStoragePath.resolve(storageDir, title)?.absolutePath
+        }.getOrNull()
     }
 
     /** Reads the dictionary title from a zip's `index.json` (null when invalid). */

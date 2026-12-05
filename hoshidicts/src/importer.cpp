@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,6 +24,23 @@
 #include "json/yomitan_parser.hpp"
 
 namespace {
+constexpr uint64_t kMaxArchiveBytes = 1ULL * 1024 * 1024 * 1024;
+constexpr uint64_t kMaxArchiveUncompressedBytes = 4ULL * 1024 * 1024 * 1024;
+constexpr uint64_t kMaxEntryNameBytes = 4096;
+constexpr uint64_t kMaxTotalNameBytes = 16ULL * 1024 * 1024;
+constexpr uint64_t kMaxTermMetaBankBytes = 32ULL * 1024 * 1024;
+constexpr uint64_t kMaxTermMetaTotalBytes = 2ULL * 1024 * 1024 * 1024;
+constexpr uint64_t kMaxTagBankBytes = 8ULL * 1024 * 1024;
+constexpr uint64_t kMaxTagTotalBytes = 64ULL * 1024 * 1024;
+constexpr uint64_t kMaxMediaFileBytes = 64ULL * 1024 * 1024;
+constexpr uint64_t kMaxMediaTotalBytes = 1ULL * 1024 * 1024 * 1024;
+constexpr uint64_t kMaxIndexBytes = 2ULL * 1024 * 1024;
+constexpr uint64_t kMaxStylesBytes = 8ULL * 1024 * 1024;
+constexpr size_t kMaxArchiveEntries = 20000;
+constexpr size_t kMaxTermMetaBanks = 512;
+constexpr size_t kMaxTagBanks = 512;
+constexpr uint64_t kMaxImportedRecords = 5000000;
+
 struct Files {
   std::vector<int> term_banks;
   std::vector<int> meta_banks;
@@ -45,43 +63,51 @@ struct MediaFile {
 
 void setup_stream_exceptions(std::ofstream& stream) { stream.exceptions(std::ios::failbit | std::ios::badbit); }
 
-std::string read_file_by_index(zip_t* archive, int index) {
+std::string read_file_by_index(zip_t* archive, int index, uint64_t max_size) {
   if (zip_entry_openbyindex(archive, index) != 0) {
-    return "";
+    throw std::runtime_error("could not open dictionary ZIP entry");
   }
 
-  const size_t size = zip_entry_size(archive);
+  const uint64_t size = zip_entry_size(archive);
+  if (size > max_size || size > std::numeric_limits<size_t>::max()) {
+    zip_entry_close(archive);
+    throw std::runtime_error("dictionary ZIP entry exceeds its supported size limit");
+  }
   std::string buffer;
-  buffer.resize(size);
+  buffer.resize(static_cast<size_t>(size));
   ssize_t bytes_read = 0;
   if (size > 0) {
-    bytes_read = zip_entry_noallocread(archive, buffer.data(), size);
+    bytes_read = zip_entry_noallocread(archive, buffer.data(), static_cast<size_t>(size));
   }
   zip_entry_close(archive);
 
-  if (bytes_read < 0) {
-    return "";
+  if (bytes_read < 0 || static_cast<uint64_t>(bytes_read) != size) {
+    throw std::runtime_error("could not read complete dictionary ZIP entry");
   }
 
   return buffer;
 }
 
-std::string read_file_by_name(zip_t* archive, const char* name) {
+std::string read_file_by_name(zip_t* archive, const char* name, uint64_t max_size) {
   if (zip_entry_open(archive, name) != 0) {
     return "";
   }
 
-  const size_t size = zip_entry_size(archive);
+  const uint64_t size = zip_entry_size(archive);
+  if (size > max_size || size > std::numeric_limits<size_t>::max()) {
+    zip_entry_close(archive);
+    throw std::runtime_error(std::string(name) + " exceeds its supported size limit");
+  }
   std::string buffer;
-  buffer.resize(size);
+  buffer.resize(static_cast<size_t>(size));
   ssize_t bytes_read = 0;
   if (size > 0) {
-    bytes_read = zip_entry_noallocread(archive, buffer.data(), size);
+    bytes_read = zip_entry_noallocread(archive, buffer.data(), static_cast<size_t>(size));
   }
   zip_entry_close(archive);
 
-  if (bytes_read < 0) {
-    return "";
+  if (bytes_read < 0 || static_cast<uint64_t>(bytes_read) != size) {
+    throw std::runtime_error(std::string("could not read complete ZIP entry ") + name);
   }
 
   return buffer;
@@ -93,20 +119,103 @@ std::optional<MediaFile> read_media_by_index(zip_t* archive, int index) {
   }
 
   MediaFile out;
-  const size_t size = zip_entry_size(archive);
+  const uint64_t size = zip_entry_size(archive);
+  if (size > kMaxMediaFileBytes || size > std::numeric_limits<size_t>::max()) {
+    zip_entry_close(archive);
+    throw std::runtime_error("dictionary media file exceeds the 64 MiB per-file limit");
+  }
   out.path = zip_entry_name(archive);
-  out.blob.resize(size);
+  out.blob.resize(static_cast<size_t>(size));
   ssize_t bytes_read = 0;
   if (size > 0) {
-    bytes_read = zip_entry_noallocread(archive, out.blob.data(), size);
+    bytes_read = zip_entry_noallocread(archive, out.blob.data(), static_cast<size_t>(size));
   }
   zip_entry_close(archive);
 
-  if (bytes_read < 0) {
-    return std::nullopt;
+  if (bytes_read < 0 || static_cast<uint64_t>(bytes_read) != size) {
+    throw std::runtime_error("could not read complete dictionary media file");
   }
 
   return out;
+}
+
+void checked_add(uint64_t& total, uint64_t amount, uint64_t limit, const char* message) {
+  if (amount > limit - total) throw std::runtime_error(message);
+  total += amount;
+}
+
+void validate_archive(zip_t* archive, const std::string& zip_path) {
+  std::error_code file_error;
+  const uint64_t compressed_size = std::filesystem::file_size(zip_path, file_error);
+  if (file_error) throw std::runtime_error("could not determine dictionary ZIP size");
+  if (compressed_size > kMaxArchiveBytes) {
+    throw std::runtime_error("dictionary ZIP exceeds the 1 GiB compressed size limit");
+  }
+
+  const ssize_t total_entries = zip_entries_total(archive);
+  if (total_entries < 0) throw std::runtime_error("could not inspect dictionary ZIP entries");
+  if (static_cast<uint64_t>(total_entries) > kMaxArchiveEntries) {
+    throw std::runtime_error("dictionary ZIP has more than 20000 entries");
+  }
+
+  uint64_t total_uncompressed = 0;
+  uint64_t total_names = 0;
+  uint64_t term_meta_bytes = 0;
+  uint64_t tag_bytes = 0;
+  uint64_t media_bytes = 0;
+  size_t term_meta_banks = 0;
+  size_t tag_banks = 0;
+
+  for (ssize_t i = 0; i < total_entries; ++i) {
+    if (zip_entry_openbyindex(archive, static_cast<size_t>(i)) != 0) {
+      throw std::runtime_error("could not inspect a dictionary ZIP entry");
+    }
+    const bool is_dir = zip_entry_isdir(archive) == 1;
+    const char* raw_name = zip_entry_name(archive);
+    const std::string name = raw_name == nullptr ? std::string{} : std::string(raw_name);
+    const uint64_t uncompressed = zip_entry_size(archive);
+    zip_entry_close(archive);
+    if (is_dir) continue;
+
+    if (name.empty() || name.size() > kMaxEntryNameBytes) {
+      throw std::runtime_error("dictionary ZIP contains an invalid or excessively long path");
+    }
+    checked_add(total_names, name.size(), kMaxTotalNameBytes,
+                "dictionary ZIP contains too much path metadata");
+    checked_add(total_uncompressed, uncompressed, kMaxArchiveUncompressedBytes,
+                "dictionary expands beyond the 4 GiB uncompressed size limit");
+
+    const std::string_view view(name);
+    const auto slash = view.find_last_of('/');
+    const std::string_view base = slash == std::string_view::npos ? view : view.substr(slash + 1);
+    if (base == "index.json") {
+      if (uncompressed > kMaxIndexBytes) throw std::runtime_error("index.json exceeds the 2 MiB limit");
+    } else if (base == "styles.css") {
+      if (uncompressed > kMaxStylesBytes) throw std::runtime_error("styles.css exceeds the 8 MiB limit");
+    } else if (base.starts_with("term_bank_") || base.starts_with("term_meta_bank_")) {
+      if (++term_meta_banks > kMaxTermMetaBanks) {
+        throw std::runtime_error("dictionary has more than 512 term/meta banks");
+      }
+      if (uncompressed > kMaxTermMetaBankBytes) {
+        throw std::runtime_error("a term/meta bank exceeds the 32 MiB per-file limit");
+      }
+      checked_add(term_meta_bytes, uncompressed, kMaxTermMetaTotalBytes,
+                  "term/meta banks exceed the 2 GiB total limit");
+    } else if (base.starts_with("tag_bank_")) {
+      if (++tag_banks > kMaxTagBanks) throw std::runtime_error("dictionary has more than 512 tag banks");
+      if (uncompressed > kMaxTagBankBytes) {
+        throw std::runtime_error("a tag bank exceeds the 8 MiB per-file limit");
+      }
+      checked_add(tag_bytes, uncompressed, kMaxTagTotalBytes,
+                  "tag banks exceed the 64 MiB total limit");
+    } else {
+      if (uncompressed > kMaxMediaFileBytes) {
+        throw std::runtime_error("a dictionary media file exceeds the 64 MiB per-file limit");
+      }
+      checked_add(media_bytes, uncompressed, kMaxMediaTotalBytes,
+                  "dictionary media exceeds the 1 GiB total limit");
+    }
+  }
 }
 
 Files get_files(zip_t* archive) {
@@ -326,7 +435,7 @@ void write_terms(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>
   }
 
   size_t max_threads =
-      low_ram ? 2 : std::max<size_t>(4, static_cast<const unsigned long>(std::thread::hardware_concurrency()));
+      low_ram ? 1 : std::max<size_t>(4, static_cast<const unsigned long>(std::thread::hardware_concurrency()));
   std::deque<std::future<ProcessedFile>> threads;
   size_t files_done = 0;
 
@@ -335,6 +444,10 @@ void write_terms(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>
     files_done++;
     if (progress) {
       progress(progress_start + (progress_end - progress_start) * (static_cast<double>(files_done) / files.size()));
+    }
+    const uint64_t records = static_cast<uint64_t>(result.term_count) + result.meta_count;
+    if (records > kMaxImportedRecords || processed.count > kMaxImportedRecords - records) {
+      throw std::runtime_error("dictionary exceeds the 5 million term/meta record limit");
     }
     if (processed.data.empty()) {
       return;
@@ -373,7 +486,7 @@ void write_terms(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>
       if (!archive) {
         return ProcessedFile{};
       }
-      std::string content = read_file_by_index(archive, file_index);
+      std::string content = read_file_by_index(archive, file_index, kMaxTermMetaBankBytes);
       zip_close(archive);
       return process_term_bank(content);
     }));
@@ -398,13 +511,17 @@ void write_meta(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>&
   }
 
   size_t max_threads =
-      low_ram ? 2 : std::max<size_t>(4, static_cast<const unsigned long>(std::thread::hardware_concurrency()));
+      low_ram ? 1 : std::max<size_t>(4, static_cast<const unsigned long>(std::thread::hardware_concurrency()));
   std::deque<std::future<ProcessedFile>> threads;
   size_t files_done = 0;
   auto write_processed = [&](ProcessedFile&& processed) {
     files_done++;
     if (progress) {
       progress(progress_start + (progress_end - progress_start) * (static_cast<double>(files_done) / files.size()));
+    }
+    const uint64_t records = static_cast<uint64_t>(result.term_count) + result.meta_count;
+    if (records > kMaxImportedRecords || processed.count > kMaxImportedRecords - records) {
+      throw std::runtime_error("dictionary exceeds the 5 million term/meta record limit");
     }
     if (processed.data.empty()) {
       return;
@@ -425,7 +542,7 @@ void write_meta(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>&
       if (!archive) {
         return ProcessedFile{};
       }
-      std::string content = read_file_by_index(archive, file_index);
+      std::string content = read_file_by_index(archive, file_index, kMaxTermMetaBankBytes);
       zip_close(archive);
       return process_meta_bank(content);
     }));
@@ -477,19 +594,30 @@ size_t write_media(const std::string& path, zip_t* archive, const std::vector<in
   setup_stream_exceptions(media_idx);
 
   size_t media_count = 0;
-  std::vector<char> blobs_buf;
-  std::vector<std::pair<std::string, uint32_t>> index_entries;
+  uint64_t media_bytes = 0;
+  std::vector<std::pair<std::string, uint64_t>> index_entries;
   for (int file_index : files) {
     auto media_file = read_media_by_index(archive, file_index);
     if (!media_file.has_value()) {
       continue;
     }
 
-    uint32_t record_start = blobs_buf.size();
-    write_u16(blobs_buf, media_file->path.size());
-    write_str(blobs_buf, media_file->path);
-    write_u32(blobs_buf, media_file->blob.size());
-    write_bytes(blobs_buf, media_file->blob.data(), media_file->blob.size());
+    checked_add(media_bytes, media_file->blob.size(), kMaxMediaTotalBytes,
+                "dictionary media exceeds the 1 GiB total limit");
+    if (media_file->path.size() > std::numeric_limits<uint16_t>::max() ||
+        media_file->blob.size() > std::numeric_limits<uint32_t>::max()) {
+      throw std::runtime_error("dictionary media entry cannot be represented in the media index");
+    }
+
+    const uint64_t record_start = static_cast<uint64_t>(media.tellp());
+    const uint16_t name_size = static_cast<uint16_t>(media_file->path.size());
+    const uint32_t data_size = static_cast<uint32_t>(media_file->blob.size());
+    media.write(reinterpret_cast<const char*>(&name_size), sizeof(name_size));
+    media.write(media_file->path.data(), static_cast<std::streamsize>(media_file->path.size()));
+    media.write(reinterpret_cast<const char*>(&data_size), sizeof(data_size));
+    if (!media_file->blob.empty()) {
+      media.write(media_file->blob.data(), static_cast<std::streamsize>(media_file->blob.size()));
+    }
 
     index_entries.emplace_back(std::move(media_file->path), record_start);
     media_count++;
@@ -502,7 +630,6 @@ size_t write_media(const std::string& path, zip_t* archive, const std::vector<in
     write_u64(index_buf, offset);
   }
 
-  media.write(blobs_buf.data(), static_cast<std::streamsize>(blobs_buf.size()));
   media_idx.write(index_buf.data(), static_cast<std::streamsize>(index_buf.size()));
   return media_count;
 }
@@ -531,8 +658,9 @@ ImportResult dictionary_importer::import(const std::string& zip_path, const std:
     if (!archive) {
       throw std::runtime_error("failed to open zip");
     }
+    validate_archive(archive, zip_path);
 
-    std::string index_content = read_file_by_name(archive, "index.json");
+    std::string index_content = read_file_by_name(archive, "index.json", kMaxIndexBytes);
     if (index_content.empty()) {
       throw std::runtime_error("could not find or read index.json");
     }
@@ -558,7 +686,7 @@ ImportResult dictionary_importer::import(const std::string& zip_path, const std:
       throw std::runtime_error("failed to write index.json");
     }
 
-    std::string styles = read_file_by_name(archive, "styles.css");
+    std::string styles = read_file_by_name(archive, "styles.css", kMaxStylesBytes);
     if (!styles.empty()) {
       std::ofstream styles_file(path + "/styles.css", std::ios::binary);
       setup_stream_exceptions(styles_file);

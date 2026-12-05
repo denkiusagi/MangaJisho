@@ -1,6 +1,7 @@
 package app.mangajisho.audio
 
 import app.mangajisho.dictionary.JapaneseText
+import app.mangajisho.net.BoundedStreams
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -25,6 +26,9 @@ object AudioDownloader {
     const val CONNECT_TIMEOUT_MS = 10_000
     const val READ_TIMEOUT_MS = 15_000
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android) MangaJisho/1.0"
+    private const val MAX_TEXT_RESPONSE_BYTES = 2L * 1024 * 1024
+    private const val MAX_JSON_RESPONSE_BYTES = 4L * 1024 * 1024
+    private const val MAX_AUDIO_RESPONSE_BYTES = 16L * 1024 * 1024
 
     /**
      * SHA-256 of the "audio not found" MP3 JapanesePod101 returns for missing
@@ -216,7 +220,9 @@ object AudioDownloader {
         try {
             val code = connection.responseCode
             if (code !in 200..299) throw IOException("HTTP $code for $url")
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            connection.inputStream.use {
+                BoundedStreams.readText(it, MAX_TEXT_RESPONSE_BYTES, connection.contentLengthLong)
+            }
         } finally {
             connection.disconnect()
         }
@@ -247,7 +253,9 @@ object AudioDownloader {
                     throw IOException("Not audio (Content-Type: $contentType)")
                 }
             }
-            connection.inputStream.use { it.readBytes() }.also {
+            connection.inputStream.use {
+                BoundedStreams.readBytes(it, MAX_AUDIO_RESPONSE_BYTES, connection.contentLengthLong)
+            }.also {
                 if (it.isEmpty()) throw IOException("Empty audio response")
             }
         } finally {
@@ -272,7 +280,9 @@ object AudioDownloader {
                 connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
                 val code = connection.responseCode
                 if (code !in 200..299) throw IOException("HTTP $code for $url")
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                connection.inputStream.use {
+                    BoundedStreams.readText(it, MAX_JSON_RESPONSE_BYTES, connection.contentLengthLong)
+                }
             } finally {
                 connection.disconnect()
             }

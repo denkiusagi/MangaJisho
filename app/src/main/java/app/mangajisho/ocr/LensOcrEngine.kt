@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import app.mangajisho.net.BoundedStreams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -178,10 +179,14 @@ class LensOcrEngine(
                 connection.outputStream.use { it.write(payload) }
                 status = connection.responseCode
                 if (status == HttpURLConnection.HTTP_OK) {
-                    return connection.inputStream.use { it.readBytes() }
+                    return connection.inputStream.use {
+                        BoundedStreams.readBytes(it, MAX_RESPONSE_BYTES, connection.contentLengthLong)
+                    }
                 }
                 val detail = runCatching {
-                    connection.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    connection.errorStream?.use {
+                        BoundedStreams.readText(it, MAX_ERROR_BYTES, connection.contentLengthLong)
+                    }
                 }.getOrNull()
                 lastError = IOException(
                     "Google Lens request failed (HTTP $status)${detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}"
@@ -208,6 +213,8 @@ class LensOcrEngine(
         const val READ_TIMEOUT_MS = 30_000
         const val MAX_ATTEMPTS = 2
         const val RETRY_DELAY_MS = 1_000L
+        const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
+        const val MAX_ERROR_BYTES = 64L * 1024
     }
 }
 

@@ -5,7 +5,8 @@ data class ImportResult(
     val termCount: Long,
     val metaCount: Long,
     val mediaCount: Long,
-    val storagePath: String
+    val storagePath: String,
+    val errorMessage: String = ""
 )
 
 data class GlossaryEntry(

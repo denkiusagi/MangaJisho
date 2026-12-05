@@ -3,6 +3,8 @@ package app.mangajisho.ui.settings
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import app.mangajisho.dictionary.DictionaryArchiveLimits
+import app.mangajisho.net.BoundedStreams
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -15,6 +17,8 @@ import app.mangajisho.dictionary.DictionaryImportProgress
 import app.mangajisho.dictionary.DictionaryManager
 import app.mangajisho.dictionary.ImportedDictionary
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,10 +113,39 @@ class SettingsViewModel(
                     // never let a duplicate name overwrite an existing import.
                     val safeName = safeZipFileName(queryDisplayName(uri) ?: "dictionary.zip")
                     val dest = uniqueDestination(dir, safeName)
+                    val part = File(dir, dest.name + ".part")
                     withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } ?: error("Could not read the selected file")
+                        try {
+                            val declaredSize = querySize(uri) ?: -1L
+                            if (declaredSize > DictionaryArchiveLimits.MAX_COMPRESSED_BYTES) {
+                                throw IOException(
+                                    "Dictionary ZIP exceeds the " +
+                                        "${BoundedStreams.formatBytes(DictionaryArchiveLimits.MAX_COMPRESSED_BYTES)} limit"
+                                )
+                            }
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(part).use { output ->
+                                    try {
+                                        BoundedStreams.copy(
+                                            input,
+                                            output,
+                                            DictionaryArchiveLimits.MAX_COMPRESSED_BYTES,
+                                            declaredSize
+                                        )
+                                    } catch (e: BoundedStreams.SizeLimitExceededException) {
+                                        throw IOException(
+                                            "Dictionary ZIP exceeds the " +
+                                                "${BoundedStreams.formatBytes(DictionaryArchiveLimits.MAX_COMPRESSED_BYTES)} limit",
+                                            e
+                                        )
+                                    }
+                                    output.fd.sync()
+                                }
+                            } ?: error("Could not read the selected file")
+                            if (!part.renameTo(dest)) throw IOException("Could not save the selected dictionary")
+                        } finally {
+                            if (part.exists()) part.delete()
+                        }
                     }
                     dest
                 }
@@ -268,6 +301,15 @@ class SettingsViewModel(
                 } else {
                     null
                 }
+            }
+    }.getOrNull()
+
+    private fun querySize(uri: Uri): Long? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index < 0 || cursor.isNull(index)) null else cursor.getLong(index).takeIf { it >= 0L }
             }
     }.getOrNull()
 }

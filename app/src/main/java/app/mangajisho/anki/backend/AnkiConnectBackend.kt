@@ -3,8 +3,7 @@ package app.mangajisho.anki.backend
 import app.mangajisho.anki.AnkiDuplicateChecker
 import app.mangajisho.anki.AnkiNote
 import app.mangajisho.anki.DuplicateScope
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import app.mangajisho.net.BoundedStreams
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,7 +43,13 @@ class AnkiConnectBackend(
             val key = apiKey()?.takeIf { it.isNotBlank() }
             if (key != null) body.put("key", key)
             val url = validatedServerUrl()
-            val raw = transport?.invoke(url, body.toString()) ?: post(url, body.toString())
+            val maxResponseBytes = if (action == "retrieveMediaFile") {
+                MAX_MEDIA_RESPONSE_BYTES
+            } else {
+                MAX_RESPONSE_BYTES
+            }
+            val raw = transport?.invoke(url, body.toString())
+                ?: post(url, body.toString(), maxResponseBytes)
             val response = parseResponse(raw)
             if (!response.isNull("error")) {
                 throw AnkiException.ankiError(response.optString("error", "unknown error"))
@@ -103,7 +108,7 @@ class AnkiConnectBackend(
         return JSONObject().put("result", parsed).put("error", JSONObject.NULL)
     }
 
-    private fun post(url: String, body: String): String {
+    private fun post(url: String, body: String, maxResponseBytes: Long): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -116,7 +121,14 @@ class AnkiConnectBackend(
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 ?: throw AnkiException.unreachable("AnkiConnect HTTP $code")
-            return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            return stream.use {
+                BoundedStreams.readText(it, maxResponseBytes, connection.contentLengthLong)
+            }
+        } catch (e: BoundedStreams.SizeLimitExceededException) {
+            throw AnkiException.unreachable(
+                "AnkiConnect response exceeded the ${BoundedStreams.formatBytes(maxResponseBytes)} limit",
+                e
+            )
         } catch (e: AnkiException) {
             throw e
         } catch (e: Exception) {
@@ -356,6 +368,8 @@ class AnkiConnectBackend(
          * actions such as `canAddNotesWithErrorDetail` and `multi`.
          */
         const val REMOTE_VERSION = 6
+        private const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
+        private const val MAX_MEDIA_RESPONSE_BYTES = 48L * 1024 * 1024
 
         /**
          * Maps a transport failure to a typed error. A cleartext block is the

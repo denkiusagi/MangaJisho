@@ -44,13 +44,16 @@ namespace {
     }
 
     jobject new_import_result(JNIEnv *env, bool success, jlong term_count, jlong meta_count,
-                              jlong media_count, const std::string &storage_path) {
+                              jlong media_count, const std::string &storage_path,
+                              const std::string &error_message) {
         jclass cls = env->FindClass("de/manhhao/hoshi/ImportResult");
-        jmethodID ctor = env->GetMethodID(cls, "<init>", "(ZJJJLjava/lang/String;)V");
+        jmethodID ctor = env->GetMethodID(cls, "<init>", "(ZJJJLjava/lang/String;Ljava/lang/String;)V");
         jstring j_storage_path = new_string(env, storage_path);
+        jstring j_error_message = new_string(env, error_message);
         jobject result = env->NewObject(cls, ctor, static_cast<jboolean>(success), term_count, meta_count,
-                                        media_count, j_storage_path);
+                                        media_count, j_storage_path, j_error_message);
         env->DeleteLocalRef(j_storage_path);
+        env->DeleteLocalRef(j_error_message);
         return result;
     }
 
@@ -276,7 +279,8 @@ Java_de_manhhao_hoshi_HoshiDicts_importDictionary(JNIEnv *env, jobject, jstring 
             zip_path_str, output_dir_str, true, [](double p) { g_import_progress.store(p); });
     return new_import_result(env, result.success, static_cast<jlong>(result.term_count),
                              static_cast<jlong>(result.meta_count),
-                             static_cast<jlong>(result.media_count), result.storage_path);
+                             static_cast<jlong>(result.media_count), result.storage_path,
+                             result.errors.empty() ? std::string{} : result.errors.front());
 }
 
 extern "C" JNIEXPORT jdouble JNICALL

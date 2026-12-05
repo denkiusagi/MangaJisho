@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import app.mangajisho.net.BoundedStreams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -66,13 +67,15 @@ object DictionaryDownloader {
             var written = resumeFrom
             connection.inputStream.buffered().use { input ->
                 FileOutputStream(part, resumeFrom > 0).use { output ->
-                    val buffer = ByteArray(BUFFER)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        written += read
+                    val downloadContext = currentCoroutineContext()
+                    BoundedStreams.copy(
+                        input = input,
+                        output = output,
+                        maxBytes = spec.sizeBytes - resumeFrom,
+                        contentLength = connection.contentLengthLong
+                    ) { copied ->
+                        downloadContext.ensureActive()
+                        written = resumeFrom + copied
                         onProgress?.invoke(written)
                     }
                     output.fd.sync()
@@ -81,10 +84,11 @@ object DictionaryDownloader {
 
             // Unusable bytes are dropped so a retry restarts rather than resumes
             // onto a bad prefix; a network failure keeps the .part for resuming.
-            if (part.length() != spec.sizeBytes) {
+            val actualLength = part.length()
+            if (actualLength != spec.sizeBytes) {
                 part.delete()
                 throw IOException(
-                    "${spec.name}: expected ${spec.sizeBytes} B, got ${part.length()} B"
+                    "${spec.name}: expected ${spec.sizeBytes} B, got $actualLength B"
                 )
             }
             if (!sha256(part).equals(spec.sha256, ignoreCase = true)) {
@@ -93,6 +97,9 @@ object DictionaryDownloader {
             }
             if (!part.renameTo(target)) throw IOException("Could not finalize ${spec.name}")
             target
+        } catch (e: BoundedStreams.SizeLimitExceededException) {
+            part.delete()
+            throw IOException("${spec.name}: downloaded data exceeded its expected file size", e)
         } finally {
             connection.disconnect()
         }
