@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="0 0 432 432">
+  <rect id="background" width="100%" height="100%" fill="#5203D5"/>
+  <ellipse id="Ellipse" fill="#FFFFFF" cx="216" cy="216" rx="193.76" ry="193.76"/>
+  <rect id="Rectangle" fill="#9374EC" x="120.59" y="83.89" width="190.82" height="264.21"/>
+  <rect id="Rectangle_2" fill="#7649F8" x="120.59" y="83.89" width="22.02" height="264.21"/>
+  <ellipse id="Ellipse_2" fill="#FFFFFF" cx="227.01" cy="216" rx="73.39" ry="73.39"/>
+  <text id="Text" fill="#7649F8" x="168.3" y="233.61" font-size="58.71" font-family="Geist, Inter, system-ui, sans-serif" font-weight="600" text-anchor="start" xml:space="preserve" style="white-space:pre">辞書</text>
+  <path id="Compound_Path" fill="#7649F8" d="M 271.04 348.11 L 300.4 348.11 L 300.4 381.09 L 285.72 366.41 L 271.04 381.09 Z"/>
+</svg>

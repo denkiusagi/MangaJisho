@@ -70,3 +70,8 @@ session-*.md
 tempTools/
 
 screenshots/
+
+# Repo assets (e.g. README screenshots): keep everything under blob/ tracked,
+# overriding the *.png / screenshot rules above.
+!blob/
+!blob/**

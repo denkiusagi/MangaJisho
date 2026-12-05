@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Android 12+ SplashScreen: keep the launch background dark and matching
+         the launcher icon. The base theme supplies windowBackground for older
+         versions and for the window after the splash. -->
+    <style name="Theme.MangaJisho" parent="Theme.MangaJisho.Base">
+        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
+    </style>
+</resources>

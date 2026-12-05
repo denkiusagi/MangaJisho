@@ -77,8 +77,9 @@ suspend fun buildTemplateData(
     furiganaResolver: SentenceFuriganaResolver? = null
 ): TemplateBuild {
     val term = entry.term
-    val expression = term.expression.ifEmpty { entry.matched }
-    val reading = term.reading
+    val matched = removeJapaneseIntercharacterWhitespace(entry.matched)
+    val expression = removeJapaneseIntercharacterWhitespace(term.expression.ifEmpty { matched })
+    val reading = removeJapaneseIntercharacterWhitespace(term.reading)
     val sections = term.glossaries.toList()
     val firstDict = sections.firstOrNull()?.dictName ?: ""
 
@@ -206,13 +207,18 @@ suspend fun buildTemplateData(
     }
 
 // ---- Cloze ----
-    val sentence = context.sentence.ifBlank { context.fullQuery }
+    val fullQuery = removeJapaneseIntercharacterWhitespace(context.fullQuery)
+    val sentence = removeJapaneseIntercharacterWhitespace(
+        context.sentence.ifBlank { fullQuery }
+    )
     // Never derived from `sentence`: the readings the OCR recovered are carried
     // separately so `{sentence}` stays plain and a template opts in to the
     // annotated form through `{sentenceWithFurigana}`.
-    val sentenceWithFurigana = context.sentenceWithFurigana.ifBlank { sentence }
-    val offset = sentence.indexOf(entry.matched).takeIf { it >= 0 } ?: 0
-    val end = (offset + entry.matched.length).coerceAtMost(sentence.length)
+    val sentenceWithFurigana = removeJapaneseIntercharacterWhitespace(
+        context.sentenceWithFurigana.ifBlank { sentence }
+    )
+    val offset = sentence.indexOf(matched).takeIf { it >= 0 } ?: 0
+    val end = (offset + matched.length).coerceAtMost(sentence.length)
     val body = sentence.substring(offset, end)
     val bodyKana = JapaneseText.distributeFurigana(expression, reading).let { segments ->
         // Approximation of getCloze's inflected distribution (documented).
@@ -298,8 +304,8 @@ suspend fun buildTemplateData(
         "phoneticTranscriptions" to emptyList<Any?>(),
         "inflectionRuleChainCandidates" to inflectionCandidates,
         "score" to term.score,
-        "source" to entry.matched,
-        "rawSource" to context.fullQuery,
+        "source" to matched,
+        "rawSource" to fullQuery,
         "sourceTerm" to entry.deinflected,
         "url" to context.url,
         "cloze" to cloze,
@@ -309,7 +315,7 @@ suspend fun buildTemplateData(
 
     // ---- Sentence furigana (Yomitan's `_getTextFurigana` path) ----
     val textFurigana = if (furiganaResolver != null) {
-        buildSentenceFuriganaEntries(sentence, expression.ifEmpty { entry.matched }, reading, furiganaResolver)
+        buildSentenceFuriganaEntries(sentence, expression.ifEmpty { matched }, reading, furiganaResolver)
     } else {
         emptyList()
     }
@@ -368,10 +374,12 @@ suspend fun buildTemplateData(
         // App-specific: the whole OCR'd text block (balloon) the lookup came
         // from, of which `sentence` is one sentence when the popup works in
         // sentence units. Reached as `{ocr-text}` via its own partial.
-        "ocrText" to context.ocrText.ifBlank { sentence },
+        "ocrText" to removeJapaneseIntercharacterWhitespace(
+            context.ocrText.ifBlank { sentence }
+        ),
         "context" to mapOf(
-            "query" to context.fullQuery,
-            "fullQuery" to context.fullQuery,
+            "query" to fullQuery,
+            "fullQuery" to fullQuery,
             "sentence" to sentence,
             "sentenceWithFurigana" to sentenceWithFurigana,
             // Raw: what the user actually typed, unlike the resolved top-level

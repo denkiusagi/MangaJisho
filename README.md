@@ -1,83 +1,100 @@
 # MangaJisho
 
-An Android OCR Japanese floating dictionary — a Yomitan-style popup dictionary
-with on-device manga OCR, like PopLingo. Point the side tab at manga text, and
-get definitions in a floating window over any app.
+MangaJisho is an Android Japanese dictionary for reading manga and other Japanese text. It uses OCR to find text, then shows dictionary entries in a popup or in the app.
+
+![MangaJisho app screens](blob/readme/screens.png)
 
 ## Features
 
-- **Yomitan dictionary support** — import and query any `.zip` dictionary that
-  works with Yomitan (terms, frequency, pitch).
-- **Floating dictionary window** — a popup showing definitions over any app.
-- **Always-on-top side tab** — an edge handle to start a lookup from any screen.
-- **On-device OCR** — a choice of engines (Manga OCR Lite, Baberu OCR,
-  PP-OCRv6 Manga, Hayai OCR) plus optional Google Lens.
-- **In-place screen selection** — draw a region on the live screen and OCR it.
-- **Anki mining** — Yomitan-compatible Handlebars templates, media, audio.
-- **Themes** — light/dark/system, dynamic colour, a large set of fixed themes
-  ported from Komikku, and a seed-colour Custom theme.
+- **Look up text anywhere** — use the always-on-top edge tab to select text on screen and open a dictionary popup. You can also drag the tab over selectable text in supported apps, or use Android's text-selection action.
+- **OCR for manga** — select a region on screen, or open a photo from the camera or gallery. OCR is split into reading blocks where possible, with navigation between sentences in longer blocks.
+- **Choose an OCR engine** — on-device options include Manga OCR Lite, Baberu OCR, PP-OCRv6 Manga and Hayai OCR. Google Lens is available as an online option. Text detection can be configured independently for compatible engines.
+- **Furigana support** — detect readings in manga text, show or hide them, and use the recognized readings when creating Anki cards.
+- **Yomitan dictionaries** — import dictionary `.zip` files compatible with Yomitan, including term, frequency and pitch-accent dictionaries. Reorder and disable dictionaries to control lookup priority.
+- **Yomitan-style results** — definitions support structured content, dictionary styles, frequency information, pitch accents, audio and links between entries.
+- **Anki integration** — add and manage cards with AnkiDroid or AnkiConnect, customize card fields with Handlebars templates, and include sentence text, screenshots and audio.
+- **Reading tools and customization** — browse created cards, play pronunciation audio, choose from light/dark and color themes, and configure the popup and edge tab.
+- **Reader source detection** — optionally detect manga, chapter and page information from supported Tachiyomi-family reader apps for Anki cards.
 
-## Build
+## Download and setup
 
-Gradle (Kotlin DSL), single `:app` module, package `app.mangajisho`.
+Download the latest APK from [GitHub Releases](https://github.com/denkiusagi/MangaJisho/releases). MangaJisho requires **Android 8.0 (API 26) or later**.
+
+For a first lookup:
+
+1. Import one or more Yomitan-compatible `.zip` dictionaries from **Settings → Dictionaries**. Dictionary files are not included with the app; use dictionaries whose licenses permit your use.
+2. In **Settings → OCR**, choose an OCR engine and, if needed, a text-detection model. Download the model packs you want to use. This requires an internet connection and enough free storage; the app downloads only the selected models.
+3. To look up text over other apps, enable the MangaJisho accessibility service when Android prompts you. It powers the edge tab, screen selection, and text reading. You can turn it off again in Android's Accessibility settings.
+
+Camera access is only needed for taking a photo inside the app; gallery OCR does not require it. Anki and reader integrations are optional.
+
+### Model downloads and network use
+
+Released builds do not bundle the large OCR model weights. Downloaded models are stored on the device and can be removed from **Settings → OCR**. Most OCR engines run locally after their models are installed. Google Lens is an online engine and sends the selected image to Google for recognition. Model downloads, online OCR and pronunciation audio require network access.
+
+## How to use it
+
+- **On-screen lookup:** tap the edge tab, draw a rectangle around Japanese text, and confirm. In the popup, tap a different character or use the underline picker to choose where the dictionary lookup begins.
+- **Camera or gallery:** open the OCR tab, take a photo or choose an image, then tap a detected text block to read it. The image can be zoomed and panned.
+- **Search:** enter Japanese text in the Dictionary tab for a regular in-app lookup.
+- **Anki:** connect AnkiDroid or configure AnkiConnect in **Settings → Anki**, then add a card from a dictionary result or the card browser.
+
+## Building from source
+
+MangaJisho is an Android Studio / Gradle project written in Kotlin with Jetpack Compose. It has two Gradle modules: `:app` and the vendored `:hoshidicts` dictionary engine.
+
+### Requirements
+
+- Android Studio with the Android SDK Platform 37 installed
+- JDK 17 (Android Studio's bundled runtime is suitable)
+- Android NDK and CMake for the native `:hoshidicts` module; Gradle/Android Gradle Plugin will prompt to install required components
+
+The app supports `arm64-v8a` devices and `x86_64` emulators. Its minimum Android version is API 26.
+
+### Build commands
+
+From the project root, build a debug APK with Android Studio or the Gradle wrapper. To install it, use Android Studio's Run action or install the APK from `app/build/outputs/apk/debug/` on a device.
 
 ```sh
+# macOS / Linux
 ./gradlew assembleDebug
+
+# Windows PowerShell
+.\gradlew.bat assembleDebug
 ```
 
-The debug build bundles the OCR model weights by default (large APK). On the first
-bundled build, Gradle downloads missing model files into `app/src/models/assets`
-from pinned upstream revisions and verifies their expected size and SHA-256.
-The `.onnx` and `.tflite` files are ignored by Git; small vocabulary,
-dictionary, tokenizer, and position-table support files remain tracked. Run
-`./gradlew :app:downloadOcrModels` to populate the local directory explicitly.
-Use `-PmjModelsDir=<path>` for another directory or `-PmjVerifyModels=true` to
-hash-check files already present.
+The default debug build bundles OCR model assets and is large (about 389 MB).
+Gradle downloads missing model files into `app/src/models/assets` from pinned
+upstream revisions and verifies their expected size and SHA-256. These `.onnx`
+and `.tflite` files are ignored by Git; small vocabulary, dictionary, tokenizer,
+and position-table support files remain tracked. You can populate the local directory explicitly with
+`./gradlew :app:downloadOcrModels`. Set `-PmjModelsDir=<path>` to use another
+directory, or `-PmjVerifyModels=true` to hash-check files already present.
 
-Pass `-PmjBundleModels=false` for the download-only build used by release; the
-app downloads selected models at runtime in that build.
+To build a smaller APK that downloads models from within the app instead:
 
-### App versioning
+```sh
+# macOS / Linux
+./gradlew assembleDebug -PmjBundleModels=false
 
-Tag release versions on `master` as `vMAJOR.MINOR.PATCH` (for example,
-`v0.4.2`). Gradle reads the nearest reachable version tag during the build.
-Builds on `master` use the tag as-is; other branches append the sanitized
-branch name and short commit hash, such as `v0.4.2-dev-8a96265` or
-`v0.4.2-feature-reader-fix-8a96265`. Before the first version tag, the base is
-`v0.0.0`. Android's `versionCode` is the git commit count.
+# Windows PowerShell
+.\gradlew.bat assembleDebug -PmjBundleModels=false
+```
 
-When adding GitHub Actions builds, fetch full history and tags (`fetch-depth: 0`)
-so Gradle can derive the same version from CI checkouts.
+The download-only APK is about 136.5 MB. Release builds always exclude the model weights. APKs are written under `app/build/outputs/apk/`.
 
-## Credits
+Run the local JVM unit tests with:
 
-- **Yomitan** (https://github.com/yomidevs/yomitan) — the result rendering, Anki
-  field templates/helpers and audio logic are ports of Yomitan, used under the
-  GNU GPL v3.0 or later.
-- **Komikku** (https://github.com/komikku-app/komikku), itself built on
-  TachiyomiSY / Mihon / Tachiyomi (`Copyright 2015 Javier Tomás`) — the fixed
-  app colour themes are ported 1:1, used under the Apache License 2.0. Per-theme
-  credits (LuftVerbot, ghostbear, ztimms73, CarlosEsco/Jays2Kings/CrepeTF, Osyx,
-  CrepeTF, Soitora, NahutabDevelop, Riztard) are listed in
-  `THIRD_PARTY_NOTICES.md`.
-- **Catppuccin** (MIT), **Nord** (MIT), **Tokyo Night** (MIT) — colour palettes.
-- **hoshidicts** (MIT), **MaterialKolor / material-color-utilities** (MIT),
-  **colorpicker-compose** (Apache-2.0), **Handlebars.java** (Apache-2.0),
-  **AndroidX / Jetpack Compose** (Apache-2.0), **Google AI Edge LiteRT**
-  (Apache-2.0), **ONNX Runtime** (MIT).
+```sh
+./gradlew :app:testDebugUnitTest
+```
 
-The full text of every third-party license is in
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and is also bundled in the
-app under Settings → About → Open-source licenses.
+### Versioning
 
-## License
+Release versions use Git tags in the form `vMAJOR.MINOR.PATCH` (for example, `v0.4.2`). Gradle derives the app version from the nearest reachable version tag. Development builds include the branch name and short commit hash; before the first version tag, the base version is `v0.0.0`. CI builds should fetch full Git history and tags (`fetch-depth: 0`) so version derivation works consistently.
 
-Copyright (C) 2026 MangaJisho contributors
+## License and acknowledgements
 
-MangaJisho is free software: you can redistribute it and/or modify it under the
-terms of the **GNU General Public License, version 3 or later** (see
-[`LICENSE`](LICENSE)).
+MangaJisho is licensed under the [GNU General Public License v3 or later](LICENSE). The repository is the Corresponding Source for builds of the app.
 
-Because the app includes GPL-3.0-or-later portions derived from Yomitan, the
-combined work is distributed under the GPL. The **Corresponding Source** is this
-repository, including the exact revision the binary was built from.
+The app incorporates work from [Yomitan](https://github.com/yomidevs/yomitan), including its result rendering, Anki templates/helpers and audio logic. It also uses hoshidicts, Komikku/Tachiyomi theme work, and other open-source libraries. Full attributions and license texts are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), also available in the app under **Settings → About → Open-source licenses**.

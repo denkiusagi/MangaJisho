@@ -177,7 +177,7 @@ class SentenceFuriganaTest {
         assertTrue(html.contains("<ruby>食<rt>た</rt></ruby>"))
         val plain = engine.renderField("{sentence-furigana-plain}", source, build, errors)
         assertTrue(errors.isEmpty())
-        assertEquals("ご 飯[はん]を 食[た]べる", plain)
+        assertEquals("ご飯[はん]を食[た]べる", plain)
     }
 
     @Test

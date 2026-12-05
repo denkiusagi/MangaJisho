@@ -7,4 +7,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Launch/splash window background. Matches the app's default theme
+         background (Material 3 light), so the splash blends into the app. The
+         dark value lives in values-night/colors.xml. -->
+    <color name="splash_background">#FFFEF7FF</color>
 </resources>

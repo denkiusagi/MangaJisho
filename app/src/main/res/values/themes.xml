@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MangaJisho" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Window background is what the system shows before the activity draws
+         (the starting window) and is the pre-Android-12 splash background. -->
+    <style name="Theme.MangaJisho.Base" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
+    </style>
+
+    <style name="Theme.MangaJisho" parent="Theme.MangaJisho.Base" />
 
     <style name="Theme.MangaJisho.Translucent" parent="android:Theme.Translucent.NoTitleBar" />
 

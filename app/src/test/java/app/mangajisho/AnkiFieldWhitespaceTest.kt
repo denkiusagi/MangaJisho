@@ -79,4 +79,40 @@ class AnkiFieldWhitespaceTest {
             )
         }
     }
+
+    @Test
+    fun noteFieldsRemoveWhitespaceBetweenJapaneseCharacters() {
+        val format = AnkiCardFormat(
+            type = CardFormatType.TERM,
+            name = "t",
+            fields = linkedMapOf(
+                "Sentence" to AnkiField("{sentence}"),
+                "OCR" to AnkiField("{ocr-text}"),
+                "Expression" to AnkiField("{expression}"),
+                "Mixed" to AnkiField("日本 語 and English")
+            )
+        )
+        val spacedEntry = entry().copy(
+            matched = "陽 だまり",
+            term = entry().term.copy(expression = "陽 だまり")
+        )
+        val build = runBlocking {
+            AnkiNoteBuilder.createNote(
+                entry = spacedEntry,
+                format = format,
+                context = AnkiNoteContext(
+                    fullQuery = "陽 だまり",
+                    sentence = "陽 だまり で とかされたい",
+                    ocrText = "陽 だまり で とかされたい"
+                ),
+                extraTags = emptyList(),
+                templateSource = defaultSource()
+            )
+        }
+
+        assertEquals("陽だまりでとかされたい", build.note.fields["Sentence"])
+        assertEquals("陽だまりでとかされたい", build.note.fields["OCR"])
+        assertEquals("陽だまり", build.note.fields["Expression"])
+        assertEquals("日本語 and English", build.note.fields["Mixed"])
+    }
 }
