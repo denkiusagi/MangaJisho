@@ -49,7 +49,7 @@ data class ModelPack(
  * Sources (all Apache-2.0 or compatible, weights verbatim upstream):
  * - `bluolightning/manga-ocr-mobile` @ 2162b12d — Manga OCR Lite (TFLite, FP16)
  * - `genshiai-daichi/baberu-ocr` @ d9cc1315 — Baberu OCR (ONNX, INT4/INT8)
- * - `Kellenok/PP-OCRv6_manga` @ ba1d479e — PP-OCRv6 manga det + rec
+ * - `Kellenok/PP-OCRv6_manga` @ d090c421 — PP-OCRv6 manga det + rec
  * - `RapidAI/RapidOCR` @ v3.9.2 (ModelScope) — PP-OCRv5 line detector
  * - `JustANormalTinkerer/hayai-ocr-v2-tflite` @ f73d1c1b — Hayai OCR v2.1
  *   (LiteRT, dynamic int4), `litert_exports/dynamic_wi4`
@@ -67,7 +67,7 @@ object ModelCatalogue {
     private const val BABERU_REV = "d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae"
 
     private const val V6_REPO = "Kellenok/PP-OCRv6_manga"
-    private const val V6_REV = "ba1d479e8a61a20e8318c9758c73fbbbd290b98d"
+    private const val V6_REV = "d090c421598eadd2e179ad62c29ff0767492072c"
 
     private const val HAYAI_REPO = "JustANormalTinkerer/hayai-ocr-v2-tflite"
     private const val HAYAI_REV = "f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21"

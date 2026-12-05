@@ -1,0 +1,146 @@
+[
+  {
+    "id": "manga_ocr_encoder",
+    "fileName": "encoder.tflite",
+    "label": "Manga OCR Lite encoder",
+    "url": "https://huggingface.co/bluolightning/manga-ocr-mobile/resolve/2162b12db1fe84dc7235bc36046974d39baef83a/v1_fp16/encoder.tflite",
+    "sha256": "d724e5682c874b98202d4ac8f3e84848cd9d06a5e27cb0dadb27ebaea1b35f47",
+    "sizeBytes": 8454520,
+    "assetPath": "ocr_fast/encoder.tflite"
+  },
+  {
+    "id": "manga_ocr_decoder",
+    "fileName": "decoder.tflite",
+    "label": "Manga OCR Lite decoder",
+    "url": "https://huggingface.co/bluolightning/manga-ocr-mobile/resolve/2162b12db1fe84dc7235bc36046974d39baef83a/v1_fp16/decoder.tflite",
+    "sha256": "116db3f02364ceac91f86f46e54979d4fd7209e8d8820f3812410b0d732ee2b8",
+    "sizeBytes": 12806008,
+    "assetPath": "ocr_fast/decoder.tflite"
+  },
+  {
+    "id": "manga_ocr_vocab",
+    "fileName": "vocab.txt",
+    "label": "Manga OCR Lite vocabulary",
+    "url": "https://huggingface.co/bluolightning/manga-ocr-mobile/resolve/2162b12db1fe84dc7235bc36046974d39baef83a/v1_fp16/tokenizer/vocab.txt",
+    "sha256": "879d9a69df070dbdf143f64bb3daf73d367741980f18a2f6d08a12e68a598a11",
+    "sizeBytes": 37193,
+    "assetPath": "ocr_fast/vocab.txt"
+  },
+  {
+    "id": "baberu_vision",
+    "fileName": "vision_int4.onnx",
+    "label": "Baberu vision encoder (INT4)",
+    "url": "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae/onnx/vision_int4.onnx",
+    "sha256": "9526bcf99eb8de805df7ea2f66b385cfcbcb5dff0e99a5dcfb02bdb2d4182bde",
+    "sizeBytes": 52293486,
+    "assetPath": "ocr_baberu/vision_int4.onnx"
+  },
+  {
+    "id": "baberu_prefill",
+    "fileName": "decoder_prefill_int8.onnx",
+    "label": "Baberu decoder prefill (INT8)",
+    "url": "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae/onnx/decoder_prefill_int8.onnx",
+    "sha256": "4f8d28d4e5e8b6c7f3a4510663aa0a9199a7eec06bcb1dc0afb3ca571494e97f",
+    "sizeBytes": 35133596,
+    "assetPath": "ocr_baberu/decoder_prefill_int8.onnx"
+  },
+  {
+    "id": "baberu_step",
+    "fileName": "decoder_step_int8.onnx",
+    "label": "Baberu decoder step (INT8)",
+    "url": "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae/onnx/decoder_step_int8.onnx",
+    "sha256": "2eaf792ca70b67e55140ef0bcfbfc3c3b1e07d72ca277dcc46aae27c81f27ac8",
+    "sizeBytes": 33929034,
+    "assetPath": "ocr_baberu/decoder_step_int8.onnx"
+  },
+  {
+    "id": "baberu_vocab",
+    "fileName": "vocab.json",
+    "label": "Baberu vocabulary",
+    "url": "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/d9cc13153e9a1cd8fdfa3b7b1cc329da2020aeae/tokenizer/vocab.json",
+    "sha256": "681de4eb83154a397af49e2ddae4705041b12a22e16fe00860b829e889e5f47c",
+    "sizeBytes": 130761,
+    "assetPath": "ocr_baberu/vocab.json"
+  },
+  {
+    "id": "ppocrv6_detector",
+    "fileName": "manga_det_v0.2.onnx",
+    "label": "PP-OCRv6 manga line detector (FP32)",
+    "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d090c421598eadd2e179ad62c29ff0767492072c/det/manga_det_v0.2.onnx",
+    "sha256": "d132078c46e292b226fb5a2ca52a7612ad319262dfdf493e7d8e3be435295978",
+    "sizeBytes": 1816954,
+    "assetPath": "ocr_ppocrv6/manga_det_v0.2.onnx"
+  },
+  {
+    "id": "ppocrv6_recognizer",
+    "fileName": "manga_rec_v0.2_fp16.onnx",
+    "label": "PP-OCRv6 manga recognizer (FP16)",
+    "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d090c421598eadd2e179ad62c29ff0767492072c/rec/manga_rec_v0.2_fp16.onnx",
+    "sha256": "bdb358216a4715494a7eab1932a2e10b340231320f846c21cb5d1f9df7c2df8c",
+    "sizeBytes": 10632516,
+    "assetPath": "ocr_ppocrv6/manga_rec_v0.2_fp16.onnx"
+  },
+  {
+    "id": "ppocrv6_dict",
+    "fileName": "ppocrv6_dict.txt",
+    "label": "PP-OCRv6 character dictionary",
+    "url": "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d090c421598eadd2e179ad62c29ff0767492072c/ppocrv6_dict.txt",
+    "sha256": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d",
+    "sizeBytes": 74947,
+    "assetPath": "ocr_ppocrv6/ppocrv6_dict.txt"
+  },
+  {
+    "id": "ppocrv5_detector",
+    "fileName": "ch_PP-OCRv5_mobile_det.onnx",
+    "label": "PP-OCRv5 line detector",
+    "url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.9.2/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx",
+    "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+    "sizeBytes": 4819576,
+    "assetPath": "ocr_det/ch_PP-OCRv5_mobile_det.onnx"
+  },
+  {
+    "id": "hayai_encoder",
+    "fileName": "hayai_encoder_dynamic_wi4.tflite",
+    "label": "Hayai OCR v2.1 encoder",
+    "url": "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2-tflite/resolve/f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21/litert_exports/dynamic_wi4/hayai_encoder_dynamic_wi4.tflite",
+    "sha256": "c435262fad7f1747229f4db7e9cdb55b056ed875fc71c539c98f919aed669cb5",
+    "sizeBytes": 44375232,
+    "assetPath": "ocr_hayai/hayai_encoder_dynamic_wi4.tflite"
+  },
+  {
+    "id": "hayai_prefill",
+    "fileName": "hayai_decoder_prefill_dynamic_wi4.tflite",
+    "label": "Hayai OCR v2.1 decoder prefill",
+    "url": "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2-tflite/resolve/f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21/litert_exports/dynamic_wi4/hayai_decoder_prefill_dynamic_wi4.tflite",
+    "sha256": "297c758cffcc22d36e0587660db26e7990fc37a2858b4b83280ae2b4eb273e55",
+    "sizeBytes": 28680656,
+    "assetPath": "ocr_hayai/hayai_decoder_prefill_dynamic_wi4.tflite"
+  },
+  {
+    "id": "hayai_decode",
+    "fileName": "hayai_decoder_decode_dynamic_wi4.tflite",
+    "label": "Hayai OCR v2.1 decoder step",
+    "url": "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2-tflite/resolve/f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21/litert_exports/dynamic_wi4/hayai_decoder_decode_dynamic_wi4.tflite",
+    "sha256": "7f73c1f11550fbb501db10b9a3d2f1f417afe3624dd48db6abdfe3c6a1242321",
+    "sizeBytes": 28244048,
+    "assetPath": "ocr_hayai/hayai_decoder_decode_dynamic_wi4.tflite"
+  },
+  {
+    "id": "hayai_position_base",
+    "fileName": "position_base.npy",
+    "label": "Hayai OCR position-embedding grid",
+    "url": "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2-tflite/resolve/f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21/litert_exports/dynamic_wi4/position_base.npy",
+    "sha256": "86b9f944334a3c6227c2898daecb90a521753aa1bdbac620b66027e54b0fcf4b",
+    "sizeBytes": 786560,
+    "assetPath": "ocr_hayai/position_base.npy"
+  },
+  {
+    "id": "hayai_tokenizer",
+    "fileName": "tokenizer.json",
+    "label": "Hayai OCR vocabulary",
+    "url": "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2-tflite/resolve/f73d1c1b0c9cb53e42aaa8ec8b3625ca3ffc5d21/litert_exports/dynamic_wi4/tokenizer.json",
+    "sha256": "f8a0a909c628a684fe463094614e236a8b1d3609e7770f77e7beafaf1056bf13",
+    "sizeBytes": 1247253,
+    "assetPath": "ocr_hayai/tokenizer.json"
+  }
+]

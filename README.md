@@ -63,7 +63,15 @@ From the project root, build a debug APK with Android Studio or the Gradle wrapp
 .\gradlew.bat assembleDebug
 ```
 
-The default debug build bundles available OCR model assets and is large (about 389 MB). To build a smaller APK that downloads models from within the app instead:
+The default debug build bundles OCR model assets and is large (about 389 MB).
+Gradle downloads missing model files into `app/src/models/assets` from pinned
+upstream revisions and verifies their expected size and SHA-256. These `.onnx`
+and `.tflite` files are ignored by Git; small vocabulary, dictionary, tokenizer,
+and position-table support files remain tracked. You can populate the local directory explicitly with
+`./gradlew :app:downloadOcrModels`. Set `-PmjModelsDir=<path>` to use another
+directory, or `-PmjVerifyModels=true` to hash-check files already present.
+
+To build a smaller APK that downloads models from within the app instead:
 
 ```sh
 # macOS / Linux

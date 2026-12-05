@@ -56,6 +56,12 @@ temp_yomitan_check/
 dictionaries/
 yomitan-dictionaries-*.json
 
+# OCR model weights are fetched by Gradle (see app/build.gradle.kts and
+# gradle/ocr-models.json). The small text/auxiliary files stay tracked.
+app/src/models/assets/**/*.onnx
+app/src/models/assets/**/*.tflite
+app/src/models/assets/**/*.part
+
 # opencode session transcripts / exports.
 session-*.md
 
