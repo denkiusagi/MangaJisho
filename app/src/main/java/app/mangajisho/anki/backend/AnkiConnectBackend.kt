@@ -9,6 +9,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.UnknownServiceException
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -28,7 +29,8 @@ class AnkiConnectBackend(
     private val apiKey: () -> String? = { null },
     private val connectTimeoutMs: Int = 5_000,
     private val readTimeoutMs: Int = 15_000,
-    private val transport: (suspend (url: String, body: String) -> String)? = null
+    private val transport: (suspend (url: String, body: String) -> String)? = null,
+    private val allowInsecureHttp: () -> Boolean = { false }
 ) : AnkiBackend {
 
     override val capabilities = AnkiCapabilities(canRetrieveMedia = true)
@@ -41,8 +43,8 @@ class AnkiConnectBackend(
             body.put("params", params ?: JSONObject())
             val key = apiKey()?.takeIf { it.isNotBlank() }
             if (key != null) body.put("key", key)
-            val raw = transport?.invoke(server().trimEnd('/'), body.toString())
-                ?: post(server().trimEnd('/'), body.toString())
+            val url = validatedServerUrl()
+            val raw = transport?.invoke(url, body.toString()) ?: post(url, body.toString())
             val response = parseResponse(raw)
             if (!response.isNull("error")) {
                 throw AnkiException.ankiError(response.optString("error", "unknown error"))
@@ -50,6 +52,27 @@ class AnkiConnectBackend(
             if (response.isNull("result")) return@withContext null
             response.get("result")
         }
+
+    private fun validatedServerUrl(): String {
+        val endpoint = server().trimEnd('/')
+        val parsed = try {
+            URL(endpoint)
+        } catch (e: Exception) {
+            throw AnkiException.unreachable("Invalid AnkiConnect server URL", e)
+        }
+        when (parsed.protocol.lowercase(Locale.ROOT)) {
+            "https" -> Unit
+            "http" -> if (!allowInsecureHttp()) {
+                throw AnkiException.unreachable(
+                    "Plain HTTP is disabled. Enable ‘Allow unencrypted HTTP’ for this AnkiConnect server."
+                )
+            }
+            else -> throw AnkiException.unreachable(
+                "Unsupported AnkiConnect URL scheme: ${parsed.protocol}"
+            )
+        }
+        return endpoint
+    }
 
     /**
      * AnkiConnect normally replies `{result, error}`, but it omits the envelope

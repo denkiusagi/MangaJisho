@@ -180,6 +180,35 @@ class DuplicateCardPageBuilderTest {
     }
 
     @Test
+    fun htmlEntitiesCannotObfuscateActiveUrlsOrFilePaths() {
+        val dirty = "<a href=\"java&#x73;cript:evil()\">safe text</a>" +
+            "<img src=\"file:///data/data/private.png\">" +
+            "<img src=\"../private.png\">"
+        val clean = DuplicateCardPageBuilder.sanitizeGlossary(dirty)
+
+        assertFalse(clean.contains("javascript:"))
+        assertFalse(clean.contains("file:///"))
+        assertFalse(clean.contains("../private.png"))
+        assertTrue(clean.contains("safe text"))
+    }
+
+    @Test
+    fun inlineStylesAndSvgAreRemovedWhileRubyAndTablesRemain() {
+        val dirty = "<div style=\"background:url(https://tracker.invalid/x)\">" +
+            "<ruby>猫<rt>ねこ</rt></ruby><table><tr><td>cat</td></tr></table>" +
+            "<svg onload=\"evil()\"><script>evil()</script></svg></div>"
+        val clean = DuplicateCardPageBuilder.sanitizeGlossary(dirty)
+
+        assertFalse(clean.contains("style=\""))
+        assertFalse(clean.contains("tracker.invalid"))
+        assertFalse(clean.contains("<svg"))
+        assertFalse(clean.contains("onload"))
+        assertTrue(clean.contains("<ruby>猫<rt>ねこ</rt></ruby>"))
+        assertTrue(clean.contains("<table>"))
+        assertTrue(clean.contains("cat"))
+    }
+
+    @Test
     fun rubySurvivesAsMarkup() {
         val page = html(record(fields = linkedMapOf("Reading" to "<ruby>食<rt>た</rt></ruby>")))
         assertTrue(page.contains("<ruby>食<rt>た</rt></ruby>"))

@@ -90,6 +90,7 @@ fun SearchScreen(
     viewModel: SearchViewModel = viewModel(factory = SearchViewModelFactory(LocalContext.current.applicationContext))
 ) {
     val state by viewModel.uiState.collectAsState()
+    val externalResourcesAllowed by viewModel.externalResourcesAllowed.collectAsState()
     val html = state.debugHtml ?: state.html
     val ankiMessage by viewModel.ankiMessage.collectAsState()
     val audioMessage by viewModel.audioMessage.collectAsState()
@@ -301,6 +302,7 @@ fun SearchScreen(
                         },
                         onAudioDebugPlay = viewModel::onAudioDebugPlay,
                         onWebViewCreated = { resultWebView = it },
+                        allowExternalResources = externalResourcesAllowed,
                         resetScrollKey = state.query + "|" + (state.debugHtml != null)
                     )
                     when {
@@ -428,6 +430,8 @@ fun ResultWebView(
      * re-renders like probe results never yank the user upward).
      */
     resetScrollKey: Any? = null,
+    /** Whether dictionary CSS may fetch external HTTP(S) resources. */
+    allowExternalResources: Boolean = false,
     onWebViewCreated: (WebView) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -438,6 +442,7 @@ fun ResultWebView(
     val latestAudio = rememberUpdatedState(onAudioAction)
     val latestDebugOpen = rememberUpdatedState(onAudioDebugOpen)
     val latestDebugPlay = rememberUpdatedState(onAudioDebugPlay)
+    val latestExternalResourcesAllowed = rememberUpdatedState(allowExternalResources)
     // See DictionaryPopupView scroll bookkeeping: only nonzero positions are
     // saved (a page that hasn't laid out yet reports 0), and the generation
     // guard restores only for the latest load (a superseded finish is
@@ -464,6 +469,7 @@ fun ResultWebView(
                 onAudioDebugPlay = { entry, sourceId, index ->
                     latestDebugPlay.value?.invoke(entry, sourceId, index)
                 },
+                allowExternalResources = { latestExternalResourcesAllowed.value },
                 onPageFinished = {
                     if (pendingScrollY.value != null && pendingScrollGen.value == loadGen.value) {
                         val y = pendingScrollY.value
@@ -492,20 +498,24 @@ fun ResultWebView(
         }
     }
     val lastLoaded = remember { mutableStateOf<String?>(null) }
+    val lastResourcePolicy = remember { mutableStateOf<Boolean?>(null) }
     val latestCreated = rememberUpdatedState(onWebViewCreated)
     AndroidView(
         factory = { webView.also { latestCreated.value(it) } },
         update = {
             it.setBackgroundColor(backgroundColor)
             val content = html ?: ""
-            if (lastLoaded.value != content) {
+            val contentChanged = lastLoaded.value != content
+            val resourcePolicyChanged = lastResourcePolicy.value != allowExternalResources
+            if (contentChanged || resourcePolicyChanged) {
                 // New query / debug open-close resets to the top; same-query
-                // re-renders (probe, throbbers) keep the scroll position.
-                val reset = lastResetKey.value != resetScrollKey
-                lastResetKey.value = resetScrollKey
+                // re-renders (probe, throbbers, resource policy) keep the scroll position.
+                val reset = contentChanged && lastResetKey.value != resetScrollKey
+                if (contentChanged) lastResetKey.value = resetScrollKey
                 loadGen.value++
                 val hadContent = !lastLoaded.value.isNullOrEmpty()
                 lastLoaded.value = content
+                lastResourcePolicy.value = allowExternalResources
                 if (content.isNotEmpty()) {
                     if (!reset) {
                         // Re-stamp the generation even when the view reports 0

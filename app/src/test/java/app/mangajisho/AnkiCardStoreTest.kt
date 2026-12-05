@@ -13,9 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Anki local store tests: upsert-by-note-id, date-added round-trip + legacy
- * migration, backup self-healing, JSON round-trip preserving field order, local
- * screenshot media, edit-mode field updates, and the detail page builder.
+ * Anki local cache tests: bounded metadata, date-added round-trip + legacy
+ * migration, per-record backup recovery, local screenshot media, and the
+ * detail page builder.
  */
 class AnkiCardStoreTest {
 
@@ -56,18 +56,18 @@ class AnkiCardStoreTest {
     @Test
     fun `upsert replaces the same note id and keeps its date added`() {
         val store = tempStore()
-        store.upsert(record(1, dateAdded = 100))
+        store.upsert(record(1, dateAdded = 100).copy(deck = "First"))
         store.upsert(record(2, dateAdded = 300))
-        store.upsert(record(1, expression = "犬", dateAdded = 999), null)
+        store.upsert(record(1, expression = "犬", dateAdded = 999).copy(deck = "Latest"))
 
         val updated = store.get(1)
-        assertEquals("犬", updated?.expression)
+        assertEquals("Latest", updated?.deck)
         assertEquals(100L, updated?.dateAdded)
         assertNotNull(store.get(2))
     }
 
     @Test
-    fun `persists and reloads with field order and date added`() {
+    fun `persists only small metadata and reloads it by note id`() {
         val box = sandbox("mj-anki-reload")
         box.store.upsert(record(42, expression = "猫", dateAdded = 10))
 
@@ -76,7 +76,27 @@ class AnkiCardStoreTest {
         assertNotNull(rec)
         assertEquals(42L, rec!!.noteId)
         assertEquals(10L, rec.dateAdded)
-        assertEquals(listOf("Expression", "Glossary"), rec.fields.keys.toList())
+        assertEquals("Japanese", rec.deck)
+        assertTrue("field HTML is read from Anki, never duplicated locally", rec.fields.isEmpty())
+    }
+
+    @Test
+    fun `metadata count is capped without writing a whole-history json file`() {
+        val box = sandbox("mj-anki-cap")
+        val store = AnkiCardStore(box.file, box.media, maxMetadataRecords = 2)
+        store.upsert(record(1, dateAdded = 1))
+        store.upsert(record(2, dateAdded = 2))
+        store.upsert(record(3, dateAdded = 3))
+
+        assertNull(store.get(1))
+        assertNotNull(store.get(2))
+        assertNotNull(store.get(3))
+        assertEquals(
+            2,
+            java.io.File(box.file.parentFile, "card_metadata")
+                .listFiles()!!.count { it.name.endsWith(".json") }
+        )
+        assertTrue("field-history JSON must not be created", !box.file.exists())
     }
 
     @Test
@@ -93,7 +113,7 @@ class AnkiCardStoreTest {
 
         assertNull(store.get(7))
         assertTrue(java.io.File(store.mediaDirPath, "shot.png").isFile.not())
-        // Reloading from disk stays empty (the primary was rewritten).
+        // Reloading from disk stays empty (the per-note metadata directory is empty).
         val reloaded = AnkiCardStore(
             java.io.File(java.io.File(store.mediaDirPath).parentFile, "created_cards.json"),
             java.io.File(store.mediaDirPath)
@@ -111,18 +131,18 @@ class AnkiCardStoreTest {
     }
 
     @Test
-    fun `falls back to the backup and repairs the primary when corrupt`() {
+    fun `falls back to a per-note backup and repairs its primary when corrupt`() {
         val box = sandbox("mj-anki-backup")
-        box.store.upsert(record(1, expression = "猫", dateAdded = 10))
-        box.store.upsert(record(2, expression = "犬", dateAdded = 20))
-        // The .bak holds the previous good primary (record 1).
-        box.file.writeText("{not json")
+        box.store.upsert(record(1, dateAdded = 10).copy(deck = "Old"))
+        box.store.upsert(record(1, dateAdded = 20).copy(deck = "New"))
+        val metadata = java.io.File(box.file.parentFile, "card_metadata/1.json")
+        // The per-note .bak holds the previous good metadata row.
+        metadata.writeText("{not json")
 
         val recovered = AnkiCardStore(box.file, box.media)
-        assertNotNull(recovered.get(1))
-        assertNull(recovered.get(2))
-        // Primary was rewritten from the backup.
-        assertTrue(box.file.readText().contains("猫"))
+        assertEquals("Old", recovered.get(1)?.deck)
+        // The corrupt primary was repaired from its small backup.
+        assertTrue(metadata.readText().contains("Old"))
     }
 
     @Test
@@ -142,21 +162,14 @@ class AnkiCardStoreTest {
     }
 
     @Test
-    fun `updateFields refreshes the list expression from the Expression field`() {
+    fun `field HTML is not written into the local metadata cache`() {
         val store = tempStore()
         store.upsert(record(5, expression = "猫", dateAdded = 1))
-
-        val updated = store.updateFields(
-            5,
-            linkedMapOf("Expression" to "<ruby>猫<rt>ねこ</rt></ruby>", "Glossary" to "cat")
-        )
-
-        assertNotNull(updated)
-        assertEquals("猫", updated!!.expression)
+        assertTrue(store.get(5)!!.fields.isEmpty())
     }
 
     @Test
-    fun `updateFields with a screenshot overwrites the old media file`() {
+    fun `upserting a replacement screenshot removes the old cached copy`() {
         val store = tempStore()
         val first = store.upsert(
             record(9, dateAdded = 1),
@@ -164,14 +177,12 @@ class AnkiCardStoreTest {
         )
         val oldPath = java.io.File(first.screenshotPath!!)
 
-        val updated = store.updateFields(
-            9,
-            mapOf("Expression" to "<b>猫</b>"),
+        val updated = store.upsert(
+            record(9, dateAdded = 1).copy(screenshotPath = first.screenshotPath),
             ScreenshotUpload(byteArrayOf(9, 8, 7), "new.png", "image/png")
         )
 
-        assertNotNull(updated)
-        val newPath = java.io.File(updated!!.screenshotPath!!)
+        val newPath = java.io.File(updated.screenshotPath!!)
         assertTrue(newPath.isFile)
         assertTrue(byteArrayOf(9, 8, 7).contentEquals(newPath.readBytes()))
         assertTrue(!oldPath.exists())

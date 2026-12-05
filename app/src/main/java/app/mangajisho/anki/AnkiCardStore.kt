@@ -5,22 +5,12 @@ import java.io.FileOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Where a card shown in the Anki tab came from. Only [APP] exists today; the
- * enum and [AnkiCardRecord.source] leave room for importing cards that were
- * not created in this app (e.g. a future Anki browse/import feature) without
- * changing the stored shape.
- */
+/** Where a card shown in the Anki tab came from. */
 enum class AnkiCardSource { APP, IMPORTED }
 
 /**
- * One Anki note the app created (or, later, imported). [fields] holds the exact
- * rendered field values sent to Anki (Anki field name -> value/HTML) in
- * insertion order.
- *
- * [dateAdded] is when the entry entered this history (epoch millis), kept
- * separate from any future Anki-provided timestamp so a "delete old cards"
- * action can use the local age reliably.
+ * One Anki note held in the browser's current page. Field values come from Anki
+ * and are intentionally not persisted in the local metadata cache.
  */
 data class AnkiCardRecord(
     val noteId: Long,
@@ -31,190 +21,166 @@ data class AnkiCardRecord(
     val model: String = "",
     val formatName: String = "",
     val fields: Map<String, String> = emptyMap(),
-    /** Absolute path to a local copy of the screenshot, when there is one. */
+    /** Absolute path to a locally cached image matching the card's current fields. */
     val screenshotPath: String? = null,
     /** Epoch millis the entry was added to this history. */
     val dateAdded: Long = 0L,
     val source: AnkiCardSource = AnkiCardSource.APP
 )
 
-/**
- * The card a dictionary entry matched as a duplicate, ready to render:
- * [record] is the note itself, [media] holds a `data:` URI for every image the
- * card's fields reference (keyed by the Anki media filename found in the
- * field's `<img src>`).
- *
- * The bytes are resolved here rather than by the page builder because getting
- * them can mean an Anki round-trip (AnkiConnect `retrieveMediaFile`) or reading
- * the local media cache (AnkiDroid), neither of which belongs in a pure HTML
- * renderer.
- */
+/** Card a dictionary entry matched as a duplicate, ready to render. */
 data class DuplicateCard(
     val record: AnkiCardRecord,
     val media: Map<String, String> = emptyMap()
 )
 
 /**
- * Local, persisted screenshot/record cache for cards created through the app,
- * keyed by note id. The Anki tab lists from Anki itself ([AnkiCardBrowser]);
- * this store is what lets a card's local screenshot render without asking Anki
- * for media, and preserves each card's field HTML.
+ * Small, per-note metadata and image cache for the Anki browser.
  *
- * Kept as a JSON file next to the Anki settings mirror (not a database — the
- * list is small and read wholesale); screenshot crops are copied into a
- * sibling media dir.
+ * Anki is the source of truth for note fields, so persisting every rendered
+ * field duplicated potentially large HTML and caused every edit to rewrite and
+ * fsync an ever-growing JSON history. Only small metadata needed to decorate
+ * browser results (deck, model, format, source and local date) is retained,
+ * one atomic file per note. Reads are O(1), writes touch one bounded file, and
+ * the cache is capped at [MAX_METADATA_RECORDS]. Legacy `created_cards.json`
+ * files are migrated once (within a size cap); their field HTML is discarded.
  *
- * Hardened the same way as [AnkiSettings]: a `.bak` copy of the previous good
- * primary is kept, every write is atomic (temp file + `fsync` + rename), and
- * [load] falls back to the backup (repairing the primary) when the primary is
- * missing or corrupt. It does not survive an uninstall — private app storage
- * is cleared then.
+ * Image bytes remain in [mediaDir] with an LRU-style size cap. A missing local
+ * image is a cache miss: the Anki browser fetches the card's current media when
+ * possible. Metadata is disposable, so a corrupt primary recovers from that
+ * note's `.bak` file and a lost cache never changes the Anki collection.
  */
 class AnkiCardStore(
     private val cardsFile: File,
     private val mediaDir: File,
-    /** Cap for the media cache; oldest-written files are evicted past it. */
-    private val maxMediaBytes: Long = MAX_MEDIA_BYTES
+    private val maxMediaBytes: Long = MAX_MEDIA_BYTES,
+    private val maxMetadataRecords: Int = MAX_METADATA_RECORDS
 ) {
-    private val backupFile = File(cardsFile.parentFile, cardsFile.name + ".bak")
+    private val metadataDir = File(cardsFile.parentFile ?: File("."), METADATA_DIRECTORY)
+    private val legacyBackupFile = File(cardsFile.parentFile, cardsFile.name + ".bak")
+    private var metadataCount = 0
 
-    /** note id -> record. Guarded by the `@Synchronized` methods below. */
-    private val records = LinkedHashMap<Long, AnkiCardRecord>()
-
-    /** Absolute path of the local media dir (used as WebView base URL). */
+    /** Absolute path of the local media dir (used as a WebView base URL). */
     val mediaDirPath: String get() = mediaDir.absolutePath
 
     init {
-        load().forEach { records[it.noteId] = it }
+        metadataDir.mkdirs()
+        migrateLegacyHistory()
+        metadataCount = metadataFiles().size
+        evictMetadataPastCap()
     }
 
     /**
-     * Inserts [record] or replaces the existing one with the same note id
-     * (an overwrite keeps its original [AnkiCardRecord.dateAdded] and any media
-     * the new add did not replace). [screenshot], when present, is copied into
-     * [mediaDir] under its effective Anki filename so field `<img>` references
-     * resolve. Returns the stored record.
+     * Stores the small metadata row and optional image bytes. The full record
+     * is returned to the current browser page but is never serialized.
      */
     @Synchronized
     fun upsert(record: AnkiCardRecord, screenshot: ScreenshotUpload? = null): AnkiCardRecord {
-        val existing = records[record.noteId]
-        var next = if (existing != null) {
-            record.copy(
-                dateAdded = existing.dateAdded,
-                screenshotPath = record.screenshotPath ?: existing.screenshotPath
-            )
-        } else {
-            record
-        }
+        if (record.noteId <= 0) return record.copy(fields = emptyMap())
+        val existing = get(record.noteId)
+        val hadPrimary = metadataFile(record.noteId).exists()
+        val dateAdded = existing?.dateAdded?.takeIf { it > 0 } ?: record.dateAdded
+        var screenshotPath = matchingCachedImage(record.fields.values)
+            ?: record.screenshotPath?.takeIf { File(it).isFile }
         if (screenshot != null) {
-            saveMedia(screenshot.fileName, screenshot.bytes)?.let { next = next.copy(screenshotPath = it) }
-        }
-        records[next.noteId] = next
-        persist()
-        return next
-    }
-
-    /** Returns the stored record for [noteId], or null when unknown. */
-    @Synchronized
-    fun get(noteId: Long): AnkiCardRecord? = records[noteId]
-
-    /**
-     * Updates an existing card's fields in place (the Anki tab edit flow).
-     * The top-line expression follows the `Expression` field when the model has
-     * one. When [screenshot] is given the local media is replaced (new copy
-     * stored, previous file deleted) and [AnkiCardRecord.screenshotPath] points
-     * at the new file. Returns the updated record, or null when unknown.
-     */
-    @Synchronized
-    fun updateFields(
-        noteId: Long,
-        fields: Map<String, String>,
-        screenshot: ScreenshotUpload? = null
-    ): AnkiCardRecord? {
-        val old = records[noteId] ?: return null
-        val expression = fields.entries
-            .firstOrNull { it.key.equals("expression", ignoreCase = true) }
-            ?.value?.let { stripHtml(it) }
-            ?.ifBlank { null }
-            ?: old.expression
-        var next = old.copy(fields = fields, expression = expression)
-        if (screenshot != null) {
-            val oldPath = old.screenshotPath
-            saveMedia(screenshot.fileName, screenshot.bytes)?.let { path ->
-                next = next.copy(screenshotPath = path)
-                if (oldPath != null && oldPath != path) {
-                    runCatching { File(oldPath).delete() }
-                }
+            val previousPath = record.screenshotPath
+            screenshotPath = saveMedia(screenshot.fileName, screenshot.bytes)
+            if (screenshotPath != null && previousPath != null &&
+                previousPath != screenshotPath && isLocalMediaFile(previousPath)
+            ) {
+                File(previousPath).delete()
             }
+            evictMediaPastCap()
         }
-        records[noteId] = next
-        persist()
-        return next
+        val metadata = metadataOnly(record.copy(dateAdded = dateAdded))
+        if (writeMetadata(metadata)) {
+            if (!hadPrimary) metadataCount++
+            evictMetadataPastCap()
+        }
+        return record.copy(dateAdded = dateAdded, screenshotPath = screenshotPath)
     }
 
+    /** Returns the small local metadata row for [noteId], or null when unknown. */
+    @Synchronized
+    fun get(noteId: Long): AnkiCardRecord? {
+        if (noteId <= 0) return null
+        val primary = metadataFile(noteId)
+        readMetadata(primary)?.let { return it }
+        val hadPrimary = primary.exists()
+        val backup = metadataBackup(noteId)
+        val recovered = readMetadata(backup) ?: return null
+        AnkiLog.w(TAG, "metadata for note $noteId restored from its backup")
+        if (writeMetadataFile(primary, metadataJson(recovered), promotePrevious = false) && !hadPrimary) {
+            metadataCount++
+            evictMetadataPastCap()
+        }
+        return recovered
+    }
+
+    /** Removes only the local metadata; Anki remains the source of truth. */
     @Synchronized
     fun remove(noteId: Long) {
-        if (records.remove(noteId) == null) return
-        persist()
+        if (noteId <= 0) return
+        val hadPrimary = metadataFile(noteId).exists()
+        metadataFile(noteId).delete()
+        metadataBackup(noteId).delete()
+        File(metadataDir, "$noteId.json.tmp").delete()
+        if (hadPrimary) metadataCount = (metadataCount - 1).coerceAtLeast(0)
     }
+
+    /** Caches arbitrary media bytes (e.g. fetched from Anki) under [fileName]. */
+    @Synchronized
+    fun cacheMedia(fileName: String, bytes: ByteArray): String? =
+        saveMedia(fileName, bytes)?.also { evictMediaPastCap() }
 
     /**
-     * Reads the primary, falling back to the `.bak` copy when the primary is
-     * missing or corrupt. A backup hit repairs the primary so the next launch
-     * is clean. A blank file counts as corrupt (a valid empty store is `[]`),
-     * never as "no cards".
+     * Discards the bounded metadata and media cache, leaving Anki untouched.
+     * Used by the browser's explicit hard-refresh action.
      */
-    private fun load(): List<AnkiCardRecord> {
-        val primary = readValid(cardsFile)
-        if (primary != null) return primary
-        val backup = readValid(backupFile)
-        if (backup != null) {
-            AnkiLog.w(TAG, "card history primary unreadable; restored from backup")
-            writeAtomic(cardsFile, serialize(backup))
-            return backup
+    @Synchronized
+    fun clearCache() {
+        metadataDir.listFiles()?.forEach { it.delete() }
+        metadataCount = 0
+        mediaDir.listFiles()?.forEach { it.delete() }
+        cardsFile.delete()
+        legacyBackupFile.delete()
+    }
+
+    private fun metadataOnly(record: AnkiCardRecord): AnkiCardRecord = record.copy(
+        expression = "",
+        reading = "",
+        sentence = "",
+        fields = emptyMap(),
+        screenshotPath = null,
+        deck = record.deck.bounded(MAX_METADATA_TEXT_CHARS),
+        model = record.model.bounded(MAX_METADATA_TEXT_CHARS),
+        formatName = record.formatName.bounded(MAX_FORMAT_NAME_CHARS)
+    )
+
+    private fun writeMetadata(record: AnkiCardRecord): Boolean {
+        if (record.noteId <= 0) return false
+        return writeMetadataFile(metadataFile(record.noteId), metadataJson(record), promotePrevious = true)
+    }
+
+    private fun writeMetadataFile(file: File, json: String, promotePrevious: Boolean): Boolean = try {
+        metadataDir.mkdirs()
+        if (json.toByteArray(Charsets.UTF_8).size > MAX_METADATA_FILE_BYTES) {
+            throw IllegalArgumentException("Anki metadata row exceeded its size limit")
         }
-        if (cardsFile.isFile) AnkiLog.w(TAG, "card history unreadable and no backup; starting empty")
-        return emptyList()
-    }
-
-    private fun readValid(file: File): List<AnkiCardRecord>? {
-        if (!file.isFile) return null
-        return runCatching { parseText(file.readText()) }.getOrNull()
-    }
-
-    /** Null = corrupt/blank; an empty list is a valid empty history. */
-    private fun parseText(text: String): List<AnkiCardRecord>? {
-        if (text.isBlank()) return null
-        val arr = JSONArray(text)
-        return (0 until arr.length()).mapNotNull { parseRecord(arr.optJSONObject(it)) }
-    }
-
-    private fun serialize(list: List<AnkiCardRecord>): String {
-        val arr = JSONArray()
-        list.forEach { arr.put(toJson(it)) }
-        return arr.toString()
-    }
-
-    /**
-     * Writes the primary atomically and promotes the previous good primary to
-     * `.bak`. Write failures are logged (never silent) and leave the `.bak`
-     * intact.
-     */
-    private fun persist() {
-        val json = serialize(records.values.toList())
-        val previous = if (cardsFile.isFile) {
-            runCatching { cardsFile.readText() }.getOrNull()
-        } else {
-            null
+        val backup = File(file.parentFile, file.name + ".bak")
+        if (promotePrevious && readMetadata(file) != null) {
+            val previous = file.readText()
+            writeAtomic(backup, previous)
         }
-        if (!writeAtomic(cardsFile, json)) return
-        if (previous != null && runCatching { parseText(previous) }.getOrNull() != null) {
-            writeAtomic(backupFile, previous)
-        }
+        writeAtomic(file, json)
+        true
+    } catch (e: Exception) {
+        AnkiLog.w(TAG, "metadata write failed for ${file.name}", e)
+        false
     }
 
-    /** Atomic durable write: temp file + `fsync` + rename. */
-    private fun writeAtomic(file: File, text: String): Boolean = try {
+    /** Atomic durable write of a single bounded metadata record. */
+    private fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
         FileOutputStream(tmp).use { out ->
@@ -226,25 +192,143 @@ class AnkiCardStore(
             tmp.copyTo(file, overwrite = true)
             tmp.delete()
         }
-        true
-    } catch (e: Exception) {
-        AnkiLog.w(TAG, "write failed for ${file.name}", e)
-        false
     }
 
-    /** Caches arbitrary media bytes (e.g. fetched from Anki) under [fileName]. */
-    fun cacheMedia(fileName: String, bytes: ByteArray): String? =
-        saveMedia(fileName, bytes)?.also { evictMediaPastCap() }
+    private fun readMetadata(file: File): AnkiCardRecord? {
+        if (!file.isFile || file.length() > MAX_METADATA_FILE_BYTES) return null
+        return runCatching {
+            val json = JSONObject(file.readText())
+            val id = json.optLong("noteId").takeIf { it > 0 } ?: return null
+            AnkiCardRecord(
+                noteId = id,
+                expression = "",
+                deck = json.optString("deck").bounded(MAX_METADATA_TEXT_CHARS),
+                model = json.optString("model").bounded(MAX_METADATA_TEXT_CHARS),
+                formatName = json.optString("formatName").bounded(MAX_FORMAT_NAME_CHARS),
+                dateAdded = json.optLong("dateAdded"),
+                source = runCatching {
+                    AnkiCardSource.valueOf(json.optString("source", AnkiCardSource.APP.name))
+                }.getOrDefault(AnkiCardSource.APP)
+            )
+        }.getOrNull()
+    }
 
-    /**
-     * Evicts the oldest files in [mediaDir] until the total is within
-     * [maxMediaBytes]. The cache lived in app-private storage with no cap, so
-     * a long history grew forever (each screenshot tens to hundreds of KB plus
-     * audio copies) with nothing the system ever reclaimed. Deleting a file a
-     * record still references is harmless the same way a lost cache is — the
-     * affected row shows the add-image placeholder and is re-fetched on
-     * demand — but it is a real degradation, so only evict when actually over.
-     */
+    private fun metadataJson(record: AnkiCardRecord): String = JSONObject()
+        .put("noteId", record.noteId)
+        .put("deck", record.deck)
+        .put("model", record.model)
+        .put("formatName", record.formatName)
+        .put("dateAdded", record.dateAdded)
+        .put("source", record.source.name)
+        .toString()
+
+    /** One-time migration from the former whole-history JSON cache. */
+    private fun migrateLegacyHistory() {
+        val candidates = listOf(cardsFile, legacyBackupFile)
+        var source: List<AnkiCardRecord>? = null
+        for (candidate in candidates) {
+            if (!candidate.isFile) continue
+            if (candidate.length() > MAX_LEGACY_FILE_BYTES) {
+                AnkiLog.w(TAG, "legacy card cache exceeded the migration cap; discarding cache")
+                continue
+            }
+            source = readLegacyRecords(candidate)
+            if (source != null) break
+        }
+        val records = source ?: run {
+            if (cardsFile.isFile || legacyBackupFile.isFile) {
+                AnkiLog.w(TAG, "legacy card cache was unreadable; Anki will repopulate it")
+                cardsFile.delete()
+                legacyBackupFile.delete()
+            }
+            return
+        }
+
+        var migrated = true
+        records.takeLast(maxMetadataRecords.coerceAtLeast(0)).forEach { record ->
+            val oldMetadata = get(record.noteId)
+            val bounded = metadataOnly(
+                record.copy(dateAdded = oldMetadata?.dateAdded?.takeIf { it > 0 } ?: record.dateAdded)
+            )
+            if (!writeMetadata(bounded)) migrated = false
+        }
+        if (migrated) {
+            cardsFile.delete()
+            legacyBackupFile.delete()
+            AnkiLog.d(
+                TAG,
+                "migrated ${minOf(records.size, maxMetadataRecords.coerceAtLeast(0))} bounded Anki metadata rows"
+            )
+        }
+    }
+
+    private fun readLegacyRecords(file: File): List<AnkiCardRecord>? = runCatching {
+        val array = JSONArray(file.readText())
+        buildList {
+            for (index in 0 until array.length()) {
+                parseLegacyRecord(array.optJSONObject(index))?.let(::add)
+            }
+        }
+    }.getOrNull()
+
+    private fun parseLegacyRecord(json: JSONObject?): AnkiCardRecord? {
+        if (json == null) return null
+        val noteId = json.optLong("noteId").takeIf { it > 0 } ?: return null
+        val fields = LinkedHashMap<String, String>()
+        json.optJSONArray("fields")?.let { array ->
+            for (index in 0 until array.length()) {
+                val field = array.optJSONObject(index) ?: continue
+                fields[field.optString("name")] = field.optString("value")
+            }
+        }
+        return AnkiCardRecord(
+            noteId = noteId,
+            expression = json.optString("expression"),
+            deck = json.optString("deck"),
+            model = json.optString("model"),
+            formatName = json.optString("formatName"),
+            fields = fields,
+            dateAdded = if (json.has("dateAdded")) json.optLong("dateAdded") else json.optLong("createdAt"),
+            source = runCatching {
+                AnkiCardSource.valueOf(json.optString("source", AnkiCardSource.APP.name))
+            }.getOrDefault(AnkiCardSource.APP)
+        )
+    }
+
+    private fun metadataFile(noteId: Long) = File(metadataDir, "$noteId.json")
+    private fun metadataBackup(noteId: Long) = File(metadataDir, "$noteId.json.bak")
+
+    private fun metadataFiles(): List<File> =
+        metadataDir.listFiles()?.filter { it.isFile && METADATA_FILE_REGEX.matches(it.name) }.orEmpty()
+
+    private fun evictMetadataPastCap() {
+        val cap = maxMetadataRecords.coerceAtLeast(0)
+        if (metadataCount <= cap) return
+        val files = metadataFiles()
+        val excess = metadataCount - cap
+        var removed = 0
+        files.sortedWith(compareBy<File>({ it.lastModified() }, { it.name.toLongOrNull() ?: Long.MIN_VALUE }))
+            .take(excess)
+            .forEach { file ->
+                if (file.delete()) removed++
+                File(file.parentFile, file.name + ".bak").delete()
+            }
+        metadataCount = (metadataCount - removed).coerceAtLeast(0)
+    }
+
+    private fun matchingCachedImage(values: Collection<String>): String? {
+        for (name in imageFileNames(values)) {
+            val file = File(mediaDir, name)
+            if (file.isFile) return file.absolutePath
+        }
+        return null
+    }
+
+    private fun isLocalMediaFile(path: String): Boolean = runCatching {
+        File(path).canonicalFile.parentFile == mediaDir.canonicalFile
+    }.getOrDefault(false)
+
+    /** Evicts oldest media files until the image cache fits the configured cap. */
     private fun evictMediaPastCap() {
         if (maxMediaBytes <= 0) return
         runCatching {
@@ -258,25 +342,13 @@ class AnkiCardStore(
         }
     }
 
-    /**
-     * Discards every locally-stored record and cached media file, leaving the
-     * store empty. Used by the Anki tab's hard refresh so the next load reads
-     * everything fresh from Anki instead of serving anything stale.
-     */
-    @Synchronized
-    fun clearCache() {
-        records.clear()
-        runCatching {
-            mediaDir.listFiles()?.forEach { it.delete() }
-        }
-        persist()
-    }
-
     private fun saveMedia(fileName: String, bytes: ByteArray): String? = runCatching {
-        mediaDir.mkdirs()
-        val safe = File(fileName).name.ifBlank {
-            "mangajisho_${System.currentTimeMillis()}.bin"
+        val safe = File(fileName).name
+        require(safe.isNotBlank() && safe != "." && safe != ".." && !safe.contains("..")) {
+            "Unsafe Anki media filename"
         }
+        require(safe.length <= MAX_MEDIA_NAME_CHARS) { "Anki media filename is too long" }
+        mediaDir.mkdirs()
         val target = File(mediaDir, safe)
         val tmp = File(mediaDir, "$safe.tmp")
         FileOutputStream(tmp).use { out ->
@@ -294,59 +366,27 @@ class AnkiCardStore(
         null
     }
 
-    private fun toJson(r: AnkiCardRecord): JSONObject {
-        val o = JSONObject()
-        o.put("noteId", r.noteId)
-        o.put("expression", r.expression)
-        o.put("reading", r.reading)
-        o.put("sentence", r.sentence)
-        o.put("deck", r.deck)
-        o.put("model", r.model)
-        o.put("formatName", r.formatName)
-        o.put("screenshotPath", r.screenshotPath ?: JSONObject.NULL)
-        o.put("dateAdded", r.dateAdded)
-        o.put("source", r.source.name)
-        val fields = JSONArray()
-        r.fields.forEach { (name, value) ->
-            fields.put(JSONObject().put("name", name).put("value", value))
-        }
-        o.put("fields", fields)
-        return o
-    }
-
-    private fun parseRecord(o: JSONObject?): AnkiCardRecord? {
-        if (o == null) return null
-        val fields = LinkedHashMap<String, String>()
-        o.optJSONArray("fields")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val fo = arr.optJSONObject(i) ?: continue
-                fields[fo.optString("name")] = fo.optString("value")
-            }
-        }
-        return AnkiCardRecord(
-            noteId = o.optLong("noteId"),
-            expression = o.optString("expression"),
-            reading = o.optString("reading"),
-            sentence = o.optString("sentence"),
-            deck = o.optString("deck"),
-            model = o.optString("model"),
-            formatName = o.optString("formatName"),
-            fields = fields,
-            screenshotPath = if (o.isNull("screenshotPath")) null else o.optString("screenshotPath").ifBlank { null },
-            // Legacy payloads (pre-`dateAdded`) stored the same value as `createdAt`.
-            dateAdded = if (o.has("dateAdded")) o.optLong("dateAdded") else o.optLong("createdAt"),
-            source = runCatching {
-                AnkiCardSource.valueOf(o.optString("source", AnkiCardSource.APP.name))
-            }.getOrDefault(AnkiCardSource.APP)
-        )
+    private fun String.bounded(maxChars: Int): String {
+        if (length <= maxChars) return this
+        var end = maxChars
+        if (end > 0 && this[end - 1].isHighSurrogate()) end--
+        return substring(0, end)
     }
 
     companion object {
         private const val TAG = "AnkiStore"
+        private const val METADATA_DIRECTORY = "card_metadata"
+        private const val MAX_METADATA_TEXT_CHARS = 512
+        private const val MAX_FORMAT_NAME_CHARS = 256
+        private const val MAX_MEDIA_NAME_CHARS = 255
+        private const val MAX_METADATA_FILE_BYTES = 8 * 1024L
+        private const val MAX_LEGACY_FILE_BYTES = 8 * 1024 * 1024L
+        const val MAX_METADATA_RECORDS = 1_000
 
         /** Cap for the local media cache (the add screenshots + fetched media). */
         const val MAX_MEDIA_BYTES = 50L * 1024 * 1024
 
+        private val METADATA_FILE_REGEX = Regex("[1-9][0-9]*\\.json")
         private val RP_TAG = Regex("<rp>[^<]*</rp>", RegexOption.IGNORE_CASE)
         private val RT_TAG = Regex("<rt>[^<]*</rt>", RegexOption.IGNORE_CASE)
         private val ANY_TAG = Regex("<[^>]+>")

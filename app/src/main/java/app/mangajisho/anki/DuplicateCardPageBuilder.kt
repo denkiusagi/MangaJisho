@@ -1,7 +1,12 @@
 package app.mangajisho.anki
 
 import java.io.File
+import java.net.URI
 import java.util.Base64
+import java.util.Locale
+import org.jsoup.Jsoup
+import org.jsoup.safety.Cleaner
+import org.jsoup.safety.Safelist
 
 /**
  * Self-contained page showing the card a dictionary entry matched as a
@@ -201,12 +206,10 @@ object DuplicateCardPageBuilder {
      * is meaningless to this WebView (its base is `https://mangajisho.local`),
      * so [media] carries the bytes keyed by that filename.
      *
-     * Only bare filenames are treated as media references — the same
-     * qualification [app.mangajisho.anki.imageFileNames] uses. A
-     * `data:`/remote URL, a root-relative path or a URL we simply weren't given
-     * bytes for is left untouched, so an already-inlined or externally hosted
-     * image keeps working and only an unresolvable *Anki* reference degrades —
-     * to a muted placeholder rather than the browser's broken-image glyph.
+     * Safe raster `data:` URLs and flat Anki media filenames survive
+     * [sanitizeFieldValue]. A missing local Anki media file degrades to a muted
+     * placeholder rather than the browser's broken-image glyph; remote URLs and
+     * paths are removed before they can trigger requests or escape the media dir.
      */
     internal fun inlineImages(html: String, media: Map<String, String>): String =
         IMG_SRC_REGEX.replace(html) { match ->
@@ -223,7 +226,7 @@ object DuplicateCardPageBuilder {
 
     /** A flat filename with no scheme, host or path — i.e. Anki's media name. */
     private fun isAnkiMediaName(src: String): Boolean =
-        src.isNotEmpty() && !src.contains("://") && !src.startsWith("/") && !src.contains('/')
+        isSafeCardImageSource(src) && !src.startsWith("data:", ignoreCase = true)
 
     /** `<img …>` with a quoted or unquoted `src`. */
     private val IMG_SRC_REGEX = Regex(
@@ -235,33 +238,91 @@ object DuplicateCardPageBuilder {
         "<span class=\"mj-dup-missing\">[image unavailable]</span>"
 
     /**
-     * Strips the active-content vectors from stored card HTML before it is
-     * injected into a WebView that runs our own UI scripts: script/iframe/
-     * object/embed/style elements, `on*` event handlers and `javascript:`
-     * URLs. The app's own rendered cards contain none of these, so legitimate
-     * markup is untouched.
+     * Sanitizes stored Anki field HTML before it enters either JavaScript-enabled
+     * result WebView or the file-based detail-preview WebView. Parse HTML first
+     * so entity-encoded schemes and malformed attribute boundaries are handled
+     * using browser-like HTML parsing, then emit only the explicit allowlist.
+     *
+     * Styling from imported fields is intentionally removed. The app's preview
+     * stylesheet supplies its own layout, and accepting arbitrary inline CSS
+     * would reintroduce network loads (`url()`), legacy execution hooks, and
+     * browser-specific CSS parsing differences. Local Anki image filenames and
+     * raster data images are retained; paths, remote image URLs, SVG data and
+     * active-content elements are not.
      */
     internal fun sanitizeGlossary(html: String): String {
-        var out = DANGEROUS_BLOCK.replace(html, "")
-        out = DANGEROUS_TAG.replace(out, "")
-        out = EVENT_HANDLER.replace(out, "")
-        out = JS_URL.replace(out, "$1=\"#\"")
-        return out
+        val document = Jsoup.parseBodyFragment(html)
+        document.outputSettings().prettyPrint(false)
+
+        // Remove complete subtrees instead of unwrapping their payload text or
+        // nested content into the card preview.
+        document.select(
+            "script, style, iframe, frame, frameset, object, embed, applet, svg, math, " +
+                "template, form, input, button, textarea, select, option, video, audio, " +
+                "source, track, link, meta, base, canvas"
+        ).remove()
+
+        document.select("a[href]").forEach { link ->
+            if (!isSafeCardHref(link.attr("href"))) link.removeAttr("href")
+        }
+        document.select("img").forEach { image ->
+            if (!isSafeCardImageSource(image.attr("src"))) image.remove()
+        }
+
+        val cleaned = Cleaner(CARD_FIELD_SAFELIST).clean(document)
+        cleaned.outputSettings().prettyPrint(false)
+        return cleaned.body().html()
+    }
+
+    private fun isSafeCardHref(raw: String): Boolean {
+        val value = raw.trim()
+        if (value.isEmpty()) return false
+        // Yomitan's in-app "see also" links are query-relative. Other relative
+        // targets could resolve against the file-backed detail-preview origin.
+        if (value.startsWith("?")) return true
+        val scheme = runCatching { URI(value).scheme?.lowercase(Locale.ROOT) }.getOrNull()
+        return scheme == "http" || scheme == "https"
+    }
+
+    private fun isSafeCardImageSource(raw: String): Boolean {
+        val value = raw.trim()
+        if (value.isEmpty()) return false
+        if (SAFE_RASTER_DATA_IMAGE.matches(value)) return true
+        // Anki media references are single filenames relative to collection.media.
+        // Reject URL syntax, path separators, encoded separators and traversal.
+        return value.length <= MAX_MEDIA_NAME_LENGTH &&
+            value != "." && value != ".." &&
+            !value.contains("..") &&
+            value.none {
+                it == '/' || it == '\\' || it == ':' || it == '%' || it == '?' || it == '#' || it.isISOControl()
+            }
     }
 
     private val HTML_TAG = Regex("(?is)<\\s*/?\\s*[a-zA-Z][^>]*>")
-    private val DANGEROUS_BLOCK = Regex(
-        "(?is)<\\s*(script|iframe|object|embed|style|link|meta)\\b[^>]*>.*?<\\s*/\\s*\\1\\s*>"
+    private val SAFE_RASTER_DATA_IMAGE = Regex(
+        "^data:image/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]*={0,2}$",
+        RegexOption.IGNORE_CASE
     )
-    private val DANGEROUS_TAG = Regex(
-        "(?is)<\\s*/?\\s*(script|iframe|object|embed|link|meta)\\b[^>]*>"
-    )
-    private val EVENT_HANDLER = Regex(
-        "(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)"
-    )
-    private val JS_URL = Regex(
-        "(?i)\\b(href|src)\\s*=\\s*(\"|')?\\s*javascript:[^\"'>]*(\"|')?"
-    )
+    private const val MAX_MEDIA_NAME_LENGTH = 255
+
+    /** Safe presentation subset used by Yomitan templates and ordinary notes. */
+    private val CARD_FIELD_SAFELIST = Safelist.none()
+        .addTags(
+            "a", "b", "strong", "i", "em", "u", "s", "del", "ins", "small", "sub", "sup",
+            "ruby", "rt", "rp", "div", "span", "p", "br", "hr", "ul", "ol", "li", "dl", "dt", "dd",
+            "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th", "img",
+            "details", "summary", "figure", "figcaption", "wbr"
+        )
+        .addAttributes(":all", "class", "lang", "title")
+        .addAttributes("a", "href")
+        .addAttributes("img", "src", "alt", "width", "height")
+        .addAttributes("td", "colspan", "rowspan")
+        .addAttributes("th", "colspan", "rowspan")
+        .addAttributes("col", "span", "width")
+        .addAttributes("colgroup", "span", "width")
+        .addAttributes("ol", "start", "type")
+        .addAttributes("li", "value")
+        .addAttributes("details", "open")
 
     private fun escape(text: String): String = text
         .replace("&", "&amp;")

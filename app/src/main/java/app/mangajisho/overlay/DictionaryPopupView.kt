@@ -67,6 +67,8 @@ class DictionaryPopupView(
     private val resizable: Boolean = false,
     /** Draw a thin highlight-coloured outline around the window. */
     outline: Boolean = false,
+    /** Whether result-page dictionary CSS may load external HTTP(S) resources. */
+    private val allowExternalResources: () -> Boolean = { false },
 ) : FrameLayout(context) {
 
     var onClose: (() -> Unit)? = null
@@ -643,6 +645,7 @@ class DictionaryPopupView(
             onAudioDebugPlay = { entry, sourceId, index ->
                 onAudioDebugPlay?.invoke(entry, sourceId, index)
             },
+            allowExternalResources = allowExternalResources,
             onPageFinished = {
                 if (pendingScrollY != null && pendingScrollGen == loadGen) {
                     val y = pendingScrollY

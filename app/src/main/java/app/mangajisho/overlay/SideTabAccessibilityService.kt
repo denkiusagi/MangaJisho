@@ -1392,7 +1392,16 @@ class SideTabAccessibilityService : AccessibilityService() {
          * popup may be closed (and its furigana state cleared) before the card
          * is created when the "close popup when screenshotting" option is on.
          */
-        val sentenceWithFurigana: String
+        val sentenceWithFurigana: String,
+        /**
+         * Reader metadata captured at tap time. `dismissDictionaryPopup()`
+         * clears the popup's own `popupSource`, so without this snapshot a
+         * card added after the "close popup when screenshotting" step renders
+         * an empty `{source}`.
+         */
+        val source: MangaSourceInfo?,
+        /** Whole OCR block at tap time, for `{ocr-text}` (also cleared by the close). */
+        val blockText: String
     )
 
     /**
@@ -1461,22 +1470,10 @@ class SideTabAccessibilityService : AccessibilityService() {
      */
     private fun popupNoteContext(
         query: String,
-        sentenceWithFurigana: String = popupSentenceFurigana
-    ) = AnkiNoteContext(
-        fullQuery = query,
-        sentence = query,
-        sentenceWithFurigana = sentenceWithFurigana,
-        // The whole OCR'd block (balloon) the lookup came from — of which
-        // `{sentence}` is one sentence when the popup is in sentence units.
-        // Degrades to the lookup text when there was no block structure.
-        ocrText = popupBlockText.ifBlank { query },
-        mangaTitle = popupSource?.mangaTitle.orEmpty(),
-        chapterNumber = popupSource?.chapterNumber.orEmpty(),
-        chapterName = popupSource?.chapterName.orEmpty(),
-        page = popupSource?.page ?: 0,
-        pageCount = popupSource?.pageCount ?: 0,
-        readerApp = popupSource?.appLabel.orEmpty()
-    )
+        sentenceWithFurigana: String = popupSentenceFurigana,
+        source: MangaSourceInfo? = popupSource,
+        blockText: String = popupBlockText
+    ) = buildPopupNoteContext(query, sentenceWithFurigana, source, blockText)
 
     /**
      * Whether this add needs to ask the user for a source.
@@ -1487,8 +1484,11 @@ class SideTabAccessibilityService : AccessibilityService() {
      * everything the detection could not cover: a non-reader app in the
      * foreground, no matching integration, or the reader showing no title.
      */
-    private fun shouldPromptSource(inApp: Boolean = false): Boolean =
-        app.ankiManager.shouldPromptSource(inApp, popupSource?.sourceLabel.orEmpty())
+    private fun shouldPromptSource(
+        inApp: Boolean = false,
+        detectedSource: String = popupSource?.sourceLabel.orEmpty()
+    ): Boolean =
+        app.ankiManager.shouldPromptSource(inApp, detectedSource)
 
     /**
      * Deck-probe refresh for the current popup page: checks every shown entry
@@ -1719,7 +1719,8 @@ class SideTabAccessibilityService : AccessibilityService() {
             theme.scheme,
             roundTopOnly = style == POPUP_STYLE_BOTTOM_SHEET,
             resizable = style != POPUP_STYLE_BOTTOM_SHEET,
-            outline = app.appearanceManager.state.value.dictionaryOutline
+            outline = app.appearanceManager.state.value.dictionaryOutline,
+            allowExternalResources = { app.dictionaryManager.externalResourcesAllowed.value }
         )
         if (style != POPUP_STYLE_BOTTOM_SHEET) {
             view.setResizeEnabled(!preferences.getBoolean(KEY_POPUP_FLOAT_LOCK, false))
@@ -2444,7 +2445,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         ))
         val audio = ocrScope.async { app.ankiManager.fetchAnkiAudio(entry, format) }
         pendingAnkiScreenshot = PendingPopupScreenshot(
-            entry, entryIndex, formatIndex, prior, popupQuery, audio, popupSentenceFurigana
+            entry, entryIndex, formatIndex, prior, popupQuery, audio,
+            popupSentenceFurigana, popupSource, popupBlockText
         )
         // Hide the popup dictionary while the region picker is up so it never
         // obscures the screen being captured (it is restored/closed after).
@@ -2566,7 +2568,12 @@ class SideTabAccessibilityService : AccessibilityService() {
         pending: PendingPopupScreenshot,
         upload: ScreenshotUpload?
     ) {
-        val source = if (shouldPromptSource(inApp = false)) {
+        val source = if (
+            shouldPromptSource(
+                inApp = false,
+                detectedSource = pending.source?.sourceLabel.orEmpty()
+            )
+        ) {
             awaitSourceInput() ?: run {
                 restorePopupButton(pending)
                 return
@@ -2591,8 +2598,12 @@ class SideTabAccessibilityService : AccessibilityService() {
             val result = app.ankiManager.addEntry(
                 pending.entry,
                 pending.formatIndex,
-                popupNoteContext(pending.query, pending.sentenceWithFurigana)
-                    .copy(source = source),
+                popupNoteContext(
+                    pending.query,
+                    pending.sentenceWithFurigana,
+                    pending.source,
+                    pending.blockText
+                ).copy(source = source),
                 prefetchedAudio = audio,
                 screenshot = upload
             )

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  AnkiConnect serves plain HTTP on a user-typed LAN address (default
+  AnkiConnect may use plain HTTP on a user-typed LAN address (default
   http://127.0.0.1:8765), and the address is DHCP-assigned, so it cannot be
-  allowlisted per-host. Cleartext is therefore permitted app-wide; every other
-  network call (model downloads, audio sources, Google Lens) is HTTPS.
+  allowlisted per-host by this static configuration. Cleartext is permitted at
+  the platform layer; AnkiConnectBackend separately requires the user's
+  "Allow unencrypted HTTP" setting, and result WebViews gate external
+  subresources with the Dictionaries setting. Other network clients use HTTPS.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

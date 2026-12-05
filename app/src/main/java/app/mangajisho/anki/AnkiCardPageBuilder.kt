@@ -31,9 +31,8 @@ object AnkiCardPageBuilder {
                 // Card fields are stored HTML that may have been authored in
                 // AnkiDroid / imported from a shared deck, and this page is
                 // loaded into a JS-enabled WebView with file access, so the
-                // active-content vectors are stripped exactly as the duplicate
-                // preview does. Legitimate markup (ruby, tables, img, inline
-                // styles) is untouched.
+                // active content is stripped exactly as the duplicate preview
+                // does. Safe ruby/table markup and local media references remain.
                 body.append(DuplicateCardPageBuilder.sanitizeFieldValue(value))
             }
             body.append("</div></div>")

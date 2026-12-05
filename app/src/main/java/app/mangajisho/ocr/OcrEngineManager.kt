@@ -148,12 +148,10 @@ class OcrEngineManager(
         _detector.value = detectorId()
     }
 
-    private fun detectorId(): String =
-        if (!prefs.getBoolean(KEY_TEXT_DETECTION_ENABLED, false)) {
-            DETECTOR_NONE
-        } else {
-            prefs.getString(KEY_TEXT_DETECTOR, DETECTOR_PPOCRV5) ?: DETECTOR_PPOCRV5
-        }
+    private fun detectorId(): String = resolveDetectorId(
+        enabled = prefs.getBoolean(KEY_TEXT_DETECTION_ENABLED, DEFAULT_TEXT_DETECTION_ENABLED),
+        selected = prefs.getString(KEY_TEXT_DETECTOR, DETECTOR_PPOCRV5)
+    )
 
     // ------------------------------------------------------------------
     // Idle model unloading
@@ -623,6 +621,9 @@ class OcrEngineManager(
         /** Run line detection before recognition. */
         const val KEY_TEXT_DETECTION_ENABLED = "ocr_detect_lines"
 
+        /** Fresh installs use the recommended PP-OCRv5 line detector. */
+        const val DEFAULT_TEXT_DETECTION_ENABLED = true
+
         /** Which line detector to use (see [DbDetectors]). */
         const val KEY_TEXT_DETECTOR = "ocr_text_detector"
 
@@ -662,6 +663,16 @@ class OcrEngineManager(
         const val ENGINE_PPOCRV6 = "ppocrv6_manga"
 const val ENGINE_HAYAI = "hayai"
         const val ENGINE_LENS = "lens"
+    }
+}
+
+/** Resolves the stored detector toggle; a missing toggle keeps detection on. */
+internal fun resolveDetectorId(enabled: Boolean?, selected: String?): String {
+    if (enabled == false) return OcrEngineManager.DETECTOR_NONE
+    return when (selected) {
+        OcrEngineManager.DETECTOR_PPOCRV5,
+        OcrEngineManager.DETECTOR_PPOCRV6_MANGA -> selected
+        else -> OcrEngineManager.DETECTOR_PPOCRV5
     }
 }
 

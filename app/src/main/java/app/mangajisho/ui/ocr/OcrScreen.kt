@@ -60,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +95,10 @@ import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ocr.OcrBlock
 import app.mangajisho.overlay.SideTabAccessibilityService
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
@@ -496,6 +501,7 @@ private fun CameraCapture(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val captureScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasPermission by remember {
         mutableStateOf(
@@ -625,12 +631,47 @@ private fun CameraCapture(
                         ContextCompat.getMainExecutor(context),
                         object : ImageCapture.OnImageCapturedCallback() {
                             override fun onCaptureSuccess(image: ImageProxy) {
-                                val bitmap = image.toBitmapRotated()
-                                image.close()
-                                if (bitmap != null) {
-                                    onCaptured(bitmap)
-                                } else {
+                                val rotation = image.imageInfo.rotationDegrees
+                                val bytes = try {
+                                    val buffer = image.planes.firstOrNull()?.buffer
+                                        ?: throw IllegalStateException("Camera image had no JPEG plane")
+                                    ByteArray(buffer.remaining()).also(buffer::get)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Failed to read captured JPEG", e)
+                                    null
+                                } finally {
+                                    image.close()
+                                }
+                                if (bytes == null) {
                                     toast(context, "Could not capture the photo")
+                                    return
+                                }
+                                // JPEG decode/rotation can allocate tens of MB.
+                                // Keep it off the UI thread and let composition
+                                // cancellation discard a late camera result.
+                                captureScope.launch(Dispatchers.IO) {
+                                    var bitmap: Bitmap? = null
+                                    try {
+                                        bitmap = decodeCameraJpeg(bytes, rotation)
+                                        withContext(Dispatchers.Main) {
+                                            val decoded = bitmap
+                                            if (decoded != null) {
+                                                onCaptured(decoded)
+                                                bitmap = null // ownership moved to the ViewModel
+                                            } else {
+                                                toast(context, "Could not capture the photo")
+                                            }
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Log.w(TAG, "Failed to decode captured JPEG", e)
+                                        withContext(Dispatchers.Main) {
+                                            toast(context, "Could not capture the photo")
+                                        }
+                                    } finally {
+                                        bitmap?.recycle()
+                                    }
                                 }
                             }
 
@@ -662,23 +703,39 @@ private fun CameraCapture(
     }
 }
 
-/** JPEG payload of [image] as a software bitmap, rotated upright. */
-private fun ImageProxy.toBitmapRotated(): Bitmap? = try {
-    val buffer = planes[0].buffer
-    val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
-    buffer.rewind()
-    var bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-    val degrees = imageInfo.rotationDegrees
-    if (degrees != 0) {
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        bitmap = Bitmap.createBitmap(
-            bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
-        )
+/** Decodes a camera JPEG with a hard long-side cap, then applies its rotation. */
+private fun decodeCameraJpeg(bytes: ByteArray, degrees: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DECODE_SIDE)
     }
-    bitmap
-} catch (e: Exception) {
-    Log.w(TAG, "Failed to decode capture", e)
-    null
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    return rotateAndCap(decoded, degrees)
+}
+
+/** Rotates [bitmap] upright and ensures its longest side is at most [MAX_DECODE_SIDE]. */
+private fun rotateAndCap(bitmap: Bitmap, degrees: Int): Bitmap {
+    var current = bitmap
+    try {
+        if (degrees != 0) {
+            val rotated = Bitmap.createBitmap(
+                current, 0, 0, current.width, current.height,
+                Matrix().apply { postRotate(degrees.toFloat()) }, true
+            )
+            if (rotated !== current) current.recycle()
+            current = rotated
+        }
+        val target = fitDecodeDimensions(current.width, current.height, MAX_DECODE_SIDE)
+        if (target.width == current.width && target.height == current.height) return current
+        val scaled = Bitmap.createScaledBitmap(current, target.width, target.height, true)
+        if (scaled !== current) current.recycle()
+        return scaled
+    } catch (e: Exception) {
+        current.recycle()
+        throw e
+    }
 }
 
 /** The camera provider, awaited from a composable. */
@@ -730,34 +787,38 @@ internal suspend fun decodeGalleryBitmap(context: Context, uri: Uri): Bitmap? =
                 var decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     val maxSide = maxOf(info.size.width, info.size.height)
                     if (maxSide > MAX_DECODE_SIDE) {
-                        val scale = MAX_DECODE_SIDE.toFloat() / maxSide
+                        val target = fitDecodeDimensions(
+                            info.size.width, info.size.height, MAX_DECODE_SIDE
+                        )
                         decoder.setTargetSize(
-                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                            (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                            target.width,
+                            target.height
                         )
                     }
                 }
                 if (decoded.config == Bitmap.Config.HARDWARE) {
-                    decoded = decoded.copy(Bitmap.Config.ARGB_8888, false)
+                    val software = decoded.copy(Bitmap.Config.ARGB_8888, false)
+                        ?: return@runCatching null
+                    decoded.recycle()
+                    decoded = software
                 }
-                decoded
+                rotateAndCap(decoded, 0)
             } else {
                 // Pre-P: manual decode + EXIF rotation + sample-size downscale.
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, bounds)
                 } ?: return@runCatching null
-                var sample = 1
-                while (bounds.outWidth / (sample * 2) >= MAX_DECODE_SIDE &&
-                    bounds.outHeight / (sample * 2) >= MAX_DECODE_SIDE
-                ) {
-                    sample *= 2
-                }
-                var bitmap = BitmapFactory.decodeStream(
-                    context.contentResolver.openInputStream(uri),
-                    null,
-                    BitmapFactory.Options().apply { inSampleSize = sample }
-                ) ?: return@runCatching null
+                val sample = calculateInSampleSize(
+                    bounds.outWidth, bounds.outHeight, MAX_DECODE_SIDE
+                )
+                var bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(
+                        stream,
+                        null,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                } ?: return@runCatching null
                 val degrees = when (
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         android.media.ExifInterface(stream)
@@ -773,12 +834,14 @@ internal suspend fun decodeGalleryBitmap(context: Context, uri: Uri): Bitmap? =
                     else -> 0
                 }
                 if (degrees != 0) {
-                    bitmap = Bitmap.createBitmap(
+                    val rotated = Bitmap.createBitmap(
                         bitmap, 0, 0, bitmap.width, bitmap.height,
                         Matrix().apply { postRotate(degrees.toFloat()) }, true
                     )
+                    if (rotated !== bitmap) bitmap.recycle()
+                    bitmap = rotated
                 }
-                bitmap
+                rotateAndCap(bitmap, 0)
             }
         }.onFailure { Log.w(TAG, "Gallery decode failed", it) }.getOrNull()
     }

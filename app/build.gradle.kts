@@ -52,7 +52,9 @@ android {
     buildTypes {
         release {
             optimization {
-                enable = false
+                // AGP 9.3+ enables R8 code shrinking/optimization and optimized
+                // resource shrinking together. Keep rules live in src/main/keepRules.
+                enable = true
             }
             buildConfigField("boolean", "MJ_BUNDLED_MODELS", "false")
         }
@@ -101,6 +103,8 @@ dependencies {
     // colour + the HSV picker used to choose that seed.
     implementation(libs.material.color.utilities)
     implementation(libs.colorpicker.compose)
+    // Parse and sanitize imported Anki field HTML before rendering it in a WebView.
+    implementation(libs.jsoup)
     // Camera still capture (OCR tab): photograph a page, OCR the blocks.
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

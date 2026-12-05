@@ -1,8 +1,12 @@
 package app.mangajisho.webview
 
+import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
+import java.net.URI
+import java.util.Locale
 import java.net.URLDecoder
 
 /**
@@ -52,8 +56,24 @@ class DictionaryWebViewClient(
     private val onAudioDebugPlay: ((entryIndex: Int, sourceId: String, urlIndex: Int) -> Unit)? = null,
     // Fired when a page finishes loading; hosts use it to restore a saved
     // scroll position after state-only re-renders (button throbbers etc.).
-    private val onPageFinished: (() -> Unit)? = null
+    private val onPageFinished: (() -> Unit)? = null,
+    /** Whether imported dictionary CSS may fetch HTTP(S) subresources. */
+    private val allowExternalResources: () -> Boolean = { false }
 ) : WebViewClient() {
+
+    override fun shouldInterceptRequest(
+        view: WebView,
+        request: WebResourceRequest
+    ): WebResourceResponse? {
+        if (!shouldBlockDictionaryResource(request.url.toString(), allowExternalResources())) {
+            return null
+        }
+        return WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            ByteArrayInputStream(ByteArray(0))
+        )
+    }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         return handleUrl(request.url.toString())
@@ -107,6 +127,18 @@ class DictionaryWebViewClient(
         // replaces the results with a blank/error page.
         return true
     }
+}
+
+/** Pure policy for subresources in dictionary result pages. */
+internal fun shouldBlockDictionaryResource(url: String, allowExternal: Boolean): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return true
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return true
+    if (scheme == "data" || (scheme == "about" && url == "about:blank")) return false
+    if (scheme == "https" && uri.host.equals(RESULT_HOST, ignoreCase = true)) return false
+    if (scheme == "http" || scheme == "https") return !allowExternal
+    // In particular, never let imported stylesheet URLs read local files or
+    // arbitrary content-provider resources from either result WebView.
+    return true
 }
 
 /**

@@ -373,7 +373,20 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Text(
+                            "Encrypted with Android Keystore; excluded from backups and settings exports.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    SwitchPreferenceRow(
+                        title = "Allow unencrypted HTTP",
+                        subtitle = "Required for HTTP AnkiConnect servers. The API key and card data are not encrypted.",
+                        checked = settings.allowInsecureHttp,
+                        onCheckedChange = {
+                            update(settings.copy(allowInsecureHttp = it))
+                        }
+                    )
                 } else {
                     AnkiDroidAccessRow()
                 }
@@ -535,8 +548,10 @@ fun AnkiSettingsScreen(onBack: () -> Unit) {
                 InfoPreferenceRow(
                     "Save decks, note types, card fields and Handlebars templates to a " +
                             "JSON file, then load it back after reinstalling the app or " +
-                            "moving to another device. Settings also keep an automatic " +
-                            "local backup, so updates never reset your setup."
+                            "moving to another device. The AnkiConnect API key stays " +
+                            "encrypted on this device and must be re-entered after restore. " +
+                            "Settings also keep an automatic local backup, so updates " +
+                            "never reset your setup."
                 )
                 PreferenceActionRow {
                     FilledTonalButton(

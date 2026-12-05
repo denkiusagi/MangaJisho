@@ -60,7 +60,13 @@ class AnkiManager(
      */
     private val settingsMirror = File(File(context.filesDir, "anki"), "anki_settings.json")
 
-    private val _settings = MutableStateFlow(AnkiSettings.load(prefs, settingsMirror))
+    private val apiKeyStore = AnkiApiKeyStore(context.applicationContext)
+
+    /** Last key successfully committed to Android Keystore-backed storage. */
+    @Volatile
+    private var persistedApiKey: String? = null
+
+    private val _settings = MutableStateFlow(loadSettingsAndMigrateApiKey())
     val settings: StateFlow<AnkiSettings> = _settings.asStateFlow()
 
     private val _status = MutableStateFlow(AnkiConnectionStatus())
@@ -93,10 +99,69 @@ class AnkiManager(
                     val next = synchronized(saveLock) {
                         pendingSave.also { pendingSave = null }
                     } ?: break
-                    next.save(prefs, settingsMirror)
+                    try {
+                        if (persistedApiKey != next.apiKey) {
+                            apiKeyStore.write(next.apiKey)
+                            persistedApiKey = next.apiKey
+                        }
+                        next.save(prefs, settingsMirror)
+                    } catch (e: Exception) {
+                        // Never write the ordinary settings copy if the new key
+                        // could not be committed securely. This preserves an
+                        // existing legacy copy during a failed migration rather
+                        // than silently losing the user's connection setting.
+                        AnkiLog.w(TAG, "secure AnkiConnect key/settings save failed", e)
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * Migrates legacy plaintext keys before normal settings writes begin. The
+     * secure value wins if one already exists; all old JSON copies are scrubbed
+     * only after a usable secure copy is in place.
+     */
+    private fun loadSettingsAndMigrateApiKey(): AnkiSettings {
+        val loaded = AnkiSettings.load(prefs, settingsMirror)
+        val migrationComplete = prefs.getBoolean(KEY_API_KEY_MIGRATION_COMPLETE, false)
+        val secureKey = runCatching { apiKeyStore.read() }
+            .onFailure { AnkiLog.w(TAG, "could not read secure AnkiConnect key", it) }
+            .getOrNull()
+        val legacyKey = loaded.apiKey.ifBlank {
+            if (!migrationComplete) {
+                AnkiSettings.readPersistedApiKey(prefs, settingsMirror).orEmpty()
+            } else {
+                ""
+            }
+        }
+        val apiKey = secureKey ?: legacyKey
+
+        var secureCopyAvailable = secureKey != null || apiKey.isEmpty()
+        if (!secureCopyAvailable && apiKey.isNotEmpty()) {
+            secureCopyAvailable = runCatching {
+                apiKeyStore.write(apiKey)
+                true
+            }.onFailure {
+                AnkiLog.w(TAG, "could not migrate AnkiConnect key to secure storage", it)
+            }.getOrDefault(false)
+        }
+        persistedApiKey = if (secureCopyAvailable) apiKey else null
+
+        val shouldInspectLegacy = !migrationComplete || loaded.apiKey.isNotBlank()
+        val hasLegacyCopy = shouldInspectLegacy &&
+            AnkiSettings.hasPersistedApiKey(prefs, settingsMirror)
+        var migrationClean = true
+        if (secureCopyAvailable && hasLegacyCopy) {
+            migrationClean = AnkiSettings.scrubPersistedApiKey(prefs, settingsMirror, loaded)
+            if (!migrationClean) AnkiLog.w(TAG, "legacy AnkiConnect key copies could not all be scrubbed")
+        }
+        if (!migrationComplete && secureCopyAvailable && migrationClean) {
+            if (!prefs.edit().putBoolean(KEY_API_KEY_MIGRATION_COMPLETE, true).commit()) {
+                AnkiLog.w(TAG, "could not persist the secure API-key migration marker")
+            }
+        }
+        return loaded.copy(apiKey = apiKey)
     }
 
     /**
@@ -120,14 +185,9 @@ class AnkiManager(
     val templateEngine: AnkiTemplateEngine by lazy { AnkiTemplateEngine() }
 
     /**
-     * Local record + screenshot cache for cards created through the app.
-     * Persisted next to the settings mirror; screenshots are copied into
-     * `anki/cards`. The Anki tab lists from [browser] (Anki is the source of
-     * truth), so this is only read for local screenshots and field HTML.
-     *
-     * Lazy because its `init` reads and JSON-parses the *entire* card history —
-     * every card's rendered field HTML — which grows without bound with card
-     * count, and Settings → Anki never looks at it.
+     * Bounded per-note metadata plus the screenshot/media cache. Anki remains
+     * the source of truth for note fields; this stores no rendered card HTML.
+     * Lazy because only the Anki browser needs its small metadata index.
      */
     val cardStore: AnkiCardStore by lazy {
         AnkiCardStore(
@@ -261,8 +321,12 @@ class AnkiManager(
      */
     fun importSettingsJson(raw: String): AnkiSettings? {
         val parsed = AnkiSettings.parseOrNull(raw) ?: return null
-        updateSettings(parsed)
-        return parsed
+        // New exports deliberately omit the API key. Importing ordinary Anki
+        // settings therefore keeps the device's current secure key; a legacy
+        // file that explicitly contains a key migrates that value instead.
+        val imported = parsed.copy(apiKey = parsed.apiKey.ifBlank { _settings.value.apiKey })
+        updateSettings(imported)
+        return imported
     }
 
     fun clearResult() {
@@ -280,6 +344,7 @@ class AnkiManager(
     companion object {
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
         private const val KEY_LAST_SOURCE = "anki_last_source"
+        private const val KEY_API_KEY_MIGRATION_COMPLETE = "anki_api_key_secure_migration_v1"
         private const val TAG = "AnkiProbe"
 
         /** How long a fetched deck/model list is reused before a background refetch. */
@@ -292,7 +357,8 @@ class AnkiManager(
             settings,
             connectBackend = AnkiConnectBackend(
                 server = { settings.server },
-                apiKey = { settings.apiKey }
+                apiKey = { settings.apiKey },
+                allowInsecureHttp = { settings.allowInsecureHttp }
             ),
             droidBackend = AnkiDroidBackend(
                 provider = ContentResolverDroidProvider(context),
@@ -1052,7 +1118,6 @@ class AnkiManager(
             try {
                 val (backend, _) = backendFor(_settings.value)
                 backend.updateNoteFields(noteId, fields)
-                cardStore.updateFields(noteId, fields)
                 browser.patchFields(noteId, fields)
                 null
             } catch (e: CancellationException) {
@@ -1101,9 +1166,9 @@ class AnkiManager(
                 throw AnkiException.unsupported("This backend can't store media")
             }
             // Prefer the loaded browser record (freshest, from Anki) over the
-            // local screenshot cache.
+            // local metadata cache. Note content is never persisted locally.
             val record = browser.cards.value.firstOrNull { it.noteId == noteId }
-                ?: cardStore.get(noteId)
+                ?: browser.loadCard(noteId)
                 ?: throw AnkiException.ankiError("Card not found")
             // The old filename is whatever the card's own `<img>` field
             // references — not just the local cache path, which may be absent

@@ -1006,7 +1006,7 @@ private fun CardPreview(
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = false
             settings.allowFileAccess = true
-            settings.allowContentAccess = true
+            settings.allowContentAccess = false
             // The card page only needs its own image-tap relay; everything else
             // is blocked so the read-only preview can't navigate away.
             webViewClient = object : WebViewClient() {

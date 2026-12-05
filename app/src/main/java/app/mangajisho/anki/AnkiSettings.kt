@@ -14,7 +14,10 @@ data class AnkiSettings(
     val enable: Boolean = false,
     val backend: AnkiBackendKind = AnkiBackendKind.ANKIDROID,
     val server: String = "http://127.0.0.1:8765",
+    /** Runtime-only value; persistence and exports keep it in [AnkiApiKeyStore]. */
     val apiKey: String = "",
+    /** Explicit opt-in for an AnkiConnect server configured with plain HTTP. */
+    val allowInsecureHttp: Boolean = false,
     val tags: List<String> = listOf("mangajisho"),
     val duplicateScope: DuplicateScope = DuplicateScope.COLLECTION,
     val checkForDuplicates: Boolean = true,
@@ -141,7 +144,10 @@ data class AnkiSettings(
         o.put("enable", enable)
         o.put("backend", backend.name)
         o.put("server", server)
-        o.put("apiKey", apiKey)
+        // Never write this into preferences, the on-disk settings mirror, or
+        // an exported backup. Legacy JSON is still read so it can be migrated
+        // once into Android Keystore-backed storage.
+        o.put("allowInsecureHttp", allowInsecureHttp)
         o.put("tags", JSONArray(tags))
         o.put("duplicateScope", duplicateScope.name)
         o.put("checkForDuplicates", checkForDuplicates)
@@ -206,7 +212,7 @@ data class AnkiSettings(
          * version must migrate. Old blobs without the field are treated as
          * version 0.
          */
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 3
 
         /** Sensible starter fields; deck/model stay empty until the user picks them. */
         fun defaultCardFormats(): List<AnkiCardFormat> = listOf(
@@ -321,6 +327,7 @@ val tags = mutableListOf<String>()
                 backend = enumOf(o.optString("backend", "ANKIDROID"), AnkiBackendKind.ANKIDROID, AnkiBackendKind.values()),
                 server = o.optString("server", "http://127.0.0.1:8765"),
                 apiKey = o.optString("apiKey", ""),
+                allowInsecureHttp = o.optBoolean("allowInsecureHttp", false),
                 tags = tags.ifEmpty { listOf("mangajisho") },
                 duplicateScope = enumOf(o.optString("duplicateScope", "COLLECTION"), DuplicateScope.COLLECTION, DuplicateScope.values()),
                 checkForDuplicates = o.optBoolean("checkForDuplicates", true),
@@ -398,8 +405,12 @@ val tags = mutableListOf<String>()
                 val raw = candidate() ?: continue
                 val parsed = parseOrNull(raw) ?: continue
                 if (raw != primary) {
-                    prefs.edit().putString(KEY_JSON, raw).apply()
-                    mirrorFile?.let { writeMirror(it, raw) }
+                    // The parsed legacy key remains in memory for AnkiManager
+                    // to migrate into Keystore. A repaired copy is canonical
+                    // settings JSON, so this self-heal never spreads plaintext.
+                    val canonical = parsed.toJson().toString()
+                    prefs.edit().putString(KEY_JSON, canonical).commit()
+                    mirrorFile?.let { writeMirror(it, canonical) }
                 }
                 return parsed
             }
@@ -409,18 +420,97 @@ val tags = mutableListOf<String>()
         private fun readFile(file: File): String? =
             runCatching { if (file.isFile) file.readText() else null }.getOrNull()
 
+        /** True when a legacy settings copy still carries the plaintext field. */
+        internal fun hasPersistedApiKey(prefs: SharedPreferences, mirrorFile: File?): Boolean {
+            val mirrorBackup = mirrorFile?.let { File(it.parentFile, it.name + ".bak") }
+            val mirrorTemp = mirrorFile?.let { File(it.parentFile, it.name + ".tmp") }
+            val mirrorBackupTemp = mirrorBackup?.let { File(it.parentFile, it.name + ".tmp") }
+            return sequenceOf(
+                prefs.getString(KEY_JSON, null),
+                prefs.getString(KEY_JSON_BACKUP, null),
+                mirrorFile?.let(::readFile),
+                mirrorBackup?.let(::readFile),
+                mirrorTemp?.let(::readFile),
+                mirrorBackupTemp?.let(::readFile)
+            ).filterNotNull().any { raw ->
+                runCatching { JSONObject(raw).has("apiKey") }.getOrDefault(false)
+            }
+        }
+
+        /** Reads a legacy API key from any recoverable settings copy for migration. */
+        internal fun readPersistedApiKey(prefs: SharedPreferences, mirrorFile: File?): String? {
+            val mirrorBackup = mirrorFile?.let { File(it.parentFile, it.name + ".bak") }
+            val mirrorTemp = mirrorFile?.let { File(it.parentFile, it.name + ".tmp") }
+            val mirrorBackupTemp = mirrorBackup?.let { File(it.parentFile, it.name + ".tmp") }
+            return sequenceOf(
+                prefs.getString(KEY_JSON, null),
+                prefs.getString(KEY_JSON_BACKUP, null),
+                mirrorFile?.let(::readFile),
+                mirrorBackup?.let(::readFile),
+                mirrorTemp?.let(::readFile),
+                mirrorBackupTemp?.let(::readFile)
+            ).filterNotNull().firstNotNullOfOrNull { raw ->
+                runCatching { JSONObject(raw).optString("apiKey").takeIf(String::isNotBlank) }
+                    .getOrNull()
+            }
+        }
+
+        /**
+         * Removes legacy API-key fields from every redundant settings copy,
+         * preserving each valid configuration and repairing invalid slots from
+         * the current configuration. Called only after AnkiManager has saved
+         * the key in the device-bound secure store.
+         */
+        internal fun scrubPersistedApiKey(
+            prefs: SharedPreferences,
+            mirrorFile: File?,
+            current: AnkiSettings
+        ): Boolean {
+            val currentJson = current.copy(apiKey = "").toJson().toString()
+            fun sanitized(raw: String?): String? = parseOrNull(raw)?.toJson()?.toString()
+
+            val primary = sanitized(prefs.getString(KEY_JSON, null)) ?: currentJson
+            val backup = sanitized(prefs.getString(KEY_JSON_BACKUP, null)) ?: primary
+            val prefsSaved = prefs.edit()
+                .putString(KEY_JSON, primary)
+                .putString(KEY_JSON_BACKUP, backup)
+                .commit()
+
+            val mirrorSaved = if (mirrorFile == null) {
+                true
+            } else {
+                runCatching {
+                    val mirrorBackup = File(mirrorFile.parentFile, mirrorFile.name + ".bak")
+                    val mirror = sanitized(readFile(mirrorFile)) ?: currentJson
+                    val backupMirror = sanitized(readFile(mirrorBackup)) ?: mirror
+                    writeAtomic(mirrorFile, mirror)
+                    writeAtomic(mirrorBackup, backupMirror)
+                    File(mirrorFile.parentFile, mirrorFile.name + ".tmp").delete()
+                    File(mirrorFile.parentFile, mirrorBackup.name + ".tmp").delete()
+                }.isSuccess
+            }
+            return prefsSaved && mirrorSaved
+        }
+
+        private fun sanitizedJson(raw: String?): String? = parseOrNull(raw)?.toJson()?.toString()
+
         private fun writeMirror(file: File, json: String): Unit = runCatching {
             file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json)
-            if (file.isFile) {
-                runCatching { file.copyTo(File(file.parentFile, file.name + ".bak"), overwrite = true) }
+            sanitizedJson(readFile(file))?.let {
+                writeAtomic(File(file.parentFile, file.name + ".bak"), it)
             }
+            writeAtomic(file, json)
+        }.getOrNull() ?: Unit
+
+        private fun writeAtomic(file: File, text: String) {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
-        }.getOrNull() ?: Unit
+        }
     }
 
     /**
@@ -432,12 +522,17 @@ val tags = mutableListOf<String>()
         val json = toJson().toString()
         val previous = prefs.getString(KEY_JSON, null)
         val editor = prefs.edit().putString(KEY_JSON, json)
-        if (previous != null && parseOrNull(previous) != null) {
-            editor.putString(KEY_JSON_BACKUP, previous)
-        } else if (prefs.getString(KEY_JSON_BACKUP, null) == null) {
-            editor.putString(KEY_JSON_BACKUP, json)
+        val safePrevious = sanitizedJson(previous)
+        if (safePrevious != null) {
+            editor.putString(KEY_JSON_BACKUP, safePrevious)
+        } else {
+            val safeBackup = sanitizedJson(prefs.getString(KEY_JSON_BACKUP, null))
+            if (safeBackup != null) editor.putString(KEY_JSON_BACKUP, safeBackup)
+            else editor.putString(KEY_JSON_BACKUP, json)
         }
-        editor.commit()
+        if (!editor.commit()) {
+            throw IllegalStateException("Could not persist Anki settings")
+        }
         mirrorFile?.let { writeMirror(it, json) }
     }
 }

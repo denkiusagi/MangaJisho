@@ -34,20 +34,35 @@ class AnkiCardPageBuilderTest {
     fun eventHandlersAreStripped() {
         val page = html(
             linkedMapOf(
-                "Glossary" to "<img src=\"/collection/a.png\" onerror=\"evil()\">" +
+                "Glossary" to "<img src=\"a.png\" onerror=\"evil()\">" +
                     "<b onclick=\"evil()\">x</b>"
             )
         )
         assertFalse(page.contains("onerror"))
         assertFalse(page.contains("onclick"))
-        // The legit image reference survives (its file base is the media dir).
-        assertTrue(page.contains("/collection/a.png"))
+        // The safe flat media filename survives (its file base is the media dir).
+        assertTrue(page.contains("a.png"))
     }
 
     @Test
     fun javascriptUrlsAreNeutralised() {
         val page = html(linkedMapOf("Glossary" to "<a href=\"javascript:evil()\">x</a>"))
         assertFalse(page.contains("javascript:"))
+    }
+
+    @Test
+    fun entityEncodedJavascriptUrlAndArbitraryFileImageAreRemoved() {
+        val page = html(
+            linkedMapOf(
+                "Glossary" to "<a href=\"java&#x73;cript:evil()\">x</a>" +
+                    "<img src=\"file:///data/data/private.png\">" +
+                    "<img src=\"../private.png\">"
+            )
+        )
+        assertFalse(page.contains("javascript:"))
+        assertFalse(page.contains("file:///"))
+        assertFalse(page.contains("../private.png"))
+        assertTrue(page.contains(">x</a>"))
     }
 
     @Test
@@ -66,7 +81,7 @@ class AnkiCardPageBuilderTest {
             )
         )
         assertTrue(page.contains("<ruby>食<rt>た</rt></ruby>"))
-        assertTrue(page.contains("<img src=\"shot.jpg\" />"))
+        assertTrue(page.contains("<img src=\"shot.jpg\""))
     }
 
     @Test

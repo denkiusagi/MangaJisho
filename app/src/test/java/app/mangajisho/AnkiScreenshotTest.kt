@@ -796,6 +796,19 @@ class AnkiScreenshotTest {
     }
 
     @Test
+    fun apiKeyCanBeMigratedFromLegacyJsonButIsNeverSerialized() {
+        val legacy = AnkiSettings.fromJson(
+            """{"apiKey":"legacy-secret","server":"https://anki.example"}"""
+        )
+
+        assertEquals("legacy-secret", legacy.apiKey)
+        val persisted = legacy.toJson().toString()
+        assertFalse(persisted.contains("apiKey"))
+        assertFalse(persisted.contains("legacy-secret"))
+        assertEquals("", AnkiSettings.fromJson(persisted).apiKey)
+    }
+
+    @Test
     fun removedSettingsAreDiscardedWhenLegacyConfigurationIsLoaded() {
         val legacy = AnkiSettings.fromJson(
             """{"checkAllModels":true,"duplicateCheckFirst":true,"displayTagsAndFlags":"ALWAYS","noteGuiMode":"EDIT","downloadTimeoutMs":1234}"""

@@ -1,0 +1,36 @@
+# ONNX Runtime's JNI and reflective lookups require its Java API names to remain
+# stable in minimized releases (official ONNX Runtime Android guidance).
+-keep class ai.onnxruntime.** { *; }
+
+# Handlebars.java exposes an optional JSR-223 JavaScript engine. MangaJisho
+# registers its helpers directly and deliberately ships no ScriptEngine, so
+# these JVM-only integration types are not present or reachable on Android.
+-dontwarn javax.script.Bindings
+-dontwarn javax.script.ScriptContext
+-dontwarn javax.script.ScriptEngine
+-dontwarn javax.script.ScriptEngineManager
+
+# LiteRT's C++ runtime uses JNI entry points on its Java wrapper types. Preserve
+# native method names while allowing R8 to remove unrelated app code.
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
+# WorkManager 2.9.x / Room 2.5.x create these no-arg types by reflection.
+# R8 full mode does not retain their constructors from the libraries' older
+# class-only consumer rules, which otherwise crashes AndroidX Startup at app
+# launch even though MangaJisho does not schedule work directly.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class * extends androidx.work.InputMerger {
+    <init>();
+}
+
+# HoshiDicts keeps its package in its own consumer-rules.pro because the native
+# library resolves Java_de_manhhao_hoshi_* symbols. Keeping it in that library
+# ensures all consuming app variants observe the same JNI contract.
+
+# AnkiTemplateEngine passes nested Maps/Lists to Handlebars and registers each
+# helper explicitly in Kotlin. The engine therefore does not reflectively
+# discover app model properties; app DTO getters do not need broad keep rules.

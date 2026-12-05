@@ -122,7 +122,17 @@ class AnkiDroidBackend(
         val deckId = findDeckId(note.deckName)
         val ordered = mapFieldsToModelOrder(note.fields, model.fieldNames)
         val noteId = provider.insertNote(model.id, joinFields(ordered), note.tags.joinToString(" "))
-        provider.moveNoteCardsToDeck(noteId, deckId)
+        val moved = try {
+            provider.moveNoteCardsToDeck(noteId, deckId)
+        } catch (e: Exception) {
+            rollbackFailedInsert(noteId, e)
+        }
+        if (!moved) {
+            rollbackFailedInsert(
+                noteId,
+                AnkiException.ankiError("AnkiDroid created no cards to move into \"${note.deckName}\"")
+            )
+        }
         noteId
     }
 
@@ -284,7 +294,11 @@ class AnkiDroidBackend(
 
     override suspend fun deleteNotes(noteIds: List<Long>) = io {
         requireUsable()
-        noteIds.forEach { provider.deleteNote(it) }
+        noteIds.distinct().forEach { noteId ->
+            if (!provider.deleteNote(noteId)) {
+                throw AnkiException.ankiError("AnkiDroid did not confirm deletion of note $noteId")
+            }
+        }
     }
 
     override suspend fun suspend(noteIds: List<Long>) {
@@ -316,6 +330,17 @@ class AnkiDroidBackend(
             ?: throw AnkiException.ankiError(
                 "Deck \"$deckName\" not found in AnkiDroid — create it there first"
             )
+    }
+
+    private fun rollbackFailedInsert(noteId: Long, cause: Exception): Nothing {
+        val removed = runCatching { provider.deleteNote(noteId) }.getOrDefault(false)
+        if (removed) throw cause
+        throw AnkiException(
+            "AnkiDroid created note $noteId but could not move its cards; " +
+                "automatic cleanup also failed. Check the note in AnkiDroid.",
+            AnkiException.Kind.ANKI_ERROR,
+            cause
+        )
     }
 
     companion object {
@@ -413,7 +438,8 @@ interface DroidProvider {
     /** Inserts a note; returns the new note id. Cards land in the default deck. */
     fun insertNote(modelId: Long, fldsJoined: String, tagsSpaceSeparated: String): Long
 
-    fun moveNoteCardsToDeck(noteId: Long, deckId: Long)
+    /** Moves every generated card and returns false if the note has no cards. */
+    fun moveNoteCardsToDeck(noteId: Long, deckId: Long): Boolean
 
     fun getNote(noteId: Long): DroidNote?
 
@@ -552,12 +578,15 @@ class ContentResolverDroidProvider(
             ?: throw IllegalStateException("AnkiDroid returned a bad note uri: $uri")
     }
 
-    override fun moveNoteCardsToDeck(noteId: Long, deckId: Long) {
+    override fun moveNoteCardsToDeck(noteId: Long, deckId: Long): Boolean {
         val cardsUri = Uri.withAppendedPath(
             Uri.withAppendedPath(DroidContract.NOTES_URI, noteId.toString()),
             "cards"
         )
-        resolver.query(cardsUri, null, null, null, null)?.use { cursor ->
+        val cursor = resolver.query(cardsUri, null, null, null, null)
+            ?: throw IllegalStateException("AnkiDroid returned no cards for note $noteId")
+        var cardCount = 0
+        cursor.use {
             val ordCol = cursor.getColumnIndexOrThrow(DroidContract.CardColumns.ORD)
             while (cursor.moveToNext()) {
                 val ord = cursor.getString(ordCol)
@@ -565,9 +594,14 @@ class ContentResolverDroidProvider(
                 val values = ContentValues().apply {
                     put(DroidContract.CardColumns.DECK_ID, deckId)
                 }
-                resolver.update(cardUri, values, null, null)
+                val updated = resolver.update(cardUri, values, null, null)
+                if (updated <= 0) {
+                    throw IllegalStateException("AnkiDroid did not move card $ord into deck $deckId")
+                }
+                cardCount++
             }
         }
+        return cardCount > 0
     }
 
     override fun getNote(noteId: Long): DroidNote? {

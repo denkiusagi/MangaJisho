@@ -32,9 +32,8 @@ class AnkiCardBrowser(
     private val settings: () -> AnkiSettings,
     private val backendProvider: suspend () -> AnkiBackend,
     /**
-     * Resolved lazily: the local store parses the whole card history in its
-     * constructor, and the Anki tab is the only thing that needs it, so taking
-     * the instance eagerly would make opening Settings → Anki pay for it.
+     * Resolved lazily: the Anki tab is the only screen that needs local note
+     * metadata and cached media, so Settings → Anki avoids even opening it.
      */
     private val localStoreProvider: () -> AnkiCardStore,
     private val pageSize: Int = DEFAULT_PAGE_SIZE

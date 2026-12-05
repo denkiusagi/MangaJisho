@@ -16,6 +16,8 @@ import app.mangajisho.ocr.models.ModelsMissingException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** What the OCR tab shows. [Recognizing]/[Reading] carry the stage bitmap. */
@@ -54,6 +56,12 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** Invalidates late gallery/OCR results when the user closes or replaces an image. */
+    private var requestGeneration = 0L
+
+    /** Only recognition uses this job; gallery decode results are generation-checked. */
+    private var recognitionJob: Job? = null
+
     init {
         // Full-screen frames from the OCR overlay (full-screenshot button /
         // double-tap) land here through [CameraOcrBridge], whether the VM is
@@ -75,29 +83,41 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Switch to the live camera view. */
     fun openCamera() {
+        beginRequest()
         _stage.value = OcrStage.Camera
     }
 
     /** A picked gallery image: decode it off the main thread, then run OCR. */
     fun startFromUri(uri: Uri) {
+        val request = beginRequest()
         viewModelScope.launch {
-            val bitmap = decodeGalleryBitmap(getApplication(), uri)
-            if (bitmap == null) {
-                toast("Could not read that image")
-            } else {
-                startReading(bitmap)
+            var bitmap: Bitmap? = null
+            try {
+                bitmap = decodeGalleryBitmap(getApplication(), uri)
+                if (!isCurrent(request)) return@launch
+                val decoded = bitmap
+                bitmap = null // ownership moves to recognition or is recycled below
+                if (decoded == null) {
+                    toast("Could not read that image", request)
+                } else {
+                    startRecognition(request, decoded)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrent(request)) {
+                    Log.w(TAG, "Gallery decode failed", e)
+                    toast("Could not read that image", request)
+                }
+            } finally {
+                bitmap?.recycle()
             }
         }
     }
 
     /** Camera still (or picked image) in: run OCR and move to [OcrStage.Reading]. */
     fun startReading(bitmap: Bitmap) {
-        // An earlier stage's bitmap is replaced; release its pixels now.
-        (_stage.value as? OcrStage.Reading)?.bitmap?.recycle()
-        _stage.value = OcrStage.Recognizing(bitmap)
-        viewModelScope.launch {
-            _stage.value = runOcr(bitmap)
-        }
+        startRecognition(beginRequest(bitmap), bitmap)
     }
 
     /**
@@ -106,58 +126,132 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
      * the same pipeline as any picked image.
      */
     private fun startFromFullScreenshot(frame: Bitmap) {
-        val maxSide = maxOf(frame.width, frame.height)
-        val bitmap = if (maxSide > MAX_DECODE_SIDE) {
-            val scale = MAX_DECODE_SIDE.toFloat() / maxSide
-            val scaled = Bitmap.createBitmap(
-                frame, 0, 0, frame.width, frame.height,
-                android.graphics.Matrix().apply { postScale(scale, scale) }, true
-            )
-            if (scaled !== frame) frame.recycle()
-            scaled
-        } else {
-            frame
+        var owned: Bitmap? = frame
+        try {
+            val maxSide = maxOf(frame.width, frame.height)
+            if (maxSide > MAX_DECODE_SIDE) {
+                val scale = MAX_DECODE_SIDE.toFloat() / maxSide
+                val scaled = Bitmap.createBitmap(
+                    frame, 0, 0, frame.width, frame.height,
+                    android.graphics.Matrix().apply { postScale(scale, scale) }, true
+                )
+                if (scaled !== frame) {
+                    frame.recycle()
+                    owned = scaled
+                }
+            }
+            val bitmap = owned ?: return
+            startReading(bitmap)
+            owned = null // recognition now owns the pixels
+        } finally {
+            owned?.recycle()
         }
-        startReading(bitmap)
     }
 
-    /** The user closed the reading stage: drop the image and results. */
+    /** The user closed the current flow: cancel recognition and discard late results. */
     fun close() {
-        (_stage.value as? OcrStage.Reading)?.bitmap?.recycle()
-        _stage.value = OcrStage.Idle
+        beginRequest()
     }
 
-    private suspend fun runOcr(bitmap: Bitmap): OcrStage = try {
+    private fun beginRequest(preserve: Bitmap? = null): Long {
+        requestGeneration++
+        recognitionJob?.cancel()
+        recognitionJob = null
+        val old = _stage.value
+        if (old is OcrStage.Reading && old.bitmap !== preserve) {
+            old.bitmap.recycle()
+        }
+        _stage.value = OcrStage.Idle
+        return requestGeneration
+    }
+
+    private fun isCurrent(request: Long): Boolean = request == requestGeneration
+
+    private fun startRecognition(request: Long, bitmap: Bitmap) {
+        if (!isCurrent(request)) {
+            bitmap.recycle()
+            return
+        }
+        val lease = BitmapLease(bitmap)
+        _stage.value = OcrStage.Recognizing(bitmap)
+
+        // LAZY makes the job available to cancellation/completion callbacks
+        // before any engine work can finish inline.
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = runOcr(bitmap, request)
+                if (isCurrent(request)) {
+                    if (result is OcrStage.Reading) lease.transferToStage()
+                    _stage.value = result
+                }
+            } finally {
+                if (isCurrent(request) && _stage.value is OcrStage.Recognizing) {
+                    _stage.value = OcrStage.Idle
+                }
+                lease.recycleUnlessTransferred()
+                if (recognitionJob === job) recognitionJob = null
+            }
+        }
+        recognitionJob = job
+        job.invokeOnCompletion { lease.recycleUnlessTransferred() }
+        job.start()
+    }
+
+    private suspend fun runOcr(bitmap: Bitmap, request: Long): OcrStage = try {
         when (val result = engineManager.recognizeText(bitmap)) {
             is OcrResult.Success ->
                 OcrStage.Reading(bitmap, blocksForStage(result, bitmap))
             is OcrResult.DetectionEmpty -> {
-                bitmap.recycle()
-                toast("No text detected in the image")
+                toast("No text detected in the image", request)
                 OcrStage.Idle
             }
             is OcrResult.EngineEmpty -> {
-                bitmap.recycle()
-                toast("${result.engineName} found no text")
+                toast("${result.engineName} found no text", request)
                 OcrStage.Idle
             }
         }
     } catch (e: ModelsMissingException) {
         toast(
             "Download the ${e.packTitle} model " +
-                "(${ModelRepository.formatBytes(e.sizeBytes)}) in Settings → OCR"
+                "(${ModelRepository.formatBytes(e.sizeBytes)}) in Settings → OCR",
+            request
         )
         OcrStage.Idle
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
         Log.w(TAG, "OCR failed", e)
-        toast("OCR failed: ${e.message ?: "unknown error"}")
+        toast("OCR failed: ${e.message ?: "unknown error"}", request)
         OcrStage.Idle
     }
 
-    private fun toast(text: String) {
-        _message.value = text
+    private fun toast(text: String, request: Long) {
+        if (isCurrent(request)) _message.value = text
+    }
+
+    override fun onCleared() {
+        beginRequest()
+        super.onCleared()
+    }
+
+    /** Owns a bitmap until OCR finishes, then transfers it to the Reading stage. */
+    private class BitmapLease(private val bitmap: Bitmap) {
+        private var transferred = false
+        private var recycled = false
+
+        @Synchronized
+        fun transferToStage() {
+            if (!recycled) transferred = true
+        }
+
+        @Synchronized
+        fun recycleUnlessTransferred() {
+            if (!transferred && !recycled) {
+                recycled = true
+                bitmap.recycle()
+            }
+        }
     }
 
     private companion object {

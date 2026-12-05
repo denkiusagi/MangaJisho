@@ -135,6 +135,15 @@ class DictionaryManager(
     private val _scriptsAllowed = MutableStateFlow(readScriptsAllowed(prefs))
     val scriptsAllowed: StateFlow<Set<String>> = _scriptsAllowed.asStateFlow()
 
+    /**
+     * Whether result WebViews may fetch external HTTP(S) subresources referenced
+     * by imported dictionary stylesheets. Disabled by default; inline dictionary
+     * media and the app's own local result origin remain available.
+     */
+    private val _externalResourcesAllowed =
+        MutableStateFlow(prefs.getBoolean(KEY_EXTERNAL_RESOURCES, false))
+    val externalResourcesAllowed: StateFlow<Boolean> = _externalResourcesAllowed.asStateFlow()
+
     private val _importProgress = MutableStateFlow<DictionaryImportProgress?>(null)
     private val _importFailures = MutableStateFlow<List<DictionaryImportFailure>>(emptyList())
     private val _downloadProgress = MutableStateFlow<DictionaryDownloadProgress?>(null)
@@ -243,6 +252,13 @@ class DictionaryManager(
         if (next == _scriptsAllowed.value) return
         _scriptsAllowed.value = next
         persistScriptsAllowed(next)
+    }
+
+    /** Enables/disables external stylesheet resources in dictionary result pages. */
+    fun setExternalResourcesAllowed(allowed: Boolean) {
+        if (_externalResourcesAllowed.value == allowed) return
+        _externalResourcesAllowed.value = allowed
+        prefs.edit().putBoolean(KEY_EXTERNAL_RESOURCES, allowed).apply()
     }
 
     /**
@@ -923,6 +939,7 @@ class DictionaryManager(
         private const val KEY_DISABLED = "dict_disabled"
         private const val KEY_META = "dict_meta"
         private const val KEY_SCRIPTS = "dict_scripts"
+        private const val KEY_EXTERNAL_RESOURCES = "dict_external_resources"
 
         private fun readScriptsAllowed(prefs: SharedPreferences): Set<String> {
             return try {

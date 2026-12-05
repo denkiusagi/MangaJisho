@@ -33,7 +33,8 @@ data class DictionarySettingsUiState(
     val dictionaries: List<ImportedDictionary> = emptyList(),
     val importFailures: List<DictionaryImportFailure> = emptyList(),
     /** Dictionary titles trusted to run scripts (default empty = strip all). */
-    val scriptsAllowed: Set<String> = emptySet()
+    val scriptsAllowed: Set<String> = emptySet(),
+    val externalResourcesAllowed: Boolean = false
 )
 
 class SettingsViewModel(
@@ -42,7 +43,11 @@ class SettingsViewModel(
 
     private val manager: DictionaryManager = (context.applicationContext as MangaJishoApp).dictionaryManager
 
-    private val _uiState = MutableStateFlow(DictionarySettingsUiState())
+    private val _uiState = MutableStateFlow(
+        DictionarySettingsUiState(
+            externalResourcesAllowed = manager.externalResourcesAllowed.value
+        )
+    )
     val uiState: StateFlow<DictionarySettingsUiState> = _uiState.asStateFlow()
 
     init {
@@ -50,6 +55,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             manager.scriptsAllowed.collect { scripts ->
                 _uiState.value = _uiState.value.copy(scriptsAllowed = scripts)
+            }
+        }
+        viewModelScope.launch {
+            manager.externalResourcesAllowed.collect { allowed ->
+                _uiState.value = _uiState.value.copy(externalResourcesAllowed = allowed)
             }
         }
         viewModelScope.launch {
@@ -195,6 +205,10 @@ class SettingsViewModel(
      */
     fun setScriptsAllowed(title: String, allowed: Boolean) {
         runCatching { manager.setScriptsAllowed(title, allowed) }
+    }
+
+    fun setExternalResourcesAllowed(allowed: Boolean) {
+        manager.setExternalResourcesAllowed(allowed)
     }
 
     /** Drag-reorder: single atomic move + rebuild per gesture. */

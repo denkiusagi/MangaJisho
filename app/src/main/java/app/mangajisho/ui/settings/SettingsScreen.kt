@@ -556,6 +556,15 @@ private fun DictionariesScreen(
                 )
             }
 
+            item(key = "external-resources") {
+                SwitchPreferenceRow(
+                    title = "Allow external dictionary resources",
+                    subtitle = "Loads remote images, fonts and stylesheets; those hosts can see your connection",
+                    checked = state.externalResourcesAllowed,
+                    onCheckedChange = viewModel::setExternalResourcesAllowed
+                )
+            }
+
             item(key = "recommended") {
                 NavigationPreferenceRow(
                     icon = Icons.Filled.CloudDownload,

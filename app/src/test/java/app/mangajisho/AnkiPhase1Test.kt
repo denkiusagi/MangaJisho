@@ -454,6 +454,7 @@ class AnkiPhase1Test {
         var lastBody = ""
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, body ->
                 lastBody = body
                 """{"result": ["Default"], "error": null}"""
@@ -470,6 +471,7 @@ class AnkiPhase1Test {
         val actions = mutableListOf<String>()
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, body ->
                 val action = JSONObject(body).getString("action")
                 actions.add(action)
@@ -486,6 +488,7 @@ class AnkiPhase1Test {
         // A note with no cards cannot name a deck.
         val cardless = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """{"result":[{"noteId":6,"cards":[]}],"error":null}""" }
         )
         assertNull(cardless.noteDeckName(6))
@@ -495,6 +498,7 @@ class AnkiPhase1Test {
     fun ankiConnectErrorMapping() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """{"result": null, "error": "collection is not available"}""" }
         )
         try {
@@ -511,12 +515,14 @@ class AnkiPhase1Test {
         // the client declares version <= 4. The parser must still accept it.
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> "6" }
         )
         assertEquals(6, backend.version())
 
         val arrayBackend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """["Default"]""" }
         )
         assertEquals(listOf("Default"), arrayBackend.deckNames())
@@ -526,6 +532,7 @@ class AnkiPhase1Test {
     fun ankiConnectNamesTheBodyWhenTheResponseIsNotJson() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> "<html>captive portal</html>" }
         )
         try {
@@ -542,6 +549,7 @@ class AnkiPhase1Test {
     fun ankiConnectEmptyResponseIsReportedExplicitly() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> "" }
         )
         try {
@@ -601,6 +609,7 @@ class AnkiPhase1Test {
     fun canAddNotesDetailFallsBackOnUnsupportedAction() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """{"result": null, "error": "unsupported action"}""" }
         )
         val note = AnkiNote(mapOf("F" to "x"), emptyList(), "D", "M")
@@ -613,6 +622,7 @@ class AnkiPhase1Test {
         val base64 = java.util.Base64.getEncoder().encodeToString(payload)
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """{"result": "$base64", "error": null}""" }
         )
         assertTrue(backend.capabilities.canRetrieveMedia)
@@ -623,6 +633,7 @@ class AnkiPhase1Test {
     fun ankiConnectRetrieveMediaFileReturnsNullWhenMissing() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, _ -> """{"result": false, "error": null}""" }
         )
         assertNull(backend.retrieveMediaFile("missing.png"))
@@ -632,6 +643,7 @@ class AnkiPhase1Test {
     fun ankiConnectUpdateRejectsUnknownField() = runBlocking {
         val backend = AnkiConnectBackend(
             server = { "http://127.0.0.1:8765" },
+            allowInsecureHttp = { true },
             transport = { _, body ->
                 when (JSONObject(body).getString("action")) {
                     "notesInfo" ->

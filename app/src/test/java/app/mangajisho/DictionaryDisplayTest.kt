@@ -6,6 +6,7 @@ import app.mangajisho.dictionary.JapaneseText
 import app.mangajisho.dictionary.ResultPageBuilder
 import app.mangajisho.webview.PopupHistory
 import app.mangajisho.webview.extractYomitanQuery
+import app.mangajisho.webview.shouldBlockDictionaryResource
 import de.manhhao.hoshi.Frequency
 import de.manhhao.hoshi.FrequencyEntry
 import de.manhhao.hoshi.GlossaryEntry
@@ -405,6 +406,22 @@ class DictionaryDisplayTest {
         assertEquals(null, extractYomitanQuery("https://example.test/?query=%E6%97%A5%E6%9C%AC"))
         assertEquals(null, extractYomitanQuery("?wildcards=off"))
         assertEquals(null, extractYomitanQuery(""))
+    }
+
+    @Test
+    fun dictionarySubresourcesRequireTheExternalResourcesSetting() {
+        assertFalse(
+            shouldBlockDictionaryResource(
+                "https://mangajisho.local/search.html",
+                allowExternal = false
+            )
+        )
+        assertFalse(shouldBlockDictionaryResource("data:image/svg+xml,abc", allowExternal = false))
+        assertTrue(shouldBlockDictionaryResource("https://cdn.example/image.png", allowExternal = false))
+        assertTrue(shouldBlockDictionaryResource("http://cdn.example/style.css", allowExternal = false))
+        assertFalse(shouldBlockDictionaryResource("https://cdn.example/image.png", allowExternal = true))
+        assertFalse(shouldBlockDictionaryResource("http://cdn.example/style.css", allowExternal = true))
+        assertTrue(shouldBlockDictionaryResource("file:///data/data/private.png", allowExternal = true))
     }
 
     @Test

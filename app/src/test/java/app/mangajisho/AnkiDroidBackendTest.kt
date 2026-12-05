@@ -27,7 +27,9 @@ private class FakeDroidProvider(
         100L to ("Basic" to listOf("Front", "Back"))
     ),
     var notes: MutableMap<Long, DroidNote> = mutableMapOf(),
-    var nextId: Long = 1000L
+    var nextId: Long = 1000L,
+    var moveSucceeds: Boolean = true,
+    var deleteSucceeds: Boolean = true
 ) : DroidProvider {
     var lastInsertFlds: String? = null
     var lastBrowserQuery: String? = null
@@ -59,8 +61,9 @@ private class FakeDroidProvider(
         return id
     }
 
-    override fun moveNoteCardsToDeck(noteId: Long, deckId: Long) {
-        movedCards.add(noteId to deckId)
+    override fun moveNoteCardsToDeck(noteId: Long, deckId: Long): Boolean {
+        if (moveSucceeds) movedCards.add(noteId to deckId)
+        return moveSucceeds
     }
 
     override fun getNote(noteId: Long): DroidNote? = notes[noteId]
@@ -71,7 +74,8 @@ private class FakeDroidProvider(
         return true
     }
 
-    override fun deleteNote(noteId: Long): Boolean = notes.remove(noteId) != null
+    override fun deleteNote(noteId: Long): Boolean =
+        if (deleteSucceeds) notes.remove(noteId) != null else false
 
     override fun findNoteIdsByBrowserQuery(query: String): List<Long> {
         lastBrowserQuery = query
@@ -158,6 +162,20 @@ class AnkiDroidBackendTest {
     }
 
     @Test
+    fun failedCardMoveIsReportedAndInsertedNoteIsRolledBack() = runBlocking {
+        val provider = FakeDroidProvider(moveSucceeds = false)
+        val backend = AnkiDroidBackend(provider)
+
+        try {
+            backend.addNote(note())
+            fail("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.ANKI_ERROR, e.kind)
+        }
+        assertTrue("failed add must not leave a default-deck note", provider.notes.isEmpty())
+    }
+
+    @Test
     fun addNoteMissingDeckOrModelErrors() = runBlocking {
         val backend = AnkiDroidBackend(FakeDroidProvider())
         try {
@@ -240,6 +258,23 @@ class AnkiDroidBackendTest {
         val backend = AnkiDroidBackend(provider)
         backend.deleteNotes(listOf(5L))
         assertEquals(null, provider.notes[5L])
+    }
+
+    @Test
+    fun deleteNotesFailsWhenProviderDoesNotConfirmDeletion() = runBlocking {
+        val provider = FakeDroidProvider(
+            notes = mutableMapOf(5L to DroidNote(5L, 100L, listOf("f", "b"), emptyList())),
+            deleteSucceeds = false
+        )
+        val backend = AnkiDroidBackend(provider)
+
+        try {
+            backend.deleteNotes(listOf(5L))
+            fail("expected AnkiException")
+        } catch (e: AnkiException) {
+            assertEquals(AnkiException.Kind.ANKI_ERROR, e.kind)
+        }
+        assertTrue("failed delete must leave the provider record intact", provider.notes.containsKey(5L))
     }
 
     @Test

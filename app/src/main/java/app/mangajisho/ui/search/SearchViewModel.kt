@@ -55,6 +55,8 @@ class SearchViewModel(
 ) : ViewModel() {
 
     private val manager: DictionaryManager = (context.applicationContext as MangaJishoApp).dictionaryManager
+    /** Policy consumed by the result WebView for external dictionary resources. */
+    val externalResourcesAllowed: StateFlow<Boolean> = manager.externalResourcesAllowed
 
     private val ankiManager: AnkiManager = (context.applicationContext as MangaJishoApp).ankiManager
 
@@ -144,6 +146,18 @@ class SearchViewModel(
         viewModelScope.launch {
             manager.importProgress.collect { progress ->
                 _uiState.value = _uiState.value.copy(importProgress = progress)
+            }
+        }
+        viewModelScope.launch {
+            // Reload dictionary result pages under the new external-resource
+            // policy. Re-render from the current state maps so Anki/audio
+            // buttons do not regress to stale server-rendered values.
+            manager.externalResourcesAllowed.collect {
+                val state = _uiState.value
+                if (state.query.isNotBlank() && state.results.isNotEmpty()) {
+                    _uiState.value = state.copy(html = buildHtml(state.results))
+                    refreshAnkiStates(state.results, state.query)
+                }
             }
         }
         viewModelScope.launch {

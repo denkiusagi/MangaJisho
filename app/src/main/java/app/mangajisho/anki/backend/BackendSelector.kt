@@ -20,7 +20,8 @@ object BackendSelector {
         settings: AnkiSettings,
         connectBackend: AnkiBackend = AnkiConnectBackend(
             server = { settings.server },
-            apiKey = { settings.apiKey }
+            apiKey = { settings.apiKey },
+            allowInsecureHttp = { settings.allowInsecureHttp }
         ),
         droidBackend: AnkiDroidBackend = AnkiDroidBackend(ContentResolverDroidProvider(context))
     ): Selection {
