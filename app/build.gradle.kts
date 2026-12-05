@@ -14,6 +14,68 @@ plugins {
 // accidentally carry 251 MB of weights.
 val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
 
+// App versions come from reachable vMAJOR.MINOR.PATCH tags. The release branch
+// (master) shows only that tag; other branches include their sanitized branch
+// name and the current commit hash, e.g. v0.4.2-feature-reader-fix-8a96265.
+// providers.exec makes git state a configuration-cache input, so branch/hash
+// changes invalidate a cached configuration instead of leaving a stale APK
+// version behind.
+val gitOutput: (List<String>) -> String? = { args ->
+    val output = providers.exec {
+        commandLine("git", *args.toTypedArray())
+        isIgnoreExitValue = true
+    }
+    val exitCode = runCatching { output.result.get().exitValue }.getOrNull()
+    if (exitCode == 0) {
+        runCatching { output.standardOutput.asText.get().trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+}
+
+val githubRef = providers.environmentVariable("GITHUB_REF").orNull
+val githubRefName = providers.environmentVariable("GITHUB_REF_NAME").orNull
+val githubHeadRef = providers.environmentVariable("GITHUB_HEAD_REF").orNull
+val isGitHubTagBuild = githubRef?.startsWith("refs/tags/") == true
+val branchName = when {
+    isGitHubTagBuild -> "master"
+    !githubHeadRef.isNullOrBlank() -> githubHeadRef
+    githubRef?.startsWith("refs/heads/") == true -> githubRef.removePrefix("refs/heads/")
+    !githubRefName.isNullOrBlank() -> githubRefName
+    else -> gitOutput(listOf("branch", "--show-current")).orEmpty().ifBlank { "detached" }
+}
+
+val describedVersion = gitOutput(
+    listOf("describe", "--tags", "--long", "--dirty", "--always", "--match", "v[0-9]*")
+).orEmpty()
+val describedTag = Regex("""^(v\d+\.\d+\.\d+)-(\d+)-g[0-9a-fA-F]+(?:-dirty)?$""")
+    .matchEntire(describedVersion)
+val baseVersion = describedTag?.groupValues?.get(1) ?: "v0.0.0"
+val isExactTag = describedTag?.groupValues?.get(2)?.toIntOrNull() == 0
+val commitHash = gitOutput(listOf("rev-parse", "--short=7", "HEAD")) ?: "unknown"
+val displayBranch = branchName
+    .replace(Regex("[^A-Za-z0-9._-]+"), "-")
+    .trim('-')
+    .take(40)
+    .trimEnd('-')
+    .ifBlank { "branch" }
+val appVersionName = when {
+    branchName == "master" || isGitHubTagBuild -> baseVersion
+    // A locally checked-out tag is detached, but remains a release build.
+    branchName == "detached" && isExactTag -> baseVersion
+    else -> "$baseVersion-$displayBranch-$commitHash"
+}
+
+// Commit count is monotonic as commits are added/merged and avoids giving every
+// development build between two release tags the same Android versionCode.
+// Fall back to 1 for source archives or environments without git metadata.
+val appVersionCode = gitOutput(listOf("rev-list", "--count", "HEAD"))
+    ?.toIntOrNull()
+    ?.coerceAtLeast(1)
+    ?: 1
+
 android {
     namespace = "app.mangajisho"
     compileSdk {
@@ -24,8 +86,8 @@ android {
         applicationId = "app.mangajisho"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

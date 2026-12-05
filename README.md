@@ -28,6 +28,18 @@ Gradle (Kotlin DSL), single `:app` module, package `app.mangajisho`.
 The debug build bundles the OCR model weights by default (large APK). Pass
 `-PmjBundleModels=false` for the download-only build used by release.
 
+### App versioning
+
+Tag release versions on `master` as `vMAJOR.MINOR.PATCH` (for example,
+`v0.4.2`). Gradle reads the nearest reachable version tag during the build.
+Builds on `master` use the tag as-is; other branches append the sanitized
+branch name and short commit hash, such as `v0.4.2-dev-8a96265` or
+`v0.4.2-feature-reader-fix-8a96265`. Before the first version tag, the base is
+`v0.0.0`. Android's `versionCode` is the git commit count.
+
+When adding GitHub Actions builds, fetch full history and tags (`fetch-depth: 0`)
+so Gradle can derive the same version from CI checkouts.
+
 ## Credits
 
 - **Yomitan** (https://github.com/yomidevs/yomitan) — the result rendering, Anki
