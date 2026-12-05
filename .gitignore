@@ -36,6 +36,8 @@ Thumbs.db
 !**/src/main/res/**/*.png
 !**/src/androidTest/res/**/*.png
 !**/src/test/res/**/*.png
+# OCR fixture images used by instrumentation tests.
+!app/src/androidTest/assets/OCR_Test_Images/*.png
 
 # Kotlin
 .kotlin/
