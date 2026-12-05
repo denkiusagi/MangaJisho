@@ -25,8 +25,17 @@ Gradle (Kotlin DSL), single `:app` module, package `app.mangajisho`.
 ./gradlew assembleDebug
 ```
 
-The debug build bundles the OCR model weights by default (large APK). Pass
-`-PmjBundleModels=false` for the download-only build used by release.
+The debug build bundles the OCR model weights by default (large APK). On the first
+bundled build, Gradle downloads missing model files into `app/src/models/assets`
+from pinned upstream revisions and verifies their expected size and SHA-256.
+The `.onnx` and `.tflite` files are ignored by Git; small vocabulary,
+dictionary, tokenizer, and position-table support files remain tracked. Run
+`./gradlew :app:downloadOcrModels` to populate the local directory explicitly.
+Use `-PmjModelsDir=<path>` for another directory or `-PmjVerifyModels=true` to
+hash-check files already present.
+
+Pass `-PmjBundleModels=false` for the download-only build used by release; the
+app downloads selected models at runtime in that build.
 
 ### App versioning
 

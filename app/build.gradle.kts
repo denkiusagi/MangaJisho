@@ -4,8 +4,9 @@ plugins {
 }
 
 // OCR model weights (~251 MB) normally live outside the APK and are downloaded
-// on demand (see ModelRepository). A dev build can instead package them from
-// src/models/assets so nothing has to be downloaded while testing:
+// on demand (see ModelRepository). A bundled dev build packages them from
+// src/models/assets; :app:downloadOcrModels fills missing files there from the
+// pinned Gradle manifest before the debug assets are merged:
 //
 //   .\gradlew.bat assembleDebug                          (models bundled - default)
 //   .\gradlew.bat assembleDebug -PmjBundleModels=false   (download-only, small APK)
@@ -13,6 +14,28 @@ plugins {
 // The release build type always unbundles them, so a shipping APK can never
 // accidentally carry 251 MB of weights.
 val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
+
+// Large model weights are deliberately not stored in Git. This task fills the asset
+// directory from the pinned catalogue in `gradle/ocr-models.json`; existing
+// files of the expected size are left alone, so a local copy survives and only
+// missing/size-mismatched entries are downloaded. -PmjVerifyModels=true also
+// hashes existing files. Override the directory with -PmjModelsDir=<path>
+// (relative paths are resolved from the repository root).
+val ocrModelsDir = providers.gradleProperty("mjModelsDir").orNull
+    ?.let { rootProject.file(it) }
+    ?: layout.projectDirectory.dir("src/models/assets").asFile
+
+val downloadOcrModels = tasks.register<app.mangajisho.gradle.DownloadOcrModelsTask>("downloadOcrModels") {
+    manifest = rootProject.layout.projectDirectory.file("gradle/ocr-models.json").asFile
+    outputDir = ocrModelsDir
+    setVerifyExisting(providers.gradleProperty("mjVerifyModels").orNull?.toBoolean() ?: false)
+}
+
+if (bundleModels) {
+    tasks.matching { it.name == "mergeDebugAssets" }.configureEach {
+        dependsOn(downloadOcrModels)
+    }
+}
 
 // App versions come from reachable vMAJOR.MINOR.PATCH tags. The release branch
 // (master) shows only that tag; other branches include their sanitized branch
@@ -106,7 +129,7 @@ android {
     sourceSets {
         getByName("debug") {
             if (bundleModels) {
-                assets.srcDir("src/models/assets")
+                assets.srcDir(ocrModelsDir)
             }
         }
     }
