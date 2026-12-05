@@ -110,7 +110,7 @@ class AnkiTemplateEngine {
     ): String {
         val effectiveSource = effectiveSource(source)
         val defined = definedPartials(effectiveSource)
-        return MARKER_REGEX.replace(fieldValue) { match ->
+        val rendered = MARKER_REGEX.replace(fieldValue) { match ->
             val marker = match.groupValues[1]
             try {
                 renderMarker(effectiveSource, defined, marker, build)
@@ -119,6 +119,7 @@ class AnkiTemplateEngine {
                 "{$marker-render-error}"
             }
         }
+        return removeJapaneseIntercharacterWhitespace(rendered)
     }
 
     /**
