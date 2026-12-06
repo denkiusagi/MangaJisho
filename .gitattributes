@@ -1,0 +1,25 @@
+* text=auto eol=lf
+
+# Windows scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets: never convert line endings or treat as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.jar binary
+*.zip binary
+*.jks binary
+*.keystore binary
+*.npy binary
+*.onnx binary
+*.tflite binary
+*.bin binary
+*.f32.gz binary
+*.cov binary

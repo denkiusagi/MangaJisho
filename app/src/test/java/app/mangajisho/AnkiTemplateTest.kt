@@ -23,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -809,8 +810,11 @@ class AnkiTemplateTest {
     @Test
     fun realJitendexGlossaryRenders() {
         val zip = findDictionaryZip()
-            ?: throw AssertionError("dictionaries/jitendex-yomitan.zip not found from ${File(".").absolutePath}")
-        ZipFile(zip).use { zf ->
+        assumeTrue(
+            "dictionaries/jitendex-yomitan.zip not found from ${File(".").absolutePath}",
+            zip != null
+        )
+        ZipFile(zip!!).use { zf ->
             val zipEntry = zf.entries().asSequence()
                 .first { !it.isDirectory && it.name.endsWith("term_bank_176.json") }
             val text = zf.getInputStream(zipEntry).bufferedReader().use { it.readText() }

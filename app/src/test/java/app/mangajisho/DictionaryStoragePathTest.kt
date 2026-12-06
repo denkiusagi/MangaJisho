@@ -19,7 +19,7 @@ import org.junit.Test
  */
 class DictionaryStoragePathTest {
 
-    private val storageDir = File(File("D:/Projects/MangaJisho/app"), "dictionaries")
+    private val storageDir = File("dictionaries")
     private val base = storageDir.absoluteFile.normalize()
 
     // ---- safe titles are accepted ----

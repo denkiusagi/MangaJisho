@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -145,8 +146,11 @@ class DictionaryDisplayTest {
     @Test
     fun realJitendexEntryRendersSenseGroups() {
         val zip = findDictionaryZip()
-            ?: throw AssertionError("dictionaries/jitendex-yomitan.zip not found from ${File(".").absolutePath}")
-        ZipFile(zip).use { zf ->
+        assumeTrue(
+            "dictionaries/jitendex-yomitan.zip not found from ${File(".").absolutePath}",
+            zip != null
+        )
+        ZipFile(zip!!).use { zf ->
             val entry = zf.entries().asSequence()
                 .first { !it.isDirectory && it.name.endsWith("term_bank_176.json") }
             val text = zf.getInputStream(entry).bufferedReader().use { it.readText() }
