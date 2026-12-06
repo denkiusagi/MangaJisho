@@ -83,6 +83,47 @@ To build a smaller APK that downloads models from within the app instead:
 
 The download-only APK is about 136.5 MB. Release builds always exclude the model weights. APKs are written under `app/build/outputs/apk/`.
 
+### Signing release builds
+
+Debug builds use Gradle's local debug key and need no signing setup. A release
+build also works without a key, but Gradle produces an **unsigned** APK that
+cannot be installed until it is signed. To make a locally signed release:
+
+1. Create the ignored `secrets/` directory (PowerShell:
+   `New-Item -ItemType Directory -Force secrets`; macOS/Linux: `mkdir -p secrets`),
+   then create a private signing key:
+
+   ```sh
+   keytool -genkeypair -v \
+     -keystore secrets/mangajisho-release.jks \
+     -storetype PKCS12 -alias mangajisho \
+     -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+   `keytool` prompts for the passwords and certificate details. PKCS12 uses the
+   same password for the store and key; use that value for both password fields
+   in the properties file. Keep the keystore and passwords backed up securely;
+   losing them prevents future updates signed with that key.
+
+2. Copy `keystore.properties.example` to `secrets/keystore.properties` and set
+   the passwords. The example uses a repository-root-relative keystore path.
+   The whole `secrets/` directory is git-ignored.
+
+3. Build with `./gradlew assembleRelease` (Windows:
+   `.\gradlew.bat assembleRelease`). The signed APK is
+   `app/build/outputs/apk/release/app-release.apk`.
+
+For CI, set `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`
+and `RELEASE_KEY_PASSWORD` as environment variables. Decode a base64-encoded
+keystore secret to a temporary file on the runner and set `RELEASE_STORE_FILE`
+to that file's path. Never commit the keystore or its passwords.
+
+Forks can create and use their own signing key. If distributing a fork
+separately from MangaJisho, change `applicationId` in `app/build.gradle.kts` so
+both apps can be installed together. Android only allows an installed app to
+be updated by a build signed with the same key. Forks distributing binaries
+must also follow the GPL and third-party notice requirements below.
+
 Run the local JVM unit tests with:
 
 ```sh

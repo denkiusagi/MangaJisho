@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -99,6 +101,46 @@ val appVersionCode = gitOutput(listOf("rev-list", "--count", "HEAD"))
     ?.coerceAtLeast(1)
     ?: 1
 
+// Release signing: read secrets/keystore.properties (gitignored) if present, or
+// RELEASE_* environment variables (CI). When neither is available the release
+// build stays unsigned instead of failing, so a plain clone still assembles.
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("secrets/keystore.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun signingValue(key: String, env: String): String? =
+    keystoreProperties.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "RELEASE_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
+val releaseSigningValues = mapOf(
+    "storeFile" to releaseStoreFile,
+    "storePassword" to releaseStorePassword,
+    "keyAlias" to releaseKeyAlias,
+    "keyPassword" to releaseKeyPassword
+)
+val hasReleaseSigningConfiguration = releaseSigningValues.values.any { it != null }
+
+if (hasReleaseSigningConfiguration) {
+    val missingValues = releaseSigningValues.filterValues { it == null }.keys
+    if (missingValues.isNotEmpty()) {
+        throw org.gradle.api.GradleException(
+            "Incomplete release signing configuration. Missing: ${missingValues.joinToString()}. " +
+                "Set all four values in secrets/keystore.properties or RELEASE_* environment variables."
+        )
+    }
+    val configuredKeystore = rootProject.file(requireNotNull(releaseStoreFile))
+    if (!configuredKeystore.isFile) {
+        throw org.gradle.api.GradleException(
+            "Release signing is configured, but the keystore file does not exist: $configuredKeystore"
+        )
+    }
+}
+
 android {
     namespace = "app.mangajisho"
     compileSdk {
@@ -134,8 +176,22 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigningConfiguration) {
+            create("release") {
+                storeFile = rootProject.file(requireNotNull(releaseStoreFile))
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigningConfiguration) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                 // AGP 9.3+ enables R8 code shrinking/optimization and optimized
                 // resource shrinking together. Keep rules live in src/main/keepRules.

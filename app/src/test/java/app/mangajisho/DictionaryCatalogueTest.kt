@@ -7,7 +7,7 @@ import org.junit.Test
 
 /**
  * Guards the recommended-dictionary catalogue: every entry must be fetchable
- * from a pinned, immutable upstream release and carry a checksum strong enough
+ * from a fixed upstream release URL and carry a checksum strong enough
  * to reject a truncated or swapped file. A bad URL or hash here is exactly what
  * would hand the importer a corrupt dictionary at runtime, so the fields are
  * pinned by tests rather than by convention.
@@ -74,6 +74,40 @@ class DictionaryCatalogueTest {
             jitendex.sha256
         )
         assertTrue(jitendex.url.contains("/2026.10.03.0/"))
+    }
+
+    @Test
+    fun `jmnedict matches the pinned upstream release metadata`() {
+        val jmnedict = DictionaryCatalogue.JMNEDICT
+        assertEquals("jmnedict", jmnedict.id)
+        assertEquals("JMnedict.zip", jmnedict.fileName)
+        assertEquals(11_432_385L, jmnedict.sizeBytes)
+        assertEquals(
+            "4a37c45d10257cb4a443b63abacc60f0ea010faf50d09303a9ceb6cc3da019b0",
+            jmnedict.sha256
+        )
+        assertTrue(jmnedict.url.contains("/2026-12-04/"))
+    }
+
+    @Test
+    fun `jpdb v2 matches the pinned upstream release metadata`() {
+        val jpdb = DictionaryCatalogue.JPDB_V2
+        assertEquals("jpdb-v2", jpdb.id)
+        assertEquals("JPDB_v2.2_Frequency_Kana.zip", jpdb.fileName)
+        assertEquals(5_996_363L, jpdb.sizeBytes)
+        assertEquals(
+            "4fa06c784155ea0ea0953740b99d421296c775ee0d035cfe1ff65a40d7d3e685",
+            jpdb.sha256
+        )
+        assertTrue(jpdb.url.contains("/yomitan-permalink/"))
+    }
+
+    @Test
+    fun `only jitendex is selected by default`() {
+        assertEquals(
+            listOf(DictionaryCatalogue.JITENDEX.id),
+            DictionaryCatalogue.recommended.filter { it.defaultSelected }.map { it.id }
+        )
     }
 
     @Test

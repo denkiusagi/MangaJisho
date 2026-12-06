@@ -16,6 +16,9 @@ captures/
 !debug.keystore
 *.jks
 
+# Release signing material (keystore + passwords). Never commit.
+secrets/
+
 # Logs
 *.log
 

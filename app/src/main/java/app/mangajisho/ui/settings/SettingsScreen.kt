@@ -829,7 +829,9 @@ private fun RecommendedDictionariesDialog(
     onDownload: (Set<String>) -> Unit,
 ) {
     val options = DictionaryCatalogue.recommended
-    val selected = remember { mutableStateListOf(*options.map { it.id }.toTypedArray()) }
+    val selected = remember {
+        mutableStateListOf(*options.filter { it.defaultSelected }.map { it.id }.toTypedArray())
+    }
     CompactAlertDialog(
         onDismissRequest = onDismiss,
         title = "Download recommended dictionaries",
@@ -854,7 +856,9 @@ private fun RecommendedDictionariesDialog(
         ) {
             options.forEach { dict ->
                 val checked = dict.id in selected
-                val installed = dict.fileName.substringBeforeLast('.') in installedNames
+                val installed = installedNames.any {
+                    it.startsWith(dict.titlePrefix, ignoreCase = true)
+                }
                 BasePreferenceRow(
                     title = dict.name,
                     subtitle = buildString {
