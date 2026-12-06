@@ -97,6 +97,11 @@ To build a smaller APK that downloads models from within the app instead:
 
 The download-only APK is about 136.5 MB. Release builds always exclude the model weights. APKs are written under `app/build/outputs/apk/`.
 
+Debug builds use the separate application ID `app.mangajisho.dev` and appear as
+**MJ-Dev**, so they can be installed alongside the release app
+(`app.mangajisho`). App data, accessibility-service state, and permissions are
+separate between the two installs.
+
 ### Signing release builds
 
 Debug builds use Gradle's local debug key and need no signing setup. A release

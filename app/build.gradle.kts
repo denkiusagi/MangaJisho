@@ -188,6 +188,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Keep development installs alongside the release app so iteration
+            // never needs to replace or uninstall the user's release package.
+            applicationIdSuffix = ".dev"
+        }
         release {
             if (hasReleaseSigningConfiguration) {
                 signingConfig = signingConfigs.getByName("release")

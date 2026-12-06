@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MJ-Dev</string>
+    <string name="process_text_label">MJ-Dev</string>
+    <string name="side_tab_tile">MJ-Dev side tab</string>
+</resources>
