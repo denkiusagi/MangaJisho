@@ -9,6 +9,7 @@ import android.view.Display
 import android.graphics.Path
 import android.graphics.Point
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -513,8 +514,13 @@ class SourceManager(
                 // The convenience `SimpleTouchGestureDescription` is a hidden
                 // API and is not in the compile SDK, so the stroke is built
                 // directly.
-                val gesture = GestureDescription.Builder()
-                    .setDisplayId(Display.DEFAULT_DISPLAY)
+                // setDisplayId is API 30+; the default display (0) is what the
+                // builder uses anyway on older APIs.
+                val builder = GestureDescription.Builder()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.setDisplayId(Display.DEFAULT_DISPLAY)
+                }
+                val gesture = builder
                     .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_MS))
                     .build()
                 val settled = AtomicBoolean(false)

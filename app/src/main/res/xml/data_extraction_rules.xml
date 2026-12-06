@@ -3,9 +3,23 @@
     <cloud-backup>
         <!-- Device-bound AnkiConnect credentials must never leave this device. -->
         <exclude domain="file" path="anki-secrets/" />
+
+        <!-- Large, re-obtainable data must stay out of the ~25 MB backup quota. -->
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="dictionaries/" />
+        <exclude domain="file" path="anki/cards/" />
+        <exclude domain="external" path="dictionaries/" />
+        <exclude domain="external" path="Pictures/" />
     </cloud-backup>
     <device-transfer>
         <!-- Do not transfer the encrypted credential without its Keystore key. -->
         <exclude domain="file" path="anki-secrets/" />
+
+        <!-- Do not spend the transfer on multi-GB / re-obtainable data. -->
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="dictionaries/" />
+        <exclude domain="file" path="anki/cards/" />
+        <exclude domain="external" path="dictionaries/" />
+        <exclude domain="external" path="Pictures/" />
     </device-transfer>
 </data-extraction-rules>

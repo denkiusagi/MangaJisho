@@ -2,4 +2,16 @@
 <full-backup-content>
     <!-- Device-bound AnkiConnect credentials must never leave this device. -->
     <exclude domain="file" path="anki-secrets/" />
+
+    <!-- Large, re-obtainable data must stay out of the ~25 MB Auto Backup quota. -->
+    <!-- OCR model packs (downloaded again from Settings -> OCR). -->
+    <exclude domain="file" path="models/" />
+    <!-- User-supplied dictionaries (hoshidicts storage under filesDir). -->
+    <exclude domain="file" path="dictionaries/" />
+    <!-- Screenshot/media cache; Anki remains the source of truth. -->
+    <exclude domain="file" path="anki/cards/" />
+    <!-- Source dictionary .zip files in app-specific external storage. -->
+    <exclude domain="external" path="dictionaries/" />
+    <!-- Debug OCR captures (API 26-28); newer APIs write through MediaStore. -->
+    <exclude domain="external" path="Pictures/" />
 </full-backup-content>
