@@ -25,7 +25,7 @@ class FuriganaSentenceTest {
     private val sentence = FuriganaSentence.of(
         annotated = "全校(ぜんこう)朝礼(ちょうれい)を",
         plain = "全校朝礼を",
-        rubyRanges = listOf(2..7, 10..16),
+        furiganaRanges = listOf(2..7, 10..16),
         plainOfAnnotated = buildList {
             add(0) // 全
             add(1) // 校

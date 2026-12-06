@@ -18,7 +18,7 @@ MangaJisho is an Android Japanese dictionary for reading manga and other Japanes
 
 ## Download and setup
 
-Download the latest APK from [GitHub Releases](https://github.com/denkiusagi/MangaJisho/releases). MangaJisho requires **Android 8.0 (API 26) or later**.
+Download the latest APK from [GitHub Releases](https://github.com/denkiusagi/MangaJisho/releases). MangaJisho requires **Android 8.0 (API 26) or later**. See [CHANGELOG.md](CHANGELOG.md) for release notes and known limitations.
 
 For a first lookup:
 
@@ -38,6 +38,20 @@ Released builds do not bundle the large OCR model weights. Downloaded models are
 - **Camera or gallery:** open the OCR tab, take a photo or choose an image, then tap a detected text block to read it. The image can be zoomed and panned.
 - **Search:** enter Japanese text in the Dictionary tab for a regular in-app lookup.
 - **Anki:** connect AnkiDroid or configure AnkiConnect in **Settings → Anki**, then add a card from a dictionary result or the card browser.
+
+## Known limitations
+
+- **Dictionaries and OCR models are not bundled.** Import Yomitan-compatible `.zip` dictionaries and download the OCR model packs you need. Dictionaries are user-supplied; use ones whose licenses permit your use.
+- **OCR accuracy depends on the engine, detector and image.** When text detection is disabled, recogniser-only engines have no "no text" class, so blank, screentone or artwork selections can produce plausible-looking but incorrect text. Keep line detection on for best results.
+- **Online features send data to third parties.** Google Lens uploads the selected image to Google for recognition. Model downloads and pronunciation audio (jpod101, Jisho, Jotoba) also require network access.
+- **Anki supports term cards only.** Kanji cards and some Yomitan-specific note data (real part-of-speech classes, nasal/devoice pitch positions, some cloze/media markers) are unavailable, so stock templates may render those parts empty. AnkiDroid users must enable AnkiDroid's API and grant access.
+- **The AnkiConnect API key is device-bound.** It is encrypted with the Android Keystore, excluded from backups and settings export, and must be re-entered after moving to a new device or reinstall.
+- **Reader source detection is limited to supported Tachiyomi-family apps** (Settings → Integrations) and requires the accessibility service.
+- **Screen and camera OCR rely on the accessibility service** for the overlay and screenshot capability. Some OEMs restrict overlays or screenshots.
+- **CPU support:** `arm64-v8a` devices and `x86_64` emulators only. There are no 32-bit (`armeabi-v7a`/`x86`) builds.
+- **Accessibility must be re-enabled after an update/reinstall** if Android turns the service off.
+- **No automatic update check.** Download new releases from GitHub.
+- **Model downloads are pinned to specific upstream revisions.** If a host removes a file, downloading that model may fail until the catalogue is updated.
 
 ## Building from source
 

@@ -15,7 +15,7 @@ import de.manhhao.hoshi.LookupResult
  * misses into ungrouped plain segments. Previously this app left
  * `media.textFurigana` empty, so `hasMedia "textFurigana"` was always false
  * and the markers fell back to the plain sentence (no furigana) — while
- * Yomitan showed ruby. Populating the entries fixes that; the template itself
+ * Yomitan showed furigana. Populating the entries fixes that; the template itself
  * was already a verbatim copy and needed no change.
  */
 data class SentenceToken(

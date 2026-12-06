@@ -113,14 +113,14 @@ class OcrBlocksTest {
         assertEquals(line, groups[0][0])
     }
 
-    /** Ruby over a vertical column is horizontal: the block must span both. */
+    /** Furigana over a vertical column is horizontal: the block must span both. */
     @Test
     fun horizontalFuriganaJoinsItsVerticalColumn() {
-        // Vertical main column (tall, thin) with a horizontal ruby beside it
+        // Vertical main column (tall, thin) with a horizontal furigana beside it
         // — the standard vertical-text layout.
         val main = OcrLine(app.mangajisho.ocr.OcrBox(500, 100, 540, 500), "人前では")
-        val ruby = OcrLine(app.mangajisho.ocr.OcrBox(455, 150, 497, 166), "ひとまえ")
-        val groups = groupOcrLinesIntoBlocks(listOf(main, ruby), pagePortrait = true)
+        val furigana = OcrLine(app.mangajisho.ocr.OcrBox(455, 150, 497, 166), "ひとまえ")
+        val groups = groupOcrLinesIntoBlocks(listOf(main, furigana), pagePortrait = true)
         assertEquals(1, groups.size)
         // Both lines in the one block, so the per-block cleanup can pair them.
         assertEquals(2, groups[0].size)
@@ -130,7 +130,7 @@ class OcrBlocksTest {
     @Test
     fun aFarHorizontalLineStaysItsOwnBlock() {
         val main = OcrLine(app.mangajisho.ocr.OcrBox(500, 100, 540, 500), "人前では")
-        // SFX / another balloon's text: 40px away, far past any ruby gap.
+        // SFX / another balloon's text: 40px away, far past any furigana gap.
         val other = OcrLine(app.mangajisho.ocr.OcrBox(400, 150, 440, 170), "ドンドン")
         val groups = groupOcrLinesIntoBlocks(listOf(main, other), pagePortrait = true)
         assertEquals(2, groups.size)
@@ -243,8 +243,8 @@ class OcrBlocksTest {
         assertEquals(built.annotated, whole.annotated)
         assertEquals(built.plain, whole.plain)
         assertEquals(
-            built.rubyRanges.map { it.toList() },
-            whole.rubyRanges.map { it.toList() }
+            built.furiganaRanges.map { it.toList() },
+            whole.furiganaRanges.map { it.toList() }
         )
         // A word with a reading keeps its span extension in the slice.
         val span = whole.annotatedSpanFor(0, 2)
@@ -256,13 +256,13 @@ class OcrBlocksTest {
      * does: readings appended after each annotated word, one plain-offset
      * entry per **annotated** character (reading offsets map to the word
      * start — the convention `FuriganaSentence.of` documents), brackets
-     * inside the ruby range.
+     * inside the furigana range.
      */
     private fun buildAnnotated(vararg parts: Pair<String, String?>): FuriganaSentence {
         val annotated = StringBuilder()
         val plain = StringBuilder()
         val forward = ArrayList<Int>()
-        val ruby = ArrayList<IntRange>()
+        val furigana = ArrayList<IntRange>()
         for ((text, reading) in parts) {
             val wordStart = plain.length
             for (c in text) {
@@ -271,13 +271,13 @@ class OcrBlocksTest {
                 annotated.append(c)
             }
             if (reading != null) {
-                val rubyStart = annotated.length
+                val furiganaStart = annotated.length
                 annotated.append('(').append(reading).append(')')
                 repeat(reading.length + 2) { forward += wordStart }
-                ruby += rubyStart..(annotated.length - 1)
+                furigana += furiganaStart..(annotated.length - 1)
             }
         }
         forward += plain.length
-        return FuriganaSentence.of(annotated.toString(), plain.toString(), ruby, forward)
+        return FuriganaSentence.of(annotated.toString(), plain.toString(), furigana, forward)
     }
 }

@@ -245,7 +245,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /**
      * The passage behind the popup in both forms. Null when the OCR run produced
-     * no readings (detection off, no line geometry, or no ruby), which is also
+     * no readings (detection off, no line geometry, or no furigana), which is also
      * exactly when the kana toggle must stay hidden.
      */
     private var popupFurigana: FuriganaSentence? = null
@@ -2850,7 +2850,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /**
      * The sample passage as the OCR path would have produced it: a vertical
-     * manga column plus the ruby beside it, run through [FuriganaCleanup]
+     * manga column plus the furigana beside it, run through [FuriganaCleanup]
      * against the real dictionaries.
      *
      * Fabricated lines rather than a hand-written annotated string on purpose —
@@ -2859,9 +2859,9 @@ class SideTabAccessibilityService : AccessibilityService() {
      * hard-coded `漫画(まんが)` would skip all of it.
      *
      * The boxes use the same vertical convention the cleanup's own tests use
-     * (a 60px column of 100px cells, its ruby 30px wide parked 5px to the
-     * right), so the ruby spans both cells — exactly 漫画 — and clears the
-     * ruby-pair test the way real detector output does.
+     * (a 60px column of 100px cells, its furigana 30px wide parked 5px to the
+     * right), so the furigana spans both cells — exactly 漫画 — and clears the
+     * furigana-pair test the way real detector output does.
      *
      * One word, not a sentence: the engine anchors at the start of what it is
      * given and returns shorter matches too, so previewing 漫画を読む would put
@@ -3713,7 +3713,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         /** Main line of the Settings → Popup dictionary preview passage. */
         private const val SAMPLE_PASSAGE = "漫画"
 
-        /** The ruby beside it, covering the whole word. */
+        /** The furigana beside it, covering the whole word. */
         private const val SAMPLE_READING = "まんが"
 
         // Popup sizing bounds.

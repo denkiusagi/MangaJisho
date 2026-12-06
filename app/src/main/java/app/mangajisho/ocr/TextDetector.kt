@@ -650,8 +650,8 @@ internal object DbPostProcess {
                 val joined = if (sameDir) {
                     touches(boxes[i], boxes[j], grow)
                 } else {
-                    // Cross-direction (a horizontal ruby beside a vertical
-                    // column): double radius. Ruby hugs its own column
+                    // Cross-direction (a horizontal furigana beside a vertical
+                    // column): double radius. Furigana hugs its own column
                     // (measured pairing gap <= ~0.35 column width, 8-16px)
                     // but sits far from the *next* column over, so the wider
                     // reach still never bridges two columns of one balloon.

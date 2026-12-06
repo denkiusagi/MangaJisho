@@ -84,7 +84,7 @@ class LensFuriganaSmokeTest {
                 assertTrue("box escapes the image", line.box.bottom <= bitmap.height)
                 assertTrue("box is zero-area", line.box.right > line.box.left || line.box.bottom > line.box.top)
             }
-            // Distinct blocks must not all collapse onto one another, or ruby
+            // Distinct blocks must not all collapse onto one another, or furigana
             // and main text would share a box and nothing could be paired.
             assertTrue(
                 "every Lens line resolved to the same box",
@@ -126,10 +126,10 @@ class LensFuriganaSmokeTest {
      * Where Lens keeps a reading as its own line, the geometry is what
      * `isFuriganaPair` needs: a thin, tall box beside a wider kanji column.
      * Pinned here so a future change to the box mapping cannot quietly break
-     * ruby pairing.
+     * furigana pairing.
      */
     @Test
-    fun rubyLinesArriveBesideTheirKanjiWithTheirOwnBoxes() = runBlocking {
+    fun furiganaLinesArriveBesideTheirKanjiWithTheirOwnBoxes() = runBlocking {
         assumeTrue("device has no working connection to Google Lens", reachable())
 
         val bitmap = loadImage("OCR_Test_Images/ocr_example_3.png")
@@ -138,14 +138,14 @@ class LensFuriganaSmokeTest {
             engine.ensureInitialized()
             val lines = engine.recognizeLines(bitmap) ?: return@runBlocking
 
-            val ruby = lines.firstOrNull { it.text.contains("ひとまえ") }
+            val furigana = lines.firstOrNull { it.text.contains("ひとまえ") }
             val main = lines.firstOrNull { it.text.contains("人前") }
-            assertNotNull("reading ひとまえ was not its own line", ruby)
+            assertNotNull("reading ひとまえ was not its own line", furigana)
             assertNotNull("kanji column 人前… was not its own line", main)
             // Vertical text: the reading sits beside its word, narrower and
             // further along x.
-            assertTrue("reading should be right of the kanji", ruby!!.box.left >= main!!.box.right - 4)
-            assertTrue("reading box should be thinner", ruby.box.right - ruby.box.left < main.box.right - main.box.left)
+            assertTrue("reading should be right of the kanji", furigana!!.box.left >= main!!.box.right - 4)
+            assertTrue("reading box should be thinner", furigana.box.right - furigana.box.left < main.box.right - main.box.left)
         } finally {
             engine.close()
             bitmap.recycle()
@@ -154,9 +154,9 @@ class LensFuriganaSmokeTest {
 
     /**
      * The case that drove the whole mapping: `ocr_example_7.png` is a dense
-     * vertical page where **one Lens paragraph holds four lines** — two ruby
+     * vertical page where **one Lens paragraph holds four lines** — two furigana
      * runs and the main column between them. Collapsing a paragraph to one box
-     * produced `しずかえなんだか静まり返ってべっせかい み` with ruby interleaved
+     * produced `しずかえなんだか静まり返ってべっせかい み` with furigana interleaved
      * mid-sentence and nothing for the cleanup to pair.
      *
      * Asserted against the device's *real* dictionaries, because the split of
@@ -173,9 +173,9 @@ class LensFuriganaSmokeTest {
             engine.ensureInitialized()
             val lines = engine.recognizeLines(bitmap) ?: return@runBlocking
 
-            // The paragraph's four lines must arrive separately, or the ruby and
+            // The paragraph's four lines must arrive separately, or the furigana and
             // the kanji share one box and nothing can be paired.
-            assertTrue("expected the ruby and main lines separately", lines.size >= 8)
+            assertTrue("expected the furigana and main lines separately", lines.size >= 8)
             assertTrue(
                 "every line needs its own box",
                 lines.map { it.box }.distinct().size == lines.size
@@ -205,7 +205,7 @@ class LensFuriganaSmokeTest {
             )) {
                 assertTrue("missing '" + expected + "' in: " + annotated, annotated.contains(expected))
             }
-            // Ruby must never survive into the plain text.
+            // Furigana must never survive into the plain text.
             assertEquals(sentence.plain, "遅れて登校した学校はなんだか静まり返って別世界に見えた")
         } finally {
             engine.close()

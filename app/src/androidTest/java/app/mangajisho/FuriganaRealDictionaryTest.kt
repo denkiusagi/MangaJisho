@@ -107,7 +107,7 @@ class FuriganaRealDictionaryTest {
     /**
      * A reading must immediately follow a kanji character. Readings render
      * *after* the word they annotate, so a `(` whose previous character is not
-     * kanji means the ruby was attached to something that cannot carry a
+     * kanji means the furigana was attached to something that cannot carry a
      * reading — the class of bug where a stray box lands on a particle and
      * steals a real reading.
      */
@@ -229,7 +229,7 @@ class FuriganaRealDictionaryTest {
                 engine, "ocr_example_3.png", dictionary, FuriganaBrackets.TORTOISE
             )
             assertEquals(parens.plain, tortoise.plain)
-            assertEquals(parens.rubyRanges, tortoise.rubyRanges)
+            assertEquals(parens.furiganaRanges, tortoise.furiganaRanges)
             assertEquals(
                 parens.annotated.replace("(", "〔").replace(")", "〕"),
                 tortoise.annotated

@@ -410,7 +410,7 @@ internal object AnkiTemplateHtml {
 
     /**
      * Tag-to-whitespace rules ported from `_getText`: block tags become
-     * newlines, inline tags spaces, ruby becomes `text[reading]`, all other
+     * newlines, inline tags spaces, furigana becomes `text[reading]`, all other
      * tags are stripped, `<`/`>` escaped, newlines condensed to `<br>`.
      */
     private val BLOCK_TAG = Regex("<(div|li|ol|ul|br|details|summary|hr)(\\s.*?>|>)")

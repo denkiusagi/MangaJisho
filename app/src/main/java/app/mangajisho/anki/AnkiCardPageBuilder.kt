@@ -2,7 +2,7 @@ package app.mangajisho.anki
 
 /**
  * Renders one stored card as a self-contained HTML preview for the Anki tab's
- * detail view. Field values are the exact HTML sent to Anki, so ruby and
+ * detail view. Field values are the exact HTML sent to Anki, so furigana and
  * structured content render as on the card; the local screenshot copy shares
  * the `{screenshot}` filename, so its `<img src>` resolves against the WebView
  * base URL (the store's media dir).
@@ -32,7 +32,7 @@ object AnkiCardPageBuilder {
                 // AnkiDroid / imported from a shared deck, and this page is
                 // loaded into a JS-enabled WebView with file access, so the
                 // active content is stripped exactly as the duplicate preview
-                // does. Safe ruby/table markup and local media references remain.
+                // does. Safe furigana/table markup and local media references remain.
                 body.append(DuplicateCardPageBuilder.sanitizeFieldValue(value))
             }
             body.append("</div></div>")

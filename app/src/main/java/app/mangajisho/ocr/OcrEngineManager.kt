@@ -364,7 +364,7 @@ class OcrEngineManager(
         return true
     }
 
-    /** Furigana (ruby) detection is enabled (Settings → OCR → Furigana). */
+    /** Furigana detection is enabled (Settings → OCR → Furigana). */
     fun isFuriganaCleanupEnabled(): Boolean = prefs.getBoolean(KEY_FURIGANA_CLEANUP, true)
 
     /**
@@ -372,7 +372,7 @@ class OcrEngineManager(
      * line geometry, which comes either from the engine's own detection
      * ([OcrEngine.hasBuiltInDetection] — PP-OCRv6 Manga, Google Lens) or from a
      * shared detector being selected. A single-pass engine with detection off
-     * has no line boxes to attach ruby to.
+     * has no line boxes to attach furigana to.
      */
     fun canDetectFurigana(engineId: String = activeEngine().id): Boolean =
         engineById(engineId).hasBuiltInDetection || detectorId() != DETECTOR_NONE
@@ -440,7 +440,7 @@ class OcrEngineManager(
         if (isFuriganaCleanupEnabled()) {
             // Whole-passage forms joined from the per-block sentences: joining
             // with the stitch rule reproduces the flat cleaned text exactly
-            // (block texts are already stitched, and no ruby pair ever crosses
+            // (block texts are already stitched, and no furigana pair ever crosses
             // a balloon boundary).
             val joined = FuriganaSentence.joinLines(
                 blocks.map { it.furigana ?: FuriganaSentence.plain(it.text) }
@@ -463,7 +463,7 @@ class OcrEngineManager(
      * Groups recognized lines into blocks (balloons), recognizes nothing again:
      * each block's text is its lines stitched, and — with cleanup enabled — its
      * readings re-associated within the block only ([FuriganaCleanup.clean] on
-     * the block's lines; ruby never annotates a line in another balloon). A
+     * the block's lines; furigana never annotates a line in another balloon). A
      * block whose cleanup produced nothing usable carries a plain sentence.
      */
     private suspend fun assembleBlocks(
@@ -627,13 +627,13 @@ class OcrEngineManager(
         /** Which line detector to use (see [DbDetectors]). */
         const val KEY_TEXT_DETECTOR = "ocr_text_detector"
 
-        /** Post-OCR furigana (ruby) detection: re-associate ruby with its word. */
+        /** Post-OCR furigana detection: re-associate furigana with its word. */
         const val KEY_FURIGANA_CLEANUP = "ocr_furigana_cleanup"
 
         /**
          * Whether detected furigana is *attached* to the text. Independent of
          * [KEY_FURIGANA_CLEANUP] on purpose: with detection on but this off the
-         * ruby lines are still identified and removed, just not shown, so the
+         * furigana lines are still identified and removed, just not shown, so the
          * user can flip it without re-running OCR.
          */
         const val KEY_FURIGANA_SHOW = "ocr_furigana_show"

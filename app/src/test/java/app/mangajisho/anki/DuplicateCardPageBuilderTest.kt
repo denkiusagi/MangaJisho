@@ -193,7 +193,7 @@ class DuplicateCardPageBuilderTest {
     }
 
     @Test
-    fun inlineStylesAndSvgAreRemovedWhileRubyAndTablesRemain() {
+    fun inlineStylesAndSvgAreRemovedWhileFuriganaAndTablesRemain() {
         val dirty = "<div style=\"background:url(https://tracker.invalid/x)\">" +
             "<ruby>猫<rt>ねこ</rt></ruby><table><tr><td>cat</td></tr></table>" +
             "<svg onload=\"evil()\"><script>evil()</script></svg></div>"
@@ -209,7 +209,7 @@ class DuplicateCardPageBuilderTest {
     }
 
     @Test
-    fun rubySurvivesAsMarkup() {
+    fun furiganaSurvivesAsMarkup() {
         val page = html(record(fields = linkedMapOf("Reading" to "<ruby>食<rt>た</rt></ruby>")))
         assertTrue(page.contains("<ruby>食<rt>た</rt></ruby>"))
     }

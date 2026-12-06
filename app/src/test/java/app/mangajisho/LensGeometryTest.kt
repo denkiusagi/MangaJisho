@@ -128,7 +128,7 @@ class LensGeometryTest {
      * them separable.
      */
     @Test
-    fun rubyInsideOneParagraphKeepsItsOwnLine() {
+    fun furiganaInsideOneParagraphKeepsItsOwnLine() {
         val paragraph = LensProto.LensParagraph(
             lines = listOf(
                 lineBox("しず", 0.477f, 0.716f, 0.042f, 0.059f),
@@ -144,18 +144,18 @@ class LensGeometryTest {
         assertEquals(
             listOf("しず", "かえ", "なんだか静まり返って", "べっせかい み"),
             lines.map { it.text })
-        // The ruby boxes are small and sit beside the tall main column: the exact
+        // The furigana boxes are small and sit beside the tall main column: the exact
         // shape isFuriganaPair looks for. Collapsing these four into one union box
         // produced 'しずかえなんだか静まり返ってべっせかい み' with nothing to pair.
-        for (ruby in listOf(lines[0], lines[1])) {
-            assertTrue("ruby should be narrow", ruby.box.right - ruby.box.left < 50)
-            assertTrue("ruby should sit right of its word", ruby.box.left >= lines[2].box.right - 4)
+        for (furigana in listOf(lines[0], lines[1])) {
+            assertTrue("furigana should be narrow", furigana.box.right - furigana.box.left < 50)
+            assertTrue("furigana should sit right of its word", furigana.box.left >= lines[2].box.right - 4)
         }
         // べっせかい み reads the *next* column (別世界に見えた, a later paragraph),
         // so it belongs beside that one rather than beside line2.
-        assertTrue("ruby reads a later column", lines[3].box.right <= lines[2].box.left + 4)
+        assertTrue("furigana reads a later column", lines[3].box.right <= lines[2].box.left + 4)
         assertTrue("main column should be tall", lines[2].box.bottom - lines[2].box.top > 500)
-        // Distinct boxes: this is what lets the cleanup classify ruby vs main.
+        // Distinct boxes: this is what lets the cleanup classify furigana vs main.
         assertEquals(4, lines.map { it.box }.distinct().size)
     }
 
@@ -177,13 +177,13 @@ class LensGeometryTest {
      * one text block, so a word and its reading in the *same* paragraph would be
      * merged into a single box — the one shape the furigana cleanup cannot use. This
      * pins the boxes for that case as distinct inputs, which is what a live manga
-     * response has to produce for ruby to be found at all.
+     * response has to produce for furigana to be found at all.
      */
     @Test
     fun aWordAndItsReadingRemainDistinctBoxes() {
         val paragraph = LensProto.LensParagraph(
             lines = listOf(
-                // Vertical manga: the word, then its ruby to the right, the two
+                // Vertical manga: the word, then its furigana to the right, the two
                 // sharing the same y-range.
                 lineBox("全校", 0.30f, 0.50f, 0.08f, 0.30f),
                 lineBox("ぜんこう", 0.42f, 0.50f, 0.05f, 0.24f)
@@ -193,17 +193,17 @@ class LensGeometryTest {
         val boxes = paragraph.lines.mapNotNull { it.box }
         assertEquals(2, boxes.size)
         val word = boxes[0]
-        val ruby = boxes[1]
-        // Ruby sits to the right of its word and shares its y-range: exactly the
+        val furigana = boxes[1]
+        // Furigana sits to the right of its word and shares its y-range: exactly the
         // geometry isFuriganaPair looks for.
         assertTrue(
-            "ruby must be right of the word",
-            word.centerX + word.width / 2 <= ruby.centerX - ruby.width / 2
+            "furigana must be right of the word",
+            word.centerX + word.width / 2 <= furigana.centerX - furigana.width / 2
         )
-        assertTrue("ruby must be thinner than the word", ruby.height < word.height)
+        assertTrue("furigana must be thinner than the word", furigana.height < word.height)
         assertTrue(
-            "ruby and word must share the reading axis",
-            kotlin.math.abs(word.centerY - ruby.centerY) < word.height
+            "furigana and word must share the reading axis",
+            kotlin.math.abs(word.centerY - furigana.centerY) < word.height
         )
     }
 
@@ -227,7 +227,7 @@ class LensGeometryTest {
     /**
      * Without geometry there is nothing to box, and the engine must degrade to
      * the whole-image path rather than fabricate full-image boxes — those would
-     * make every line look like it spans the page, and ruby detection would pair
+     * make every line look like it spans the page, and furigana detection would pair
      * unrelated lines.
      */
     @Test
@@ -321,16 +321,16 @@ class LensGeometryTest {
     }
 
     /**
-     * Lens puts a word separator *inside* ruby strings — `べっせかい み` carries
+     * Lens puts a word separator *inside* furigana strings — `べっせかい み` carries
      * the readings of 別世界 and 見 — and the furigana cleanup's dynamic program
      * cannot divide a string containing a space, so the whole run collapsed onto
      * the last word. The per-line postprocessor drops a space next to Japanese
      * script, which is what makes the split possible.
      */
     @Test
-    fun rubySeparatorsAreStrippedBeforeTheyCanBreakASplit() {
+    fun furiganaSeparatorsAreStrippedBeforeTheyCanBreakASplit() {
         val paragraph = LensProto.LensParagraph(
-            lines = listOf(separatorRubyLine()),
+            lines = listOf(separatorFuriganaLine()),
             writingDirection = LensProto.WRITING_DIRECTION_TOP_TO_BOTTOM
         )
         val postprocessor = OcrTextPostprocessor()
@@ -345,11 +345,11 @@ class LensGeometryTest {
     @Test
     fun rawSeparatorIsVisibleWithoutPostprocessing() {
         val lines =
-            lensLines(listOf(LensProto.LensParagraph(listOf(separatorRubyLine()))), 623, 1263)
+            lensLines(listOf(LensProto.LensParagraph(listOf(separatorFuriganaLine()))), 623, 1263)
         assertEquals("べっせかい み", lines[0].text)
     }
 
-    private fun separatorRubyLine() = LensProto.LensLine(
+    private fun separatorFuriganaLine() = LensProto.LensLine(
         words = listOf(LensProto.LensWord("べっせかい", " "), LensProto.LensWord("み", "")),
         box = LensProto.LensBox(0.320f, 0.608f, 0.053f, 0.249f, normalized = true)
     )

@@ -568,7 +568,7 @@ class AnkiManager(
         // One resolver shared across entries: sentence segmentation is cached
         // per sentence, so the probe pays the dictionary tokenization once.
         // It matters for correctness, not just speed — a `{sentence-furigana}`
-        // first field must probe the same ruby HTML the add flow stores.
+        // first field must probe the same furigana HTML the add flow stores.
         val furiganaResolver = SentenceFuriganaResolver { text ->
             dictionaryManager.lookup(text, 1).firstOrNull()
         }

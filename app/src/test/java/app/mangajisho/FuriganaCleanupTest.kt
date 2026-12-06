@@ -13,7 +13,7 @@ import org.junit.Test
 
 /**
  * Unit tests for the post-OCR [FuriganaCleanup], driven by synthetic line
- * geometry (main lines + ruby boxes) and a fake dictionary. Cases are modelled
+ * geometry (main lines + furigana boxes) and a fake dictionary. Cases are modelled
  * on the reference images under `app/src/androidTest/assets/OCR_Test_Images/`;
  * expected strings are compared with whitespace removed, because line joining
  * is a display choice and not part of the cleanup contract.
@@ -36,7 +36,7 @@ class FuriganaCleanupTest {
      * run: [app.mangajisho.dictionary.DictionaryFuriganaDictionary]
      * falls back to one character per word on a lookup miss, so every word
      * boundary here is a single kanji. Whatever the cleanup does with that, it
-     * must still be driven by the ruby box's geometry, not by the segmentation.
+     * must still be driven by the furigana box's geometry, not by the segmentation.
      */
     private class PerCharDict : FuriganaDictionary {
         override suspend fun segmentKanjiRun(run: String): List<String> = run.map { it.toString() }
@@ -47,16 +47,16 @@ class FuriganaCleanupTest {
     private fun vMain(text: String, x: Int = 0, char: Int = 100): OcrLine =
         OcrLine(OcrBox(x, 0, x + 60, char * text.length), text)
 
-    // Vertical ruby covering characters [a, b): 30px wide, parked just right of x.
-    private fun vRuby(text: String, x: Int = 0, a: Int, b: Int, char: Int = 100): OcrLine =
+    // Vertical furigana covering characters [a, b): 30px wide, parked just right of x.
+    private fun vFurigana(text: String, x: Int = 0, a: Int, b: Int, char: Int = 100): OcrLine =
         OcrLine(OcrBox(x + 65, char * a, x + 95, char * b), text)
 
     // Horizontal main line at x: each character is 100px wide; box is 60px tall.
     private fun hMain(text: String, x: Int = 0, char: Int = 100): OcrLine =
         OcrLine(OcrBox(x, 0, x + char * text.length, 60), text)
 
-    // Horizontal ruby covering characters [a, b): parked just above the line.
-    private fun hRuby(text: String, x: Int = 0, a: Int, b: Int, char: Int = 100): OcrLine =
+    // Horizontal furigana covering characters [a, b): parked just above the line.
+    private fun hFurigana(text: String, x: Int = 0, a: Int, b: Int, char: Int = 100): OcrLine =
         OcrLine(OcrBox(x + char * a, -40, x + char * b, -5), text)
 
     private fun clean(
@@ -70,8 +70,8 @@ class FuriganaCleanupTest {
     }
 
     @Test
-    fun mergedRubySplitsAcrossWords() {
-        // 全校朝礼を + merged ruby ぜんこうちょうれい, and 始めます + はじ.
+    fun mergedFuriganaSplitsAcrossWords() {
+        // 全校朝礼を + merged furigana ぜんこうちょうれい, and 始めます + はじ.
         val vMainText = "全校朝礼を"
         val dict = FakeDict(
             mapOf("全校朝礼" to listOf("全校", "朝礼"), "始" to listOf("始")),
@@ -82,11 +82,11 @@ class FuriganaCleanupTest {
             )
         )
         val lines = listOf(
-            vMain(vMainText, x = 0), vRuby("ぜんこうちょうれい", x = 0, a = 0, b = 4),
-            vMain("始めます", x = 200), vRuby("はじ", x = 200, a = 0, b = 1)
+            vMain(vMainText, x = 0), vFurigana("ぜんこうちょうれい", x = 0, a = 0, b = 4),
+            vMain("始めます", x = 200), vFurigana("はじ", x = 200, a = 0, b = 1)
         )
 // Line 1 is 全校朝礼を (its trailing particle has no reading), line 2 is
-        // 始めます with ruby over 始 only. Lines join with a space, which this
+        // 始めます with furigana over 始 only. Lines join with a space, which this
         // helper strips.
         assertEquals(
             "全校(ぜんこう)朝礼(ちょうれい)" + vMainText[4] + "始(はじ)めます",
@@ -95,8 +95,8 @@ class FuriganaCleanupTest {
     }
 
     @Test
-    fun mergedRubyAcrossFourWordsUsesOcrReadingForLast() {
-        // 心拍呼吸正常値: dictionary says 値→ね, but the OCR ruby ends in ち.
+    fun mergedFuriganaAcrossFourWordsUsesOcrReadingForLast() {
+        // 心拍呼吸正常値: dictionary says 値→ね, but the OCR furigana ends in ち.
         val dict = FakeDict(
             mapOf("心拍呼吸正常値" to listOf("心拍", "呼吸", "正常", "値")),
             mapOf(
@@ -105,7 +105,7 @@ class FuriganaCleanupTest {
             )
         )
         val lines = listOf(
-            vMain("心拍呼吸正常値"), vRuby("しんぱくこきゅうせいじょうち", a = 0, b = 7)
+            vMain("心拍呼吸正常値"), vFurigana("しんぱくこきゅうせいじょうち", a = 0, b = 7)
         )
         assertEquals(
             "心拍(しんぱく)呼吸(こきゅう)正常(せいじょう)値(ち)",
@@ -114,8 +114,8 @@ class FuriganaCleanupTest {
     }
 
     @Test
-    fun incompleteRubyLeavesTheUncoveredWordUnannotated() {
-        // 度過剰値 where the `ど` over 度 was never detected, so the ruby is only
+    fun incompleteFuriganaLeavesTheUncoveredWordUnannotated() {
+        // 度過剰値 where the `ど` over 度 was never detected, so the furigana is only
         // `かじょうち` (6) for three words. Splitting must not invent kana: it
         // should leave 度 bare and give 過剰/値 their real readings.
         val dict = FakeDict(
@@ -127,15 +127,15 @@ class FuriganaCleanupTest {
             )
         )
         val lines = listOf(
-            vMain("お人よし度過剰値…"), vRuby("かじょうち", a = 4, b = 8)
+            vMain("お人よし度過剰値…"), vFurigana("かじょうち", a = 4, b = 8)
         )
         // 度 is left bare; かじょう belongs to 過剰.
         assertEquals("お人よし度過剰(かじょう)値(ち)…", clean(lines, vertical = true, dict = dict))
     }
 
     @Test
-    fun unplacedTrailingRubyGoesToTheFollowingWord() {
-        // Ruby `かじょうち` detected over 度過剰 only (its box stops before 値);
+    fun unplacedTrailingFuriganaGoesToTheFollowingWord() {
+        // Furigana `かじょうち` detected over 度過剰 only (its box stops before 値);
         // the trailing ち must still reach the adjacent uncovered 値.
         val dict = FakeDict(
             mapOf("度過剰値" to listOf("度", "過剰", "値")),
@@ -146,31 +146,31 @@ class FuriganaCleanupTest {
             )
         )
         val lines = listOf(
-            vMain("お人よし度過剰値…"), vRuby("かじょうち", a = 4, b = 7)
+            vMain("お人よし度過剰値…"), vFurigana("かじょうち", a = 4, b = 7)
         )
         assertEquals("お人よし度過剰(かじょう)値(ち)…", clean(lines, vertical = true, dict = dict))
     }
 
     @Test
-    fun singleWordRubyUsesOcrReadingNotDictionary() {
-        // 人前: dictionary's first reading is にんまえ, but the ruby says ひとまえ.
+    fun singleWordFuriganaUsesOcrReadingNotDictionary() {
+        // 人前: dictionary's first reading is にんまえ, but the furigana says ひとまえ.
         val dict = FakeDict(
             mapOf("人前" to listOf("人前")),
             mapOf("人前" to listOf("にんまえ"))
         )
-        val lines = listOf(vMain("人前では"), vRuby("ひとまえ", a = 0, b = 2))
+        val lines = listOf(vMain("人前では"), vFurigana("ひとまえ", a = 0, b = 2))
         assertEquals("人前(ひとまえ)では", clean(lines, vertical = true, dict = dict))
     }
 
     @Test
-    fun horizontalPerCharacterRubyMergesIntoWord() {
-        // 番外編: ばん over 番, がい over 外 (word 番外), 編 has no detected ruby.
+    fun horizontalPerCharacterFuriganaMergesIntoWord() {
+        // 番外編: ばん over 番, がい over 外 (word 番外), 編 has no detected furigana.
         val dict = FakeDict(
             mapOf("番外編" to listOf("番外", "編")),
             mapOf("番外" to listOf("ばんがい"), "編" to listOf("へん"))
         )
         val lines = listOf(
-            hMain("番外編"), hRuby("ばん", a = 0, b = 1), hRuby("がい", a = 1, b = 2)
+            hMain("番外編"), hFurigana("ばん", a = 0, b = 1), hFurigana("がい", a = 1, b = 2)
         )
         assertEquals("番外(ばんがい)編", clean(lines, vertical = false, dict = dict))
     }
@@ -184,26 +184,26 @@ class FuriganaCleanupTest {
 
     @Test
     fun noDictionaryKeepsMergedReadingOnFirstWord() {
-        // Without a dictionary the ruby cannot be split, but it is still attached.
+        // Without a dictionary the furigana cannot be split, but it is still attached.
         val dict = FakeDict(emptyMap(), emptyMap())
-        val lines = listOf(vMain("全校朝礼を"), vRuby("ぜんこうちょうれい", a = 0, b = 4))
+        val lines = listOf(vMain("全校朝礼を"), vFurigana("ぜんこうちょうれい", a = 0, b = 4))
         assertEquals("全校朝礼(ぜんこうちょうれい)を", clean(lines, vertical = true, dict = dict))
     }
 
     @Test
-    fun rubyWithNoKanjiCoverageIsIgnoredWithoutBreakingOthers() {
-        // A ruby box that overlaps no kanji (regression: previously threw when
-        // the skipped ruby desynchronised the reading/range lists) must not
-        // stop the neighbouring ruby from being applied.
+    fun furiganaWithNoKanjiCoverageIsIgnoredWithoutBreakingOthers() {
+        // A furigana box that overlaps no kanji (regression: previously threw when
+        // the skipped furigana desynchronised the reading/range lists) must not
+        // stop the neighbouring furigana from being applied.
         val dict = FakeDict(
             mapOf("全校朝礼" to listOf("全校", "朝礼")),
             mapOf("全校" to listOf("ぜんこう"), "朝礼" to listOf("ちょうれい"))
         )
-        // First ruby sits over the trailing kana `を` (no kanji under it), the
+        // First furigana sits over the trailing kana `を` (no kanji under it), the
         // second is the real one covering the whole kanji run.
         val lines = listOf(
-            vMain("全校朝礼を"), vRuby("をよ", a = 4, b = 5),
-            vRuby("ぜんこうちょうれい", a = 0, b = 4)
+            vMain("全校朝礼を"), vFurigana("をよ", a = 4, b = 5),
+            vFurigana("ぜんこうちょうれい", a = 0, b = 4)
         )
         assertEquals("全校(ぜんこう)朝礼(ちょうれい)を", clean(lines, vertical = true, dict = dict))
     }
@@ -237,7 +237,7 @@ class FuriganaCleanupTest {
             mapOf("人前" to listOf("人前")),
             mapOf("人前" to listOf("にんまえ"))
         )
-        val lines = listOf(vMain("人前では"), vRuby("ひとまえ", a = 0, b = 2))
+        val lines = listOf(vMain("人前では"), vFurigana("ひとまえ", a = 0, b = 2))
         assertEquals(
             "人前〔ひとまえ〕では",
             clean(lines, vertical = true, dict = dict, brackets = FuriganaBrackets.TORTOISE)
@@ -256,12 +256,12 @@ class FuriganaCleanupTest {
      * Regression for `人「ひとまえ」前では` (reported on ocr_example_3): when the
      * segmenter hands back only single-kanji words — which is what the real
      * adapter does for any word the dictionary lacks — the reading must still
-     * land after the *last* kanji the ruby box covers, because that placement
+     * land after the *last* kanji the furigana box covers, because that placement
      * comes from the box geometry, not from the segmentation.
      */
     @Test
     fun singleKanjiWordsStillGetTheReadingAfterTheWholeRun() {
-        val lines = listOf(vMain("人前ではやめて"), vRuby("ひとまえ", a = 0, b = 2))
+        val lines = listOf(vMain("人前ではやめて"), vFurigana("ひとまえ", a = 0, b = 2))
         assertEquals(
             "人前(ひとまえ)ではやめて",
             clean(lines, vertical = true, dict = PerCharDict())
@@ -271,8 +271,8 @@ class FuriganaCleanupTest {
     /**
      * The Settings → Popup dictionary preview passage
      * (`SideTabAccessibilityService.showSamplePopup`): a vertical column with
-     * its ruby beside it. Pinned because the preview fabricates those two boxes
-     * and nothing else exercises them — if the geometry stops reading as a ruby
+     * its furigana beside it. Pinned because the preview fabricates those two boxes
+     * and nothing else exercises them — if the geometry stops reading as a furigana
      * pair the popup silently loses the furigana the kana toggle exists to show,
      * with no failure anywhere else.
      */
@@ -282,7 +282,7 @@ class FuriganaCleanupTest {
             segments = mapOf("漫画" to listOf("漫画")),
             readings = mapOf("漫画" to listOf("まんが"))
         )
-        val lines = listOf(vMain("漫画"), vRuby("まんが", a = 0, b = 2))
+        val lines = listOf(vMain("漫画"), vFurigana("まんが", a = 0, b = 2))
         assertEquals("漫画(まんが)", clean(lines, vertical = true, dict = dict))
         // The same two boxes with a dictionary that knows nothing about the run:
         // placement still comes from the box, so the reading lands identically.
@@ -293,17 +293,17 @@ class FuriganaCleanupTest {
     }
 
     /**
-     * Per-character ruby over a run the segmenter cannot resolve still ends up
+     * Per-character furigana over a run the segmenter cannot resolve still ends up
      * merged, because the boxes abut and are re-joined before placement — the
      * DP then hands the whole reading to the last word, which is the only
-     * placement the box geometry supports. `horizontalPerCharacterRubyMerges-
+     * placement the box geometry supports. `horizontalPerCharacterFuriganaMerges-
      * IntoWord` covers the same passage once the dictionary *does* know the
      * word, which is the only difference between the two.
      */
     @Test
-    fun perCharacterRubyOverUnresolvedWordsMergesAndAnchorsLast() {
+    fun perCharacterFuriganaOverUnresolvedWordsMergesAndAnchorsLast() {
         val lines = listOf(
-            hMain("番外編"), hRuby("ばん", a = 0, b = 1), hRuby("がい", a = 1, b = 2)
+            hMain("番外編"), hFurigana("ばん", a = 0, b = 1), hFurigana("がい", a = 1, b = 2)
         )
         assertEquals(
             "番外(ばんがい)編",
@@ -312,8 +312,8 @@ class FuriganaCleanupTest {
     }
 
     @Test
-    fun aRubyBoxCoveringOneKanjiOfManyStaysOnThatKanji() {
-        val lines = listOf(vMain("人前ではやめて"), vRuby("ひと", a = 0, b = 1))
+    fun aFuriganaBoxCoveringOneKanjiOfManyStaysOnThatKanji() {
+        val lines = listOf(vMain("人前ではやめて"), vFurigana("ひと", a = 0, b = 1))
         assertEquals(
             "人(ひと)前ではやめて",
             clean(lines, vertical = true, dict = PerCharDict())
@@ -321,15 +321,15 @@ class FuriganaCleanupTest {
     }
 
     /**
-     * `ocr_example_4`'s 度過剰値, reproduced with the real boxes: the ruby
+     * `ocr_example_4`'s 度過剰値, reproduced with the real boxes: the furigana
      * arrives as two stacked boxes (`かじょう` then `ち`) because the detector
      * split it arbitrarily, and the second one sits low enough to cover only
-     * the trailing ASCII dots. Merged back into one ruby they land on 剰 and 値
+     * the trailing ASCII dots. Merged back into one furigana they land on 剰 and 値
      * as intended, and the dictionary — not the geometry — splits the reading
      * back into かじょう over 過剰 and ち over 値.
      */
     @Test
-    fun contiguousRubyBoxesAreRejoinedBeforePlacement() {
+    fun contiguousFuriganaBoxesAreRejoinedBeforePlacement() {
         val dict = FakeDict(
             mapOf("度過剰値" to listOf("度", "過剰", "値")),
             mapOf(
@@ -339,7 +339,7 @@ class FuriganaCleanupTest {
             )
         )
         val lines = listOf(
-            // 11 characters over 466px, so the ruby box at y=280..405 really is
+            // 11 characters over 466px, so the furigana box at y=280..405 really is
             // shifted low relative to 過剰値 - the failure being reproduced.
             OcrLine(OcrBox(0, 0, 60, 466), "お人よし度過剰値..."),
             OcrLine(OcrBox(65, 280, 95, 373), "かじょう"),
@@ -351,9 +351,9 @@ class FuriganaCleanupTest {
         )
     }
 
-    /** Ruby over two clearly separate words must not be glued into one. */
+    /** Furigana over two clearly separate words must not be glued into one. */
     @Test
-    fun distantRubyBoxesStayApart() {
+    fun distantFuriganaBoxesStayApart() {
         val dict = FakeDict(
             mapOf("全校朝礼" to listOf("全校", "朝礼")),
             mapOf("全校" to listOf("ぜんこう"), "朝礼" to listOf("ちょうれい"))
@@ -374,7 +374,7 @@ class FuriganaCleanupTest {
             mapOf("全校" to listOf("全校")),
             mapOf("全校" to listOf("ぜんこう"))
         )
-        val lines = listOf(vMain("全校は"), vRuby("ぜんこう", a = 0, b = 2))
+        val lines = listOf(vMain("全校は"), vFurigana("ぜんこう", a = 0, b = 2))
         val sentence = runBlocking {
             FuriganaCleanup.clean(lines, vertical = true, dictionary = dict)
         }
@@ -399,7 +399,7 @@ class FuriganaCleanupTest {
             mapOf("全校朝礼" to listOf("全校", "朝礼")),
             mapOf("全校" to listOf("ぜんこう"), "朝礼" to listOf("ちょうれい"))
         )
-        val lines = listOf(vMain("全校朝礼を"), vRuby("ぜんこうちょうれい", a = 0, b = 4))
+        val lines = listOf(vMain("全校朝礼を"), vFurigana("ぜんこうちょうれい", a = 0, b = 4))
         val sentence = runBlocking {
             FuriganaCleanup.clean(lines, vertical = true, dictionary = dict)
         }
@@ -417,7 +417,7 @@ class FuriganaCleanupTest {
     }
 
     @Test
-    fun aPassageWithoutRubyHasNothingToToggle() {
+    fun aPassageWithoutFuriganaHasNothingToToggle() {
         val dict = FakeDict(emptyMap(), emptyMap())
         val lines = listOf(vMain("やめてって", x = 0), vMain("ストップ!", x = 200))
         val sentence = runBlocking {
@@ -459,7 +459,7 @@ class FuriganaCleanupTest {
      * box: 四皇 is not in Jitendex so it segments to 四 + 皇, and the DP could
      * "match" よ to 四 (one of its readings) and hand the rest to 皇 as a pure
      * guess, producing 四(よ)皇(んこう). The reading belongs after the word the
-     * ruby box actually covers.
+     * furigana box actually covers.
      */
     @Test
     fun anUnsupportedSplitFallsBackToTheBox() {
@@ -467,12 +467,12 @@ class FuriganaCleanupTest {
             mapOf("四皇" to listOf("四", "皇")),
             mapOf("四" to listOf("し", "よん", "よ"), "皇" to listOf("すめ", "すべ"))
         )
-        val lines = listOf(vMain("「四皇」の"), vRuby("よんこう", a = 1, b = 3))
+        val lines = listOf(vMain("「四皇」の"), vFurigana("よんこう", a = 1, b = 3))
         assertEquals("「四皇(よんこう)」の", clean(lines, vertical = true, dict = dict))
     }
 
     /**
-     * **No ruby is ever silently dropped.** Whatever the split, every kana the
+     * **No furigana is ever silently dropped.** Whatever the split, every kana the
      * detector read has to come back out of the rendered text: the readings in
      * the output must concatenate to exactly the readings that went in. This is
      * the invariant that catches the failure mode where the DP places part of a
@@ -487,7 +487,7 @@ class FuriganaCleanupTest {
         data class Case(
             val segments: Map<String, List<String>>,
             val readings: Map<String, List<String>>,
-            val ruby: String
+            val furigana: String
         )
 
         val good = mapOf(
@@ -511,14 +511,14 @@ class FuriganaCleanupTest {
         for (case in cases) {
             val dict = FakeDict(case.segments, case.readings)
             val out = clean(
-                listOf(vMain("度過 excess値"), vRuby(case.ruby, a = 0, b = 3)),
+                listOf(vMain("度過 excess値"), vFurigana(case.furigana, a = 0, b = 3)),
                 vertical = true,
                 dict = dict
             )
             val rendered = Regex("\\(([^)]*)\\)").findAll(out)
                 .map { it.groupValues[1] }
                 .joinToString("")
-            assertEquals("ruby lost for ${case.ruby}", case.ruby, rendered)
+            assertEquals("furigana lost for ${case.furigana}", case.furigana, rendered)
         }
     }
 
@@ -536,7 +536,7 @@ class FuriganaCleanupTest {
             )
         )
         val lines =
-            listOf(vMain("心拍呼吸正常値"), vRuby("しんぱくこきゅうせいじょうち", a = 0, b = 7))
+            listOf(vMain("心拍呼吸正常値"), vFurigana("しんぱくこきゅうせいじょうち", a = 0, b = 7))
         assertEquals(
             "心拍(しんぱく)呼吸(こきゅう)正常(せいじょう)値(ち)",
             clean(lines, vertical = true, dict = dict)

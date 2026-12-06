@@ -19,7 +19,7 @@ import org.junit.Test
 /**
  * Regression tests for `{sentence-furigana}`: previously
  * `media.textFurigana` was always empty, so the markers fell back to the
- * plain sentence while Yomitan showed ruby. A fake prefix lookup stands in
+ * plain sentence while Yomitan showed furigana. A fake prefix lookup stands in
  * for hoshidicts (same longest-prefix contract).
  */
 class SentenceFuriganaTest {
@@ -63,7 +63,7 @@ class SentenceFuriganaTest {
     // ---- distributeFuriganaInflected ----
 
     @Test
-    fun inflectedFormKeepsRubyOnStem() {
+    fun inflectedFormKeepsFuriganaOnStem() {
         val segments = JapaneseText.distributeFuriganaInflected("食べる", "たべる", "食べた")
         assertEquals(
             listOf(
@@ -97,7 +97,7 @@ class SentenceFuriganaTest {
     }
 
     @Test
-    fun htmlUsesRubyPerSegment() = runBlocking {
+    fun htmlUsesFuriganaPerSegment() = runBlocking {
         val resolver = fakeResolver("ご飯" to "ごはん", "食べる" to "たべる")
         val tokens = resolver.tokens("ご飯を食べる")
         assertEquals(
@@ -166,7 +166,7 @@ class SentenceFuriganaTest {
     // ---- end-to-end through the real template ----
 
     @Test
-    fun sentenceFuriganaMarkerShowsRuby() = runBlocking {
+    fun sentenceFuriganaMarkerShowsFurigana() = runBlocking {
         val resolver = fakeResolver("ご飯" to "ごはん", "食べる" to "たべる")
         val build = buildTemplateData(entry(), context(), furiganaResolver = resolver)
         val errors = mutableListOf<String>()

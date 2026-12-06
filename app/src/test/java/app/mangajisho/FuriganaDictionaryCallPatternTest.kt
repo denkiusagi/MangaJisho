@@ -10,7 +10,7 @@ import org.junit.Test
 
 /**
  * Verifies the [FuriganaDictionary] call pattern the cleanup relies on: it must
- * segment only the runs that ruby actually touches, and must not ask for the
+ * segment only the runs that furigana actually touches, and must not ask for the
  * same run/word repeatedly within one page.
  */
 class FuriganaDictionaryCallPatternTest {
@@ -52,40 +52,40 @@ class FuriganaDictionaryCallPatternTest {
     private fun vMain(text: String, x: Int = 0): OcrLine =
         OcrLine(OcrBox(x, 0, x + 60, 100 * text.length), text)
 
-    private fun vRuby(text: String, x: Int = 0, a: Int, b: Int): OcrLine =
+    private fun vFurigana(text: String, x: Int = 0, a: Int, b: Int): OcrLine =
         OcrLine(OcrBox(x + 65, 100 * a, x + 95, 100 * b), text)
 
     @Test
-    fun segmentsOnlyRunsThatRubyTouches() = runBlocking {
+    fun segmentsOnlyRunsThatFuriganaTouches() = runBlocking {
         val dict = CountingDict()
         // "やめてって" has kana only -> not a kanji run at all.
-        // "人前ではやめてって" mixes kanji+kana but the ruby only covers 人前;
+        // "人前ではやめてって" mixes kanji+kana but the furigana only covers 人前;
         // the kana-only tail must not trigger a segmentation request.
         val lines = listOf(
-            vMain("人前ではやめてって", x = 0), vRuby("ひとまえ", x = 0, a = 0, b = 2),
+            vMain("人前ではやめてって", x = 0), vFurigana("ひとまえ", x = 0, a = 0, b = 2),
             vMain("天幕さん", x = 400)
         )
         FuriganaCleanup.clean(lines, vertical = true, dictionary = dict)
-        // Only 人前 (the run under the ruby) was segmented.
+        // Only 人前 (the run under the furigana) was segmented.
         assertEquals(setOf("人前"), dict.distinctSegments())
     }
 
     @Test
     fun repeatedWordsAreNotReRequestedWithinAPage() = runBlocking {
         val dict = CountingDict()
-        // The same ruby/word appears on two lines; the second should be served
+        // The same furigana/word appears on two lines; the second should be served
         // from the caller's cache (we only assert the cleanup itself doesn't
         // ask twice for the same word within a single clean() call).
         val lines = listOf(
-            vMain("全校朝礼を", x = 0), vRuby("ぜんこうちょうれい", x = 0, a = 0, b = 4),
-            vMain("全校朝礼を", x = 400), vRuby("ぜんこうちょうれい", x = 400, a = 0, b = 4)
+            vMain("全校朝礼を", x = 0), vFurigana("ぜんこうちょうれい", x = 0, a = 0, b = 4),
+            vMain("全校朝礼を", x = 400), vFurigana("ぜんこうちょうれい", x = 400, a = 0, b = 4)
         )
         FuriganaCleanup.clean(lines, vertical = true, dictionary = dict)
         // Segmentation runs once per line (2 lines) — the LRU cache in the real
         // DictionaryFuriganaDictionary collapses the repeat; here we only assert
         // the cleanup itself does not fan out per character.
         assertEquals(2, dict.segmentCalls)
-        // Readings are only requested while splitting a merged ruby.
+        // Readings are only requested while splitting a merged furigana.
         assertEquals(2, dict.distinctReadings().size)
     }
 }

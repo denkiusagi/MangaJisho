@@ -22,14 +22,14 @@ class FuriganaSentence internal constructor(
     /** Main text only — this is what the dictionary engine is queried with. */
     val plain: String,
     /** Offsets of the inserted readings, in [annotated] coordinates. */
-    val rubyRanges: List<IntRange>,
+    val furiganaRanges: List<IntRange>,
     /** For each [annotated] offset (`0..annotated.length`), the [plain] offset. */
     private val plainOfAnnotated: IntArray,
     /** For each [plain] offset (`0..plain.length`), the [annotated] offset. */
     private val annotatedOfPlain: IntArray
 ) {
     /** True when at least one reading was attached. */
-    val hasFurigana: Boolean get() = rubyRanges.isNotEmpty()
+    val hasFurigana: Boolean get() = furiganaRanges.isNotEmpty()
 
     /** The form to display for the given furigana visibility. */
     fun text(showFurigana: Boolean): String = if (showFurigana) annotated else plain
@@ -47,13 +47,13 @@ class FuriganaSentence internal constructor(
      *
      * Extended over any reading that directly follows the word, so a highlight
      * covers the whole kanji+reading unit (`全校(ぜんこう)`) instead of stopping
-     * between the kanji and its kana. Because [rubyRanges] is ascending, a word
+     * between the kanji and its kana. Because [furiganaRanges] is ascending, a word
      * run with readings on several words cascades across all of them.
      */
     fun annotatedSpanFor(plainStart: Int, plainEnd: Int): IntRange {
         val start = annotatedIndexOf(plainStart)
         var end = annotatedIndexOf(plainEnd)
-        for (r in rubyRanges) {
+        for (r in furiganaRanges) {
             if (r.first in start..end) end = maxOf(end, r.last + 1)
         }
         return start until end
@@ -64,7 +64,7 @@ class FuriganaSentence internal constructor(
         fun plain(text: String): FuriganaSentence = FuriganaSentence(
             annotated = text,
             plain = text,
-            rubyRanges = emptyList(),
+            furiganaRanges = emptyList(),
             plainOfAnnotated = identity(text.length),
             annotatedOfPlain = identity(text.length)
         )
@@ -83,7 +83,7 @@ class FuriganaSentence internal constructor(
         fun of(
             annotated: String,
             plain: String,
-            rubyRanges: List<IntRange>,
+            furiganaRanges: List<IntRange>,
             plainOfAnnotated: List<Int>
         ): FuriganaSentence {
             val forward = plainOfAnnotated.toIntArray()
@@ -92,7 +92,7 @@ class FuriganaSentence internal constructor(
                 val p = forward[a]
                 if (p in 0..plain.length && inverse[p] < 0) inverse[p] = a
             }
-            return FuriganaSentence(annotated, plain, rubyRanges, forward, inverse)
+            return FuriganaSentence(annotated, plain, furiganaRanges, forward, inverse)
         }
 
         /**
@@ -106,7 +106,7 @@ class FuriganaSentence internal constructor(
             val annotated = StringBuilder()
             val plain = StringBuilder()
             val forward = ArrayList<Int>()
-            val ruby = ArrayList<IntRange>()
+            val furigana = ArrayList<IntRange>()
             parts.forEachIndexed { i, part ->
                 if (i > 0) {
                     annotated.append(separator)
@@ -124,12 +124,12 @@ class FuriganaSentence internal constructor(
                 for (a in 0 until part.annotated.length) {
                     forward += plainBase + part.plainIndexOf(a)
                 }
-                for (r in part.rubyRanges) {
-                    ruby += (r.first + annotatedBase)..(r.last + annotatedBase)
+                for (r in part.furiganaRanges) {
+                    furigana += (r.first + annotatedBase)..(r.last + annotatedBase)
                 }
             }
             forward += plain.length
-            return of(annotated.toString(), plain.toString(), ruby, forward)
+            return of(annotated.toString(), plain.toString(), furigana, forward)
         }
 
         private fun identity(length: Int): IntArray = IntArray(length + 1) { it }
@@ -161,7 +161,7 @@ class FuriganaSentence internal constructor(
             val annotated = StringBuilder()
             val plain = StringBuilder()
             val forward = ArrayList<Int>()
-            val ruby = ArrayList<IntRange>()
+            val furigana = ArrayList<IntRange>()
             parts.forEachIndexed { i, part ->
                 if (i > 0) {
                     val separator = separatorAt(i, part)
@@ -180,12 +180,12 @@ class FuriganaSentence internal constructor(
                 for (a in 0 until part.annotated.length) {
                     forward += plainBase + part.plainIndexOf(a)
                 }
-                for (r in part.rubyRanges) {
-                    ruby += (r.first + annotatedBase)..(r.last + annotatedBase)
+                for (r in part.furiganaRanges) {
+                    furigana += (r.first + annotatedBase)..(r.last + annotatedBase)
                 }
             }
             forward += plain.length
-            return of(annotated.toString(), plain.toString(), ruby, forward)
+            return of(annotated.toString(), plain.toString(), furigana, forward)
         }
 
         /**
@@ -217,10 +217,10 @@ class FuriganaSentence internal constructor(
                     plain.length
                 }
             }
-            val ruby = sentence.rubyRanges
+            val furigana = sentence.furiganaRanges
                 .filter { it.first >= annotatedStart && it.last < annotatedEnd }
                 .map { (it.first - annotatedStart)..(it.last - annotatedStart) }
-            return of(annotated, plain, ruby, forward.toList())
+            return of(annotated, plain, furigana, forward.toList())
         }
     }
 }

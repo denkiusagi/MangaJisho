@@ -12,7 +12,7 @@ package app.mangajisho.ocr
  * reading order has always used), not from a bubble-detection model.
  *
  * [furigana] is the per-block furigana-cleanup output, or null when the run
- * produced no readings (detection off, no ruby, or cleanup failure).
+ * produced no readings (detection off, no furigana, or cleanup failure).
  */
 data class OcrBlock(
     val box: OcrBox,

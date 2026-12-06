@@ -8,10 +8,10 @@ import de.manhhao.hoshi.LookupResult
  *
  * - entry with `data-definition/frequency/pronunciation-count` (Yomitan's CSS
  *   hides empty sections via these attributes);
- * - headword with furigana ruby (`distributeFurigana`), kanji links, reading
+ * - headword with furigana (`distributeFurigana`), kanji links, reading
  *   container, headword tags, search tags and inflection rule chains;
  * - frequencies as nested `frequency-group-item` > `term-frequency-item` tags
- *   with ruby disambiguation and `, `-separated value lists;
+ *   with furigana disambiguation and `, `-separated value lists;
  * - pronunciations as `pronunciation-group` > `ul.pronunciation-list` >
  *   `li.pronunciation` with tag list, disambiguation list and
  *   text → downstep-notation → graph representation (that order, like Yomitan);
@@ -1427,7 +1427,7 @@ object ResultPageBuilder {
         sb.append(">")
         sb.append("<div class=\"headword-text-container\" lang=\"ja\">")
 
-        // Term with furigana ruby (distributeFurigana + kanji links).
+        // Term with furigana (distributeFurigana + kanji links).
         sb.append("<span class=\"headword-term-outer source-text\">")
         sb.append("<span class=\"headword-term\">")
         for (segment in JapaneseText.distributeFurigana(expression, reading)) {
@@ -1442,7 +1442,7 @@ object ResultPageBuilder {
         }
         sb.append("</span></span>")
 
-        // Reading container (hidden by default CSS in ruby display mode).
+        // Reading container (hidden by default CSS in furigana display mode).
         if (reading.isNotEmpty()) {
             sb.append("<span class=\"headword-reading-outer\">")
             sb.append("<span class=\"headword-reading\">").append(escape(reading)).append("</span>")

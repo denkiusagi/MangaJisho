@@ -26,18 +26,18 @@ interface FuriganaDictionary {
 
 /**
  * Post-OCR furigana cleanup: the raw OCR lines contain the main text and the
- * small furigana (ruby) lines next to it. This re-associates the ruby with the
+ * small furigana lines next to it. This re-associates the furigana with the
  * kanji it annotates and emits the reading **after** the word in the user's
  * bracket style, giving e.g. `全校(ぜんこう)朝礼(ちょうれい)を`.
  *
- * The reading is taken from the OCR'd ruby (the true reading, which often
+ * The reading is taken from the OCR'd furigana (the true reading, which often
  * differs from the dictionary's preferred one, e.g. 人前 → ひとまえ not
- * にんまえ). The dictionary is used only to split one merged ruby string across
+ * にんまえ). The dictionary is used only to split one merged furigana string across
  * several kanji words (e.g. `ぜんこうちょうれい` → 全校 + 朝礼) and to know the
  * word boundaries inside a run of kanji.
  *
- * Ruby lines are matched to a main line by the geometry rules in
- * [isFuriganaPair] (kana-only, thinner, adjacent, right/above). A running ruby
+ * Furigana lines are matched to a main line by the geometry rules in
+ * [isFuriganaPair] (kana-only, thinner, adjacent, right/above). A running furigana
  * is routinely detected as a stack of boxes, so those are re-joined where they
  * continue each other ([mergeContiguous]) before the reading is divided across
  * the words it covers.
@@ -53,7 +53,7 @@ object FuriganaCleanup {
     )
 
     /**
-     * How much of a main-line character's cell a ruby box must cover for that
+     * How much of a main-line character's cell a furigana box must cover for that
      * character to count as annotated, when the box's centre test misses it.
      * Low enough to absorb a few pixels of detector jitter, high enough that a
      * box merely grazing its neighbour does not claim it.
@@ -61,7 +61,7 @@ object FuriganaCleanup {
     private const val CELL_BITE = 0.25f
 
     /**
-     * Two ruby boxes merge when the gap between them along the reading axis is
+     * Two furigana boxes merge when the gap between them along the reading axis is
      * under this fraction of the shorter box's extent. Fractions, not pixels:
      * selection crops arrive at whatever resolution the screen is.
      */
@@ -69,19 +69,19 @@ object FuriganaCleanup {
 
     private class Span(val start: Int, val end: Int, val text: String)
 
-    /** A ruby line mapped onto the character range of the main line it annotates. */
-    private class PlacedRuby(val first: Int, val last: Int, val reading: String)
+    /** A furigana line mapped onto the character range of the main line it annotates. */
+    private class PlacedFurigana(val first: Int, val last: Int, val reading: String)
 
     /**
-     * One detected ruby box.
+     * One detected furigana box.
      *
      * [ownBox]/[ownText] are never mutated; [box]/[text] are the merged view. That
      * matters because a merge may have to be undone (see [clean]): if merging had
      * overwritten this box's own text there would be nothing left to fall back to.
      */
-    private class RubyBox(val ownBox: OcrBox, val ownText: String) {
+    private class FuriganaBox(val ownBox: OcrBox, val ownText: String) {
         /** Boxes merged into this one by [mergeContiguous]. */
-        val absorbed = ArrayList<RubyBox>(2)
+        val absorbed = ArrayList<FuriganaBox>(2)
 
         /** Union geometry of this box and everything absorbed into it. */
         val box: OcrBox
@@ -91,7 +91,7 @@ object FuriganaCleanup {
         val text: String
             get() = absorbed.fold(ownText) { acc, r -> acc + r.text }
 
-        fun absorb(other: RubyBox) {
+        fun absorb(other: FuriganaBox) {
             absorbed.add(other)
         }
 
@@ -106,7 +106,7 @@ object FuriganaCleanup {
     }
 
     /**
-     * Re-associates ruby with its words across [lines].
+     * Re-associates furigana with its words across [lines].
      *
      * [vertical] picks the reading axis and is the only orientation input: every
      * geometric decision here is a comparison along that axis, so a
@@ -134,28 +134,28 @@ object FuriganaCleanup {
             }
         }
 
-        // A line is ruby when it is the smaller half of *any* pair. Note this
+        // A line is furigana when it is the smaller half of *any* pair. Note this
         // cannot mark a kanji-bearing line (a pair always needs kanji in its
-        // main), so ruby and main lines are disjoint and the classification is
+        // main), so furigana and main lines are disjoint and the classification is
         // order-independent.
-        val isRuby = BooleanArray(n)
+        val isFurigana = BooleanArray(n)
         for (i in 0 until n) {
             for (j in 0 until n) {
                 if (i != j && pairs[i][j]) {
-                    isRuby[i] = true
+                    isFurigana[i] = true
                     break
                 }
             }
         }
 
-        // Associate each ruby line with the closest main line it annotates.
-        val assoc = HashMap<Int, MutableList<RubyBox>>()
+        // Associate each furigana line with the closest main line it annotates.
+        val assoc = HashMap<Int, MutableList<FuriganaBox>>()
         for (i in 0 until n) {
-            if (!isRuby[i]) continue
+            if (!isFurigana[i]) continue
             var best = -1
             var bestDistance = Float.MAX_VALUE
             for (j in 0 until n) {
-                if (j == i || isRuby[j] || !pairs[i][j]) continue
+                if (j == i || isFurigana[j] || !pairs[i][j]) continue
                 val d = if (vertical) {
                     max(0f, lines[i].box.left - lines[j].box.right.toFloat())
                 } else {
@@ -167,10 +167,10 @@ object FuriganaCleanup {
                 }
             }
             if (best >= 0) assoc.getOrPut(best) { mutableListOf() }
-                .add(RubyBox(lines[i].box, texts[i]))
+                .add(FuriganaBox(lines[i].box, texts[i]))
         }
-        // Re-join ruby boxes that continue each other along the reading axis.
-        // A ruby spanning several kanji is routinely detected as a stack of
+        // Re-join furigana boxes that continue each other along the reading axis.
+        // A furigana spanning several kanji is routinely detected as a stack of
         // separate boxes — `かじょう` + `ち` over 過剰値 in ocr_example_4 — and
         // where that split falls is arbitrary: the trailing box's geometry often
         // overshoots the last character (here it lands on the trailing ASCII
@@ -181,15 +181,15 @@ object FuriganaCleanup {
 
         val out = ArrayList<FuriganaSentence>(n)
         for (j in 0 until n) {
-            if (isRuby[j]) continue
+            if (isFurigana[j]) continue
             val mainText = texts[j]
-            val ruby = assoc[j]
-            if (!hasKanji(mainText) || ruby.isNullOrEmpty()) {
+            val furigana = assoc[j]
+            if (!hasKanji(mainText) || furigana.isNullOrEmpty()) {
                 out.add(FuriganaSentence.plain(mainText))
                 continue
             }
             val box = lines[j].box
-            var line = annotateLine(mainText, box, ruby, dictionary, vertical, brackets)
+            var line = annotateLine(mainText, box, furigana, dictionary, vertical, brackets)
             // A merge is only a guess about where one reading ends and the next
             // begins, so undo it when the dictionary cannot account for the
             // combined text: absorbing a stray box then corrupts a reading that
@@ -198,7 +198,7 @@ object FuriganaCleanup {
             // `をよ` next to `ぜんこうちょうれい` is not, and gets dropped the way
             // it would have been without merging.
             if (line.orphanMerge && !line.explained) {
-                line = annotateLine(mainText, box, unmerged(ruby), dictionary, vertical, brackets)
+                line = annotateLine(mainText, box, unmerged(furigana), dictionary, vertical, brackets)
             }
             out.add(line.sentence)
         }
@@ -209,7 +209,7 @@ object FuriganaCleanup {
     private class LineResult(
         val sentence: FuriganaSentence,
         /**
-         * True when the line absorbed a ruby box that covered no kanji of its
+         * True when the line absorbed a furigana box that covered no kanji of its
          * own — a merge made on geometric evidence alone, which is the only kind
          * worth reconsidering when the reading does not add up.
          */
@@ -220,38 +220,38 @@ object FuriganaCleanup {
 
     /**
      * The original boxes with any merge undone. The leading box is rebuilt from
-     * its own geometry and text ([RubyBox] keeps those separate from the merged
+     * its own geometry and text ([FuriganaBox] keeps those separate from the merged
      * view), so a rejected merge really does place each box as the detector
      * found it rather than re-placing the combined reading a second time.
      */
-    private fun unmerged(rubies: List<RubyBox>): List<RubyBox> =
-        rubies.flatMap { f -> listOf(RubyBox(f.ownBox, f.ownText)) + f.absorbed }
+    private fun unmerged(furiganaBoxes: List<FuriganaBox>): List<FuriganaBox> =
+        furiganaBoxes.flatMap { f -> listOf(FuriganaBox(f.ownBox, f.ownText)) + f.absorbed }
 
     /**
-     * Attaches [rubies] to [mainText] and returns the annotated sentence.
+     * Attaches [furiganaBoxes] to [mainText] and returns the annotated sentence.
      *
      * [explained] is reported so the caller can reject a merge the dictionary
-     * does not support: a ruby box that covered no kanji of its own was absorbed
+     * does not support: a furigana box that covered no kanji of its own was absorbed
      * on geometric evidence alone, and that evidence is only as good as the
      * resulting reading turning out to be real.
      */
     private suspend fun annotateLine(
         mainText: String,
         mainBox: OcrBox,
-        rubies: List<RubyBox>,
+        furiganaBoxes: List<FuriganaBox>,
         dictionary: FuriganaDictionary?,
         vertical: Boolean,
         brackets: FuriganaBrackets
     ): LineResult {
-        // Map each ruby box to the character span it covers first, so the word
-        // segmentation below can be restricted to the runs that some ruby
-        // actually touches (most lines have ruby over one region only).
-        val placed = ArrayList<PlacedRuby>(rubies.size)
-        for (f in rubies) {
+        // Map each furigana box to the character span it covers first, so the word
+        // segmentation below can be restricted to the runs that some furigana
+        // actually touches (most lines have furigana over one region only).
+        val placed = ArrayList<PlacedFurigana>(furiganaBoxes.size)
+        for (f in furiganaBoxes) {
             val idxs = coveredKanji(mainText, mainBox, f.box, vertical)
             if (idxs.isEmpty()) continue
             val reading = toHiragana(f.text)
-            placed.add(PlacedRuby(idxs.min(), idxs.max(), reading))
+            placed.add(PlacedFurigana(idxs.min(), idxs.max(), reading))
         }
         if (placed.isEmpty()) {
             return LineResult(FuriganaSentence.plain(mainText), false, true)
@@ -259,27 +259,27 @@ object FuriganaCleanup {
         val spans = wordSpans(mainText, dictionary, placed.map { it.first..it.last })
         val wordReadings = HashMap<Int, String>()
         var explained = true
-        for (rubyHit in placed.sortedBy { it.first }) {
+        for (furiganaHit in placed.sortedBy { it.first }) {
             val covered = spans.indices.filter {
-                !(spans[it].end <= rubyHit.first || spans[it].start > rubyHit.last)
+                !(spans[it].end <= furiganaHit.first || spans[it].start > furiganaHit.last)
             }
             if (covered.isEmpty()) continue
-            // One covered word: the whole ruby belongs to it, no splitting.
+            // One covered word: the whole furigana belongs to it, no splitting.
             if (covered.size == 1) {
                 val only = covered[0]
-                wordReadings[only] = wordReadings.getOrDefault(only, "") + rubyHit.reading
+                wordReadings[only] = wordReadings.getOrDefault(only, "") + furiganaHit.reading
                 continue
             }
-            // Several words under one ruby box. Hand it to the DP whatever
+            // Several words under one furigana box. Hand it to the DP whatever
             // their sizes: single-kanji words still carry readings in any real
             // dictionary, so `しんぱく` splits 心拍 from 拍 even when the
             // segmenter only ever produced one character per word.
-            val split = splitReading(covered.map { spans[it].text }, rubyHit.reading, dictionary)
+            val split = splitReading(covered.map { spans[it].text }, furiganaHit.reading, dictionary)
             val lastCovered = covered.last()
             val placedChars = split.parts.sumOf { it.length }
-            val leftover = rubyHit.reading.length - placedChars
+            val leftover = furiganaHit.reading.length - placedChars
             val next = lastCovered + 1
-            // Ruby the DP could not place belongs to the word immediately after:
+            // Furigana the DP could not place belongs to the word immediately after:
             // `かじょうち` detected over 度過剰 keeps ち for the 値 that follows.
             val handOff = leftover > 0 && next < spans.size &&
                     !wordReadings.containsKey(next) &&
@@ -290,7 +290,7 @@ object FuriganaCleanup {
             // Every slice the DP handed to a word must be one the dictionary
             // explains (exactly, or as a sub-part of a reading the recognizer
             // truncated). When one is unexplained the boundaries are the DP's
-            // invention and the ruby box itself is the better answer: attach the
+            // invention and the furigana box itself is the better answer: attach the
             // whole reading to the last covered word, the one placement the
             // geometry is certain about. That is what keeps 四皇(よんこう) from
             // becoming 四(よ)皇(んこう) (四 does read よ, but 皇 has no んこう),
@@ -303,7 +303,7 @@ object FuriganaCleanup {
             if (!split.allExplained || (leftover > 0 && !handOff)) {
                 explained = false
                 wordReadings[lastCovered] =
-                    wordReadings.getOrDefault(lastCovered, "") + rubyHit.reading
+                    wordReadings.getOrDefault(lastCovered, "") + furiganaHit.reading
                 continue
             }
             covered.forEachIndexed { k, wi ->
@@ -313,17 +313,17 @@ object FuriganaCleanup {
                 }
             }
             if (handOff) {
-                wordReadings[next] = rubyHit.reading.takeLast(leftover)
+                wordReadings[next] = furiganaHit.reading.takeLast(leftover)
             }
         }
         val sentence = annotate(mainText, spans, wordReadings, brackets)
         // Only an *orphan* merge is worth reconsidering: one where an absorbed box
         // sat over no kanji of its own, which is exactly the case merging exists
-        // to rescue. Merging boxes that each cover kanji (per-character ruby over
+        // to rescue. Merging boxes that each cover kanji (per-character furigana over
         // 番外, say) is unambiguously an improvement and is kept even when the
         // dictionary cannot fully explain the result — rejecting it there would
         // give back 番(ばん)外(がい)編 instead of 番外(ばんがい)編.
-        val orphan = rubies.any { f ->
+        val orphan = furiganaBoxes.any { f ->
             f.absorbed.any { coveredKanji(mainText, mainBox, it.ownBox, vertical).isEmpty() }
         }
         return LineResult(sentence, orphan, explained)
@@ -345,7 +345,7 @@ object FuriganaCleanup {
             .associateBy({ it.value.start }, { it })
         val annotated = StringBuilder(mainText.length + wordReadings.size * 8)
         val forward = ArrayList<Int>(annotated.capacity())
-        val ruby = ArrayList<IntRange>(wordReadings.size)
+        val furigana = ArrayList<IntRange>(wordReadings.size)
         var plainPos = 0
         var i = 0
         // One entry per annotated offset, `0..annotated.length`: the loop below
@@ -369,7 +369,7 @@ object FuriganaCleanup {
                 // Everything inside the reading (brackets included) points at the
                 // word start, so tapping the kana anchors on the kanji.
                 repeat(wrapped.length) { forward += wordStart }
-                ruby += (annotated.length until annotated.length + wrapped.length)
+                furigana += (annotated.length until annotated.length + wrapped.length)
                 annotated.append(wrapped)
                 i = span.end
             } else {
@@ -383,24 +383,24 @@ object FuriganaCleanup {
         return FuriganaSentence.of(
             annotated = annotated.toString(),
             plain = mainText,
-            rubyRanges = ruby,
+            furiganaRanges = furigana,
             plainOfAnnotated = forward
         )
     }
 
     /**
      * Divides one merged [reading] across [words], returning one entry per word
-     * (empty when that word gets no ruby).
+     * (empty when that word gets no furigana).
      *
-     * This is a small dynamic program over (word index × position in the ruby),
+     * This is a small dynamic program over (word index × position in the furigana),
      * scored by:
      * - 0  — the word's reading *contains* the slice (see `explains`);
-     * - 1  — the word is left uncovered (its ruby was missed by detection);
+     * - 1  — the word is left uncovered (its furigana was missed by detection);
      * - 3  — the slice is not explained by any dictionary reading (a guess);
      * - plus one per unconsumed trailing character.
      *
      * A plain left-to-right assignment handles the well-formed case (`しんぱく…`
-     * → 4/4/5/1), but when detection drops a ruby fragment the concatenated ruby
+     * → 4/4/5/1), but when detection drops a furigana fragment the concatenated furigana
      * is too short to cover every word it overlaps — 度過剰値 with `かじょうち`
      * (the `ど` over 度 was never detected). Greedy slicing produced
      * `(かじ)度(じょう)過剰`; scoring a skipped word cheaper than a wrong slice
@@ -419,7 +419,7 @@ object FuriganaCleanup {
                 .distinct()
         }
 
-        // The recognizer routinely drops a kana from ruby (ちょうれい -> ょうれい,
+        // The recognizer routinely drops a kana from furigana (ちょうれい -> ょうれい,
         // まちがう -> まちが), so demanding an exact match is too strict to judge
         // a slice by - it throws away correct splits. A slice counts as explained
         // when one of the dictionary's own readings *contains* it, which tolerates
@@ -493,7 +493,7 @@ object FuriganaCleanup {
             i++
         }
         val allExplained = parts.indices.all { i ->
-            // An empty slice is a word the ruby did not cover, which is fine.
+            // An empty slice is a word the furigana did not cover, which is fine.
             parts[i].isEmpty() || explains(parts[i], readings[i])
         }
         return ReadingSplit(parts, readings.toList(), allExplained)
@@ -515,7 +515,7 @@ object FuriganaCleanup {
 
     /**
      * Words annotatable in [text]: each maximal kanji run segmented into words.
-     * Runs that no ruby in [touched] overlaps are left whole, which avoids a
+     * Runs that no furigana in [touched] overlaps are left whole, which avoids a
      * dictionary lookup for regions that cannot be annotated anyway.
      */
     private suspend fun wordSpans(
@@ -553,34 +553,34 @@ object FuriganaCleanup {
     }
 
     /**
-     * Collapses [rubies] (one main line's worth) in place so boxes that abut or
+     * Collapses [furiganaBoxes] (one main line's worth) in place so boxes that abut or
      * overlap along the reading axis become a single box spanning both.
      *
      * The gap allowance is relative to the boxes themselves rather than a fixed
      * pixel count, because screen-resolution crops are arbitrarily larger than the
      * scan-resolution crops the demo was tuned on. Two boxes separated by less than
-     * half of the shorter one's extent read as one ruby run; anything wider is
+     * half of the shorter one's extent read as one furigana run; anything wider is
      * treated as two separate words' readings and left alone for the DP to split.
      *
      * [mainText]/[mainBox] are the annotated line and are used for one guard:
      * a merge only happens when the main-line characters *between* the two boxes
-     * are kanji. A ruby run continues over kanji; a kana character in between
+     * are kanji. A furigana run continues over kanji; a kana character in between
      * means these are two separate things, and merging them corrupts both. That
      * guard is what stops a spurious box over a trailing particle (a detected
      * `をよ` sitting next to a real reading) from being glued onto it.
      */
     private fun mergeContiguous(
-        rubies: MutableList<RubyBox>,
+        furiganaBoxes: MutableList<FuriganaBox>,
         vertical: Boolean,
         mainText: String,
         mainBox: OcrBox
     ) {
-        if (rubies.size < 2) return
-        rubies.sortBy { if (vertical) it.box.top else it.box.left }
+        if (furiganaBoxes.size < 2) return
+        furiganaBoxes.sortBy { if (vertical) it.box.top else it.box.left }
         var write = 0
-        for (read in 1 until rubies.size) {
-            val cur = rubies[read]
-            val prev = rubies[write]
+        for (read in 1 until furiganaBoxes.size) {
+            val cur = furiganaBoxes[read]
+            val prev = furiganaBoxes[write]
             val prevLen =
                 if (vertical) prev.box.bottom - prev.box.top else prev.box.right - prev.box.left
             val curLen =
@@ -599,10 +599,10 @@ object FuriganaCleanup {
                 prev.absorb(cur)
             } else {
                 write++
-                rubies[write] = cur
+                furiganaBoxes[write] = cur
             }
         }
-        while (rubies.size > write + 1) rubies.removeAt(rubies.size - 1)
+        while (furiganaBoxes.size > write + 1) furiganaBoxes.removeAt(furiganaBoxes.size - 1)
     }
 
     /** True when every main-line character between [from] and [to] is kanji. */
@@ -628,13 +628,13 @@ object FuriganaCleanup {
     }
 
     /**
-     * Kanji character indices of [mainText] that the ruby box [rubyBox] sits
+     * Kanji character indices of [mainText] that the furigana box [furiganaBox] sits
      * over.
      *
      * A character counts as covered when its centre lies inside the box, or
      * when the box takes a real bite out of the character's cell. The second
      * clause matters because the two boxes come from different detector
-     * passes and their edges do not line up: in `ocr_example_4` the ruby
+     * passes and their edges do not line up: in `ocr_example_4` the furigana
      * `かじょう` is shifted a few pixels low, and a pure centre test drops the
      * `過` it plainly covers (and then loses `ち` entirely, since its box lands
      * on the trailing ASCII dots). Anchoring on the box instead of guessing
@@ -643,7 +643,7 @@ object FuriganaCleanup {
     private fun coveredKanji(
         mainText: String,
         mainBox: OcrBox,
-        rubyBox: OcrBox,
+        furiganaBox: OcrBox,
         vertical: Boolean
     ): List<Int> {
         val n = mainText.length
@@ -652,8 +652,8 @@ object FuriganaCleanup {
         val a1 = if (vertical) mainBox.bottom.toFloat() else mainBox.right.toFloat()
         val length = a1 - a0
         if (length <= 0f) return emptyList()
-        val f0 = if (vertical) rubyBox.top.toFloat() else rubyBox.left.toFloat()
-        val f1 = if (vertical) rubyBox.bottom.toFloat() else rubyBox.right.toFloat()
+        val f0 = if (vertical) furiganaBox.top.toFloat() else furiganaBox.left.toFloat()
+        val f1 = if (vertical) furiganaBox.bottom.toFloat() else furiganaBox.right.toFloat()
         val pitch = length / n
         val idxs = ArrayList<Int>()
         for (i in 0 until n) {

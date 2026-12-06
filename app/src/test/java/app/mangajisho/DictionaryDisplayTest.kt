@@ -218,7 +218,7 @@ class DictionaryDisplayTest {
         assertTrue(html.contains("data-definition-count=\"1\""))
         assertTrue(html.contains("data-frequency-count=\"1\""))
         assertTrue(html.contains("data-pronunciation-count=\"1\""))
-        // Headword ruby + kanji links + reading container.
+        // Headword furigana + kanji links + reading container.
         assertTrue(html.contains("<ruby>"))
         assertTrue(html.contains("<rt>た</rt>") || html.contains("<rt>"))
         assertTrue(html.contains("class=\"headword-kanji-link\">食</a>"))

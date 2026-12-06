@@ -189,7 +189,7 @@ class AnkiCardStoreTest {
     }
 
     @Test
-    fun `stripHtml removes ruby readings and tags`() {
+    fun `stripHtml removes furigana readings and tags`() {
         assertEquals(
             "猫",
             AnkiCardStore.stripHtml("<ruby>猫<rt>ねこ</rt><rp>(</rp></ruby>")

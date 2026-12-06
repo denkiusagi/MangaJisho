@@ -224,20 +224,20 @@ class LensOcrEngine(
  *
  * **Lines, not paragraphs — the geometry is per line, and a paragraph can hold
  * both a word and its reading.** Verified live on `ocr_example_7.png`: Lens
- * returns one paragraph holding four lines, and the ruby is in there beside its
+ * returns one paragraph holding four lines, and the furigana is in there beside its
  * kanji:
  *
  * ```
- * line0 w=0.042 h=0.059   しず                 ruby for 静
- * line1 w=0.043 h=0.055   かえ                 ruby for 返
+ * line0 w=0.042 h=0.059   しず                 furigana for 静
+ * line1 w=0.043 h=0.055   かえ                 furigana for 返
  * line2 w=0.101 h=0.518   なんだか静まり返って   the main text
- * line3 w=0.053 h=0.249   べっせかい み          ruby for 別世界 / 見
+ * line3 w=0.053 h=0.249   べっせかい み          furigana for 別世界 / 見
  * ```
  *
  * Collapsing that paragraph into one box (which this function used to do) leaves
- * `しずかえなんだか静まり返ってべっせかい み` — ruby interleaved into the middle
+ * `しずかえなんだか静まり返ってべっせかい み` — furigana interleaved into the middle
  * of the sentence, with nothing for the furigana cleanup to separate. Keeping
- * one line per box is what makes ruby pairing possible at all.
+ * one line per box is what makes furigana pairing possible at all.
  *
  * The cost is the soft-wrap case: Lens joins a paragraph's lines with *no*
  * separator ([LensProto.fullText]), so two rows of one wrapped sentence now
@@ -256,7 +256,7 @@ class LensOcrEngine(
  * drive line-based OCR, and the caller falls back to whole-image text.
  *
  * [postprocess] is applied per line exactly as `Ppocrv6MangaOcrEngine` does, and
- * it is not optional: Lens emits a word separator *inside* ruby strings —
+ * it is not optional: Lens emits a word separator *inside* furigana strings —
  * `べっせかい み` for the readings of 別世界 and 見 — and the furigana cleanup's
  * dynamic program cannot divide a string containing a space (no dictionary
  * reading does), so the whole run collapsed onto the last word. The

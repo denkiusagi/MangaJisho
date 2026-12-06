@@ -70,7 +70,7 @@ interface OcrEngine {
  *
  * [Success.furigana] is the furigana-cleanup output when that ran. It is null
  * when detection is off, when the engine had no line geometry to work with, or
- * when the passage contained no ruby at all — in all three cases there is
+ * when the passage contained no furigana at all — in all three cases there is
  * nothing to show/hide, and a host must not offer the toggle.
  */
 sealed interface OcrResult {

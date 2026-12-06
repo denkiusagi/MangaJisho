@@ -4,9 +4,9 @@ import app.mangajisho.ocr.FuriganaDictionary
 
 /**
  * [FuriganaDictionary] backed by the imported Yomitan dictionaries. Used by the
- * post-OCR furigana cleanup to split one merged ruby reading across the words of
+ * post-OCR furigana cleanup to split one merged furigana reading across the words of
  * a run of kanji (e.g. `ぜんこうちょうれい` → 全校 + 朝礼); the reading itself
- * always comes from the OCR'd ruby, never from here.
+ * always comes from the OCR'd furigana, never from here.
  *
  * Both lookups run once per distinct word/run and are memoised: furigana
  * cleanup asks for the same words repeatedly (a common kanji appears in every

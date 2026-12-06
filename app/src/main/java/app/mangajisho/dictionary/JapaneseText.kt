@@ -4,7 +4,7 @@ package app.mangajisho.dictionary
  * Port of Yomitan's `ext/js/language/ja/japanese.js` kana/furigana/mora helpers
  * (plus the language guess from `ext/js/language/text-utilities.js`).
  *
- * Used to render headwords with furigana (ruby) and pitch accents exactly the
+ * Used to render headwords with furigana and pitch accents exactly the
  * way Yomitan's display-generator does.
  */
 object JapaneseText {

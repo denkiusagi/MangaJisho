@@ -310,7 +310,7 @@ object LensProto {
      * — `writing_direction = TOP_TO_BOTTOM` with rotation ~0.000), so the
      * un-rotated extent is what we want. The segmentation polygon
      * (`Geometry.segmentation_polygon`) is not parsed; its bounding box is a
-     * superset of the line box and would only blur ruby/main separation.
+     * superset of the line box and would only blur furigana/main separation.
      */
     private fun parseGeometry(geometry: List<ProtoField>): LensBox? {
         val box = geometry.firstOrNull { it.number == F_GEOMETRY_BOUNDING_BOX }?.messageFields()
@@ -349,7 +349,7 @@ object LensProto {
 
     /**
  * One word of a line. Word-level geometry (`Word.geometry`, field 4) is on the
- * wire but deliberately not parsed: furigana cleanup classifies ruby against
+ * wire but deliberately not parsed: furigana cleanup classifies furigana against
  * main text by comparing *line* boxes, so a box per word would be an extra parse
  * on every response for nothing.
  */

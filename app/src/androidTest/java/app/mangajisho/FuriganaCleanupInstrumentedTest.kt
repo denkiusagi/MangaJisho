@@ -16,11 +16,11 @@ import org.junit.runner.RunWith
 /**
  * End-to-end furigana test on the bundled reference images: the real
  * PP-OCRv6 Manga engine detects the lines, then [FuriganaCleanup] re-associates
- * the ruby. A fake dictionary supplies the word segmentation/readings (the
+ * the furigana. A fake dictionary supplies the word segmentation/readings (the
  * device's imported dictionaries are not available to instrumentation tests).
  *
  * Assertions are on the reliably-detected words, not full-string equality, since
- * the models miss a few very small ruby lines (see the analysis in the repo
+ * the models miss a few very small furigana lines (see the analysis in the repo
  * notes); this test guards the pipeline wiring and the common cases.
  */
 @RunWith(AndroidJUnit4::class)
@@ -38,7 +38,7 @@ class FuriganaCleanupInstrumentedTest {
      * Stands in for a dictionary that has no entry for the run: the real
      * [app.mangajisho.dictionary.DictionaryFuriganaDictionary] emits
      * one character per word on a lookup miss, so every boundary here is a
-     * single kanji. Placement must still follow the ruby box geometry.
+     * single kanji. Placement must still follow the furigana box geometry.
      */
     private class PerCharDict : FuriganaDictionary {
         override suspend fun segmentKanjiRun(run: String): List<String> = run.map { it.toString() }
@@ -121,7 +121,7 @@ class FuriganaCleanupInstrumentedTest {
             expect("ocr_example_4.png", "心拍(しんぱく)")
             expect("ocr_example_4.png", "呼吸(こきゅう)")
             expect("ocr_example_4.png", "正常(せいじょう)")
-            // 度過剰値: the ruby arrives as two stacked boxes and only comes out
+            // 度過剰値: the furigana arrives as two stacked boxes and only comes out
             // right once they are re-joined and split by the dictionary.
             expect("ocr_example_4.png", "度過剰(かじょう)値(ち)")
             expect("ocr_example_5.png", "四皇(よんこう)")
@@ -137,7 +137,7 @@ class FuriganaCleanupInstrumentedTest {
      * mode (one character per word). This is what a user with no dictionaries —
      * or with a word their dictionaries lack — gets, and it used to render
      * `人(ひとまえ)前では` because the reading was attached to the first covered
-     * "word" instead of after the last kanji the ruby box covers.
+     * "word" instead of after the last kanji the furigana box covers.
      */
     @Test
     fun unresolvedWordsStillPlaceTheReadingAfterTheWholeRun() = runBlocking {

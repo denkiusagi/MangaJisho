@@ -391,7 +391,7 @@ class AnkiCardStore(
         private val RT_TAG = Regex("<rt>[^<]*</rt>", RegexOption.IGNORE_CASE)
         private val ANY_TAG = Regex("<[^>]+>")
 
-        /** Flattens a rendered field value (ruby/HTML) to plain text. */
+        /** Flattens a rendered field value (furigana/HTML) to plain text. */
         fun stripHtml(html: String): String = html
             .replace(RP_TAG, "")
             .replace(RT_TAG, "")

@@ -182,7 +182,7 @@ object DuplicateCardPageBuilder {
 
     /**
      * Field values are stored HTML, so anything with a tag is rendered as
-     * (sanitized) markup — that is what makes ruby, tables and inline styles
+     * (sanitized) markup — that is what makes furigana, tables and inline styles
      * survive. A value with no tag at all is plain text and is escaped, so a
      * word containing `<` can't break the page.
      */
