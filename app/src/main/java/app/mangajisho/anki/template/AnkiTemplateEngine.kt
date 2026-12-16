@@ -119,7 +119,7 @@ class AnkiTemplateEngine {
                 "{$marker-render-error}"
             }
         }
-        return removeJapaneseIntercharacterWhitespace(rendered)
+        return cleanAnkiFieldValue(rendered)
     }
 
     /**
@@ -533,16 +533,7 @@ class AnkiTemplateEngine {
 
     private fun furiganaPlain(args: List<Any?>): Any {
         val (expression, reading) = furiganaArgs(args)
-        var result = ""
-        JapaneseText.distributeFurigana(expression, reading).forEach { seg ->
-            if (seg.reading.isNotEmpty()) {
-                if (result.isNotEmpty()) result += " "
-                result += "${seg.text}[${seg.reading}]"
-            } else {
-                result += seg.text
-            }
-        }
-        return result
+        return formatFuriganaPlain(JapaneseText.distributeFurigana(expression, reading))
     }
 
     /**

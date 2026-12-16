@@ -177,7 +177,10 @@ class SentenceFuriganaTest {
         assertTrue(html.contains("<ruby>食<rt>た</rt></ruby>"))
         val plain = engine.renderField("{sentence-furigana-plain}", source, build, errors)
         assertTrue(errors.isEmpty())
-        assertEquals("ご飯[はん]を食[た]べる", plain)
+        // Boundary spaces must survive the field cleanup: Anki's {{furigana:}}
+        // filter takes everything before '[' as the ruby base, so gluing
+        // "ご飯[はん]" would render the reading over the whole "ご飯".
+        assertEquals("ご 飯[はん]を 食[た]べる", plain)
     }
 
     @Test

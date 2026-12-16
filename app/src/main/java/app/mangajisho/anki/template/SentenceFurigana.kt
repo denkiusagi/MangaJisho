@@ -139,23 +139,21 @@ fun renderSentenceFuriganaHtml(
     }
 }
 
-/** Port of Yomitan's `createFuriganaPlain` (`text[reading]`, single trim). */
+/**
+ * Port of Yomitan's `createFuriganaPlain` (`text[reading]`) — the segment
+ * stream is joined by the shared [formatFuriganaPlain] so `{sentence-furigana-plain}`
+ * and `{furigana-plain}` render identically, with the space boundaries Anki's
+ * `{{furigana:}}` filter needs to keep ruby bases free of preceding kana.
+ */
 fun renderSentenceFuriganaPlain(
     tokens: List<SentenceToken>,
     readingMode: String?,
     overrideTerm: String,
     overrideReading: String
-): String = buildString {
-    tokens.forEach { token ->
-        tokenSegments(token, readingMode, overrideTerm, overrideReading).forEach { seg ->
-            if (seg.reading.isNotEmpty()) {
-                append(" ").append(seg.text).append("[").append(seg.reading).append("]")
-            } else {
-                append(seg.text)
-            }
-        }
-    }
-}.trimStart()
+): String {
+    val segments = tokens.flatMap { tokenSegments(it, readingMode, overrideTerm, overrideReading) }
+    return formatFuriganaPlain(segments)
+}
 
 /**
  * Builds the `media.textFurigana` entries the engine's `hasMedia`/`getMedia`
