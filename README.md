@@ -97,6 +97,12 @@ To build a smaller APK that downloads models from within the app instead:
 
 The download-only APK is about 136.5 MB. Release builds always exclude the model weights. APKs are written under `app/build/outputs/apk/`.
 
+Release builds produce two ABI-split assets:
+- `app-arm64-v8a-release.apk` — arm64 phones (smaller)
+- `app-universal-release.apk` — arm64 phones and x86_64 emulators
+
+Upload both to GitHub Releases. Debug builds keep a single universal `app-debug.apk`.
+
 Debug builds use the separate application ID `app.mangajisho.dev` and appear as
 **MJ-Dev**, so they can be installed alongside the release app
 (`app.mangajisho`). App data, accessibility-service state, and permissions are
@@ -152,6 +158,16 @@ Run the local JVM unit tests with:
 ### Versioning
 
 Release versions use Git tags in the form `vMAJOR.MINOR.PATCH` (for example, `v0.4.2`). Gradle derives the app version from the nearest reachable version tag. Development builds include the branch name and short commit hash; before the first version tag, the base version is `v0.0.0`. CI builds should fetch full Git history and tags (`fetch-depth: 0`) so version derivation works consistently.
+
+### Releases and in-app updates
+
+Release builds check the repository's GitHub Releases (`denkiusagi/MangaJisho` by default) on app start and offer to download and install a newer version. The release process must:
+
+1. Add a `## MAJOR.MINOR.PATCH` section for the new version to `CHANGELOG.md` before tagging. The app reads release notes from `CHANGELOG.md` at the latest release tag (the GitHub release body is only a fallback).
+2. Create the tag on the tip of `master`, so the commit-count `versionCode` keeps increasing. Android refuses to install an APK with a lower `versionCode` than the installed app.
+3. Attach both release-signed APKs to the GitHub release, keeping the names `MangaJisho-v<version>-arm64-v8a.apk` and `MangaJisho-v<version>-universal.apk`. The installer requires the same signing key as the installed app.
+
+Development builds (`app.mangajisho.dev`) never check for or install updates; their About screen still shows the release history. To test the updater end to end against a scratch GitHub repository, build a release variant with `-PmjUpdateRepo=<owner>/<repo>` (signed with the same release key as the installed test build).
 
 ## License and acknowledgements
 

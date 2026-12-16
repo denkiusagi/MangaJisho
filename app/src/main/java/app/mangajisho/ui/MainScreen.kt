@@ -1,5 +1,7 @@
 package app.mangajisho.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
@@ -59,6 +61,8 @@ import app.mangajisho.ui.ocr.OcrScreen
 import app.mangajisho.ui.search.SearchScreen
 import app.mangajisho.ui.settings.SETTINGS_DICTIONARIES_CATEGORY
 import app.mangajisho.ui.settings.SettingsScreen
+import app.mangajisho.ui.update.UpdatePromptScreen
+import app.mangajisho.ui.update.WhatsNewDialog
 
 enum class MainTab(
     val label: String,
@@ -79,6 +83,10 @@ fun MainScreen() {
         (context.applicationContext as MangaJishoApp).appearanceManager
     }
     val appearance by appearanceManager.state.collectAsState()
+    val updateManager = remember {
+        (context.applicationContext as MangaJishoApp).updateManager
+    }
+    val updateState by updateManager.state.collectAsState()
 
     // One-shot deep link: the Search tab's empty state sends the user to
     // Settings → Dictionaries. SettingsScreen consumes the pending category
@@ -193,6 +201,35 @@ fun MainScreen() {
             }
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) { tabHost() }
         }
+    }
+
+    updateState.prompt?.let { prompt ->
+        UpdatePromptScreen(
+            prompt = prompt,
+            phase = updateState.phase,
+            installError = updateState.installError,
+            onUpdate = { updateManager.onUpdateConfirmed() },
+            onDismiss = { updateManager.dismissPrompt() },
+            onSkip = { updateManager.skipPromptVersion() },
+            onCancelDownload = { updateManager.cancelDownload() },
+            onOpenPermissionSettings = { updateManager.openInstallPermissionSettings() },
+            onCancelPermission = { updateManager.cancelPermissionRequest() },
+            onOpenRelease = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(prompt.releaseUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        )
+    }
+    updateState.whatsNew?.let { entries ->
+        WhatsNewDialog(
+            entries = entries,
+            installedVersion = updateState.installedVersion?.tag,
+            onDismiss = { updateManager.dismissWhatsNew() }
+        )
     }
 }
 

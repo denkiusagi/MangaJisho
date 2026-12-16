@@ -17,7 +17,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         intent?.removeExtra(EXTRA_OPEN_CAMERA_OCR)
-        val appearanceManager = (application as MangaJishoApp).appearanceManager
+        val app = application as MangaJishoApp
+        val appearanceManager = app.appearanceManager
+        app.updateManager.onAppStart()
         setContent {
             val appearance by appearanceManager.state.collectAsState()
             MangaJishoTheme(
@@ -40,6 +42,11 @@ class MainActivity : ComponentActivity() {
         // MainScreen and notify a warm one); the extra is consumed so an
         // activity recreation never re-runs its handling.
         intent.removeExtra(EXTRA_OPEN_CAMERA_OCR)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as MangaJishoApp).updateManager.onResume()
     }
 
     override fun onStop() {

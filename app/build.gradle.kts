@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration
+import com.android.build.api.variant.VariantOutputConfiguration
 import java.util.Properties
 
 plugins {
@@ -16,6 +18,14 @@ plugins {
 // The release build type always unbundles them, so a shipping APK can never
 // accidentally carry 251 MB of weights.
 val bundleModels = providers.gradleProperty("mjBundleModels").orNull?.toBoolean() ?: true
+
+// GitHub repository the in-app updater reads releases from. Override with
+// -PmjUpdateRepo=<owner>/<repo> (used for testing against a scratch feed).
+val updateRepo = providers.gradleProperty("mjUpdateRepo").orNull?.also {
+    require(Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").matches(it)) {
+        "mjUpdateRepo must look like <owner>/<repo>, got: $it"
+    }
+} ?: "denkiusagi/MangaJisho"
 
 // Large model weights are deliberately not stored in Git. This task fills the asset
 // directory from the pinned catalogue in `gradle/ocr-models.json`; existing
@@ -159,11 +169,25 @@ android {
         // Read by ModelRepository to decide whether a missing model can be
         // satisfied from assets (bundled dev build) or must be downloaded.
         buildConfigField("boolean", "MJ_BUNDLED_MODELS", bundleModels.toString())
+        buildConfigField("String", "MJ_UPDATE_REPO", "\"$updateRepo\"")
 
         // libonnxruntime.so is large per ABI; arm64 covers all modern phones and
         // x86_64 covers the emulator. Revisit if 32-bit support is ever needed.
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    // Release publishes an arm64-only APK for phones plus a universal APK that
+    // also runs on x86_64 emulators. Debug keeps a single universal
+    // `app-debug.apk` (its split outputs are disabled below) so the existing
+    // install/smoke-test workflow is unchanged.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -219,6 +243,27 @@ android {
     }
 }
 
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            if (variant.name == "debug") {
+                // Keep the old single universal debug APK path/semantics.
+                if (output.outputType == VariantOutputConfiguration.OutputType.UNIVERSAL) {
+                    output.outputFileName.set("app-debug.apk")
+                } else {
+                    output.enabled.set(false)
+                }
+            } else if (abi == "x86_64") {
+                // Release assets are arm64 + universal only.
+                output.enabled.set(false)
+            }
+        }
+    }
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.animation)
@@ -251,6 +296,7 @@ dependencies {
     implementation(libs.colorpicker.compose)
     // Parse and sanitize imported Anki field HTML before rendering it in a WebView.
     implementation(libs.jsoup)
+    implementation(libs.commonmark)
     // Camera still capture (OCR tab): photograph a page, OCR the blocks.
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

@@ -10,6 +10,7 @@ import app.mangajisho.ocr.OcrEngineManager
 import app.mangajisho.ocr.models.ModelRepository
 import app.mangajisho.source.SourceManager
 import app.mangajisho.ui.theme.AppearanceManager
+import app.mangajisho.update.UpdateManager
 import java.io.File
 
 class MangaJishoApp : Application() {
@@ -63,6 +64,8 @@ class MangaJishoApp : Application() {
             prefs = getSharedPreferences(SourceManager.PREFS_NAME, MODE_PRIVATE)
         )
     }
+
+    val updateManager: UpdateManager by lazy { UpdateManager.create(this) }
 
     override fun onCreate() {
         super.onCreate()
