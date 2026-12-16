@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -203,7 +205,9 @@ class DbTextDetector(
                     bitmap.width, bitmap.height, config.maxSide, config.sizeMultiple
                 )
             }
+            currentCoroutineContext().ensureActive()
             val boxes = runInference(bitmap, rw, rh)
+            currentCoroutineContext().ensureActive()
             val sx = bitmap.width.toFloat() / rw
             val sy = bitmap.height.toFloat() / rh
             boxes.map { b ->

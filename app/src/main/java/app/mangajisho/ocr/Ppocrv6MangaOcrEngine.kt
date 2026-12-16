@@ -11,7 +11,10 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -153,8 +156,13 @@ class Ppocrv6MangaOcrEngine(
             val env = OrtEnvironment.getEnvironment()
             val lines = ArrayList<OcrLine>(boxes.size)
             for (box in boxes) {
-                val text = runCatching { recognizeLine(env, image, box) }.getOrElse {
-                    Log.w(TAG, "Line recognition failed at $box", it)
+                currentCoroutineContext().ensureActive()
+                val text = try {
+                    recognizeLine(env, image, box)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Line recognition failed at $box", e)
                     null
                 }
                 if (!text.isNullOrBlank()) {

@@ -6,7 +6,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import app.mangajisho.net.BoundedStreams
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -77,6 +80,7 @@ class LensOcrEngine(
         // it is NetworkOnMainThreadException/ANR on the fallback path.
         val cached = fallbackLayout.getAndSet(null)
         val paragraphs = cached ?: requestLayout(image).first
+        currentCoroutineContext().ensureActive()
         postprocessor.postprocess(LensProto.fullText(paragraphs))
     }
 
@@ -91,6 +95,7 @@ class LensOcrEngine(
     override suspend fun recognizeLines(image: Bitmap): List<OcrLine>? = withContext(Dispatchers.IO) {
         require(!image.isRecycled) { "Input bitmap is recycled" }
         val (paragraphs, sentWidth, sentHeight) = requestLayout(image)
+        currentCoroutineContext().ensureActive()
         verticalWriting = lensIsVertical(paragraphs)
         val lines = lensLines(
             paragraphs, image.width, image.height, sentWidth, sentHeight,
@@ -161,8 +166,10 @@ class LensOcrEngine(
     }
 
     private suspend fun postLens(payload: ByteArray): ByteArray {
+        val context = currentCoroutineContext()
         var lastError: IOException? = null
         repeat(MAX_ATTEMPTS) { attempt ->
+            context.ensureActive()
             var connection: HttpURLConnection? = null
             var status = -1
             try {
@@ -176,24 +183,37 @@ class LensOcrEngine(
                     setRequestProperty("X-Goog-Api-Key", LensProto.API_KEY)
                     setRequestProperty("User-Agent", "MangaJisho/1.0 (Android)")
                 }
-                connection.outputStream.use { it.write(payload) }
-                status = connection.responseCode
-                if (status == HttpURLConnection.HTTP_OK) {
-                    return connection.inputStream.use {
-                        BoundedStreams.readBytes(it, MAX_RESPONSE_BYTES, connection.contentLengthLong)
-                    }
+                // A blocking HTTP read is not cancellable by itself. Disconnect
+                // the connection as soon as the job is cancelled so a cancelled
+                // or timed-out Lens lookup unblocks immediately instead of
+                // holding the request slot for the full read timeout.
+                val cancelHandle = context[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) runCatching { connection?.disconnect() }
                 }
-                val detail = runCatching {
-                    connection.errorStream?.use {
-                        BoundedStreams.readText(it, MAX_ERROR_BYTES, connection.contentLengthLong)
+                try {
+                    connection.outputStream.use { it.write(payload) }
+                    status = connection.responseCode
+                    context.ensureActive()
+                    if (status == HttpURLConnection.HTTP_OK) {
+                        return connection.inputStream.use {
+                            BoundedStreams.readBytes(it, MAX_RESPONSE_BYTES, connection.contentLengthLong)
+                        }
                     }
-                }.getOrNull()
-                lastError = IOException(
-                    "Google Lens request failed (HTTP $status)${detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}"
-                )
-                // 4xx (other than rate-limit 429) is terminal; anything else retries.
-                if (status != 429 && status !in 500..599) throw lastError as IOException
+                    val detail = runCatching {
+                        connection.errorStream?.use {
+                            BoundedStreams.readText(it, MAX_ERROR_BYTES, connection.contentLengthLong)
+                        }
+                    }.getOrNull()
+                    lastError = IOException(
+                        "Google Lens request failed (HTTP $status)${detail?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}"
+                    )
+                    // 4xx (other than rate-limit 429) is terminal; anything else retries.
+                    if (status != 429 && status !in 500..599) throw lastError as IOException
+                } finally {
+                    cancelHandle?.dispose()
+                }
             } catch (e: IOException) {
+                context.ensureActive()
                 lastError = e
                 if (status != -1 && status != 429 && status !in 500..599) throw e
             } finally {

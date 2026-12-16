@@ -13,11 +13,15 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import app.mangajisho.ocr.models.ModelCatalogue
 import app.mangajisho.ocr.models.ModelsMissingException
 import app.mangajisho.ocr.models.ModelRepository
@@ -384,15 +389,89 @@ class OcrEngineManager(
     fun furiganaBrackets(): FuriganaBrackets =
         FuriganaBrackets.fromId(prefs.getString(KEY_FURIGANA_BRACKETS, null))
 
+    /**
+     * Runs recognition requests one at a time on a dedicated scope, with a hard
+     * timeout and "latest request wins" semantics.
+     *
+     * A blocking inference call cannot be interrupted safely from the outside,
+     * so the work runs in [recognitionScope] and [recognizeText] only awaits its
+     * result with a timeout. That guarantees the caller resumes after
+     * [OCR_REQUEST_TIMEOUT_MS] even if the engine is still processing; the worker
+     * is cancelled as best it can be (engines check for cancellation between
+     * decode steps).
+     *
+     * A new request supersedes and cancels any previous one before starting, so
+     * a slow lookup can never leave a newer lookup queued behind it.
+     */
+    private val recognitionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val recognitionRequestLock = Any()
+    private var activeRecognitionRequest: RecognitionRequest? = null
+
+    private class RecognitionRequest {
+        val result = CompletableDeferred<OcrResult>()
+        var job: Job? = null
+    }
+
+    private fun cancelRecognitionRequest(request: RecognitionRequest) {
+        synchronized(recognitionRequestLock) {
+            if (activeRecognitionRequest === request) activeRecognitionRequest = null
+        }
+        request.job?.cancel()
+        if (!request.result.isCompleted) {
+            request.result.cancel(CancellationException("OCR request cancelled"))
+        }
+    }
+
     suspend fun recognizeText(image: Bitmap): OcrResult {
-        // Hold [modelLock] so an idle unload can never close a session under an
-        // in-flight recognition (and a recognition can never start mid-unload).
+        val request = RecognitionRequest()
+        var previous: RecognitionRequest? = null
+        synchronized(recognitionRequestLock) {
+            previous = activeRecognitionRequest
+            activeRecognitionRequest = request
+            val job = recognitionScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val result = try {
+                        // Hold [modelLock] so an idle unload can never close a
+                        // session under an in-flight recognition (and a
+                        // recognition can never start mid-unload).
+                        modelLock.withLock { recognizeTextLocked(image) }
+                    } finally {
+                        // Re-arm from completion: a model that just loaded gets
+                        // its full idle window, and an already-loaded one rests
+                        // its timer.
+                        scheduleIdleUnload()
+                    }
+                    request.result.complete(result)
+                } catch (e: CancellationException) {
+                    request.result.cancel(e)
+                    throw e
+                } catch (e: Throwable) {
+                    request.result.completeExceptionally(e)
+                } finally {
+                    synchronized(recognitionRequestLock) {
+                        if (activeRecognitionRequest === request) {
+                            activeRecognitionRequest = null
+                        }
+                    }
+                }
+            }
+            request.job = job
+        }
+        previous?.let(::cancelRecognitionRequest)
+        request.job?.start()
+
         return try {
-            modelLock.withLock { recognizeTextLocked(image) }
-        } finally {
-            // Re-arm from completion: a model that just loaded gets its full idle
-            // window, and an already-loaded one rests its timer.
-            scheduleIdleUnload()
+            val result = withTimeoutOrNull(OCR_REQUEST_TIMEOUT_MS) {
+                request.result.await()
+            }
+            if (result == null) {
+                cancelRecognitionRequest(request)
+                throw OcrTimeoutException(OCR_REQUEST_TIMEOUT_MS)
+            }
+            result
+        } catch (e: CancellationException) {
+            cancelRecognitionRequest(request)
+            throw e
         }
     }
 
@@ -544,6 +623,7 @@ class OcrEngineManager(
         val debugCrops = prefs.getBoolean(KEY_DEBUG_DETECTION_CROPS, false)
         val lines = ArrayList<OcrLine>(boxes.size)
         for (rect in boxes) {
+            currentCoroutineContext().ensureActive()
             // Bitmap decode/crop is CPU work; the OCR host lets this run on a
             // Main-scoped coroutine for the popup path.
             val crop = withContext(Dispatchers.Default) { cropLine(image, rect) }
@@ -558,6 +638,9 @@ class OcrEngineManager(
             }
             val text = try {
                 engine.recognizeText(crop)
+            } catch (e: CancellationException) {
+                crop.recycle()
+                throw e
             } catch (e: ModelsMissingException) {
                 // Actionable, so re-throw it: swallowing it here failed *every*
                 // line and reported "No text detected", which looks exactly like
@@ -608,6 +691,9 @@ class OcrEngineManager(
     companion object {
         private const val TAG = "OcrEngineManager"
         private const val LINE_PADDING = 4
+
+        /** Hard timeout for any single OCR request, regardless of engine state. */
+        const val OCR_REQUEST_TIMEOUT_MS = 30_000L
 
         const val PREFS_NAME = "mangajisho_prefs"
         const val KEY_OCR_ENGINE = "ocr_engine"
@@ -665,6 +751,11 @@ const val ENGINE_HAYAI = "hayai"
         const val ENGINE_LENS = "lens"
     }
 }
+
+/** Thrown when an OCR request exceeds [OcrEngineManager.OCR_REQUEST_TIMEOUT_MS]. */
+class OcrTimeoutException(val timeoutMs: Long) : Exception(
+    "OCR timed out after ${timeoutMs / 1000} seconds"
+)
 
 /** Resolves the stored detector toggle; a missing toggle keeps detection on. */
 internal fun resolveDetectorId(enabled: Boolean?, selected: String?): String {

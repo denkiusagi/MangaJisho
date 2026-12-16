@@ -50,8 +50,10 @@ import app.mangajisho.dictionary.ResultPageBuilder
 import app.mangajisho.ocr.FuriganaCleanup
 import app.mangajisho.ocr.FuriganaSentence
 import app.mangajisho.ocr.OcrBox
+import app.mangajisho.ocr.OcrEngineManager
 import app.mangajisho.ocr.OcrLine
 import app.mangajisho.ocr.OcrResult
+import app.mangajisho.ocr.OcrTimeoutException
 import app.mangajisho.ocr.SentenceSplitter
 import app.mangajisho.ocr.CameraOcrBridge
 import app.mangajisho.MainActivity
@@ -70,16 +72,20 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class SideTabAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
@@ -212,6 +218,13 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     private var sideTabVisibleBeforeCapture = false
     private var pendingRect: Rect? = null
+    /**
+     * In-flight overlay OCR request. A new request cancels this job (and bumps
+     * [ocrLookupGeneration]) so the latest selection always wins; stale jobs
+     * must not clear the new request's [pendingRect] or touch its overlays.
+     */
+    private var ocrLookupJob: Job? = null
+    private var ocrLookupGeneration = 0
     /**
      * In-flight Anki screenshot flow (popup add with the screenshot prompt):
      * the entry/format being added plus the background audio download started
@@ -632,7 +645,7 @@ class SideTabAccessibilityService : AccessibilityService() {
      * back in the mode the live session expects.
      */
     fun hideSideTabForInAppCapture() {
-        sideTabVisibleBeforeCapture = sideTabView != null
+        sideTabVisibleBeforeCapture = sideTabVisibleBeforeCapture || sideTabView != null
         removeSideTab()
     }
 
@@ -650,6 +663,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         } else if (sideTabVisibleBeforeCapture) {
             showSideTab()
         }
+        sideTabVisibleBeforeCapture = false
     }
 
     /**
@@ -884,148 +898,172 @@ class SideTabAccessibilityService : AccessibilityService() {
      * up in the dictionaries and show the result in the floating popup.
      */
     private fun runOcrLookup(rect: Rect) {
-        if (pendingRect != null || pendingAnkiScreenshot != null) return
-        pendingRect = Rect(rect)
+        if (pendingAnkiScreenshot != null) return
+        // A newer request supersedes the previous one. Cancelling it (instead
+        // of ignoring the new request while pendingRect is set) is what keeps
+        // the confirm button working after a slow or hung lookup.
+        ocrLookupJob?.cancel()
+        val token = ++ocrLookupGeneration
+        val anchor = Rect(rect)
+        pendingRect = anchor
         dismissSelectionOverlay()
         hideForCapture()
 
-        ocrScope.launch {
-            // Detection is more than a passive read: its reveal/restore
-            // choreography injects taps into the *foreground app*. Every early
-            // exit below (capture failure, empty detection, OCR failure) must
-            // take the `finally` (cancel) with it, not just clear `pendingRect`:
-            // a returned-early body leaves the coroutine running its taps while
-            // the user starts the next lookup over a reader that is being
-            // toggled behind their back.
+        lateinit var job: Job
+        job = ocrScope.launch(start = CoroutineStart.LAZY) {
             var source: Deferred<*>? = null
+            var frame: Bitmap? = null
+            var crop: Bitmap? = null
             try {
-                val frame = captureScreenFrame()
-                restoreSideTab()
-                if (frame == null) {
-                    toast("Could not capture the screen")
-                    return@launch
-                }
+                // Hard deadline for the whole OCR request. The engine manager
+                // also times the recognition call itself (for camera OCR and
+                // for engines that block off this dispatcher); this covers
+                // capture and source detection too.
+                val completion = withTimeoutOrNull(OcrEngineManager.OCR_REQUEST_TIMEOUT_MS) {
+                    frame = captureScreenFrame()
+                    if (!isActiveOcrRequest(token)) return@withTimeoutOrNull
+                    restoreSideTab()
+                    val capturedFrame = frame
+                    if (capturedFrame == null) {
+                        toast("Could not capture the screen")
+                        return@withTimeoutOrNull
+                    }
 
-                val anchor = pendingRect
-                val crop = anchor?.let { cropToRect(frame, selectionToFrameRect(it)) }
-                if (crop == null) {
-                    frame.recycle()
-                    toast("Invalid selection")
-                    return@launch
-                }
+                    val region = cropToRect(capturedFrame, selectionToFrameRect(anchor))
+                    crop = region
 
-                // Source detection runs alongside OCR rather than before it:
-                // the frame is already captured, so the click an integration may
-                // make to reveal its chrome cannot affect the crop, and the two
-                // costs overlap instead of adding up.
-                source = async { detectSource() }
+                    // Source detection runs alongside OCR rather than before it:
+                    // the frame is already captured, so the click an integration
+                    // may make to reveal its chrome cannot affect the crop, and
+                    // the two costs overlap instead of adding up.
+                    source = async { detectSource() }
 
-                // `runCatching` cannot express "this cancellation is not an
-                // OCR failure": it reported a user leaving the screen as a
-                // toast. Re-throw it; real failures keep the same handling.
-                val rawResult = try {
-                    app.ocrEngineManager.recognizeText(crop)
-                } catch (e: CancellationException) {
-                    frame.recycle()
-                    crop.recycle()
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "OCR failed", e)
-                    frame.recycle()
-                    crop.recycle()
-                    // A missing model is a setup step, not a crash: point the
-                    // user at the download screen instead of a stack trace.
-                    val missing = e as? ModelsMissingException
-                    toast(
-                        if (missing != null) {
-                            "Download the ${missing.packTitle} model " +
-                                "(${ModelRepository.formatBytes(missing.sizeBytes)}) " +
-                                "in Settings → OCR"
-                        } else {
-                            "OCR failed: ${e.message ?: "unknown error"}"
+                    // `runCatching` cannot express "this cancellation is not an
+                    // OCR failure": it reported a user leaving the screen as a
+                    // toast. Re-throw it; real failures keep the same handling.
+                    val rawResult = try {
+                        app.ocrEngineManager.recognizeText(region)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "OCR failed", e)
+                        if (isActiveOcrRequest(token)) {
+                            // A missing model is a setup step, not a crash: point
+                            // the user at the download screen instead of a stack
+                            // trace.
+                            val missing = e as? ModelsMissingException
+                            toast(
+                                when {
+                                    e is OcrTimeoutException -> "OCR timed out"
+                                    missing != null ->
+                                        "Download the ${missing.packTitle} model " +
+                                            "(${ModelRepository.formatBytes(missing.sizeBytes)}) " +
+                                            "in Settings → OCR"
+                                    else -> "OCR failed: ${e.message ?: "unknown error"}"
+                                }
+                            )
                         }
-                    )
-                    return@launch
-                }
-                frame.recycle()
-                crop.recycle()
-
-                val result = when (rawResult) {
-                    is OcrResult.DetectionEmpty -> {
-                        toast("No text detected in the selection")
-                        return@launch
+                        return@withTimeoutOrNull
                     }
-                    is OcrResult.EngineEmpty -> {
-                        toast("${rawResult.engineName} found no text")
-                        return@launch
+                    if (!isActiveOcrRequest(token)) return@withTimeoutOrNull
+
+                    val result = when (rawResult) {
+                        is OcrResult.DetectionEmpty -> {
+                            toast("No text detected in the selection")
+                            return@withTimeoutOrNull
+                        }
+                        is OcrResult.EngineEmpty -> {
+                            toast("${rawResult.engineName} found no text")
+                            return@withTimeoutOrNull
+                        }
+                        is OcrResult.Success -> rawResult
                     }
-                    is OcrResult.Success -> rawResult
-                }
-                // The recognized text is the user's content: keep it out of
-                // logcat outside debug builds, where other processes can read it.
-                if (BuildConfig.DEBUG) Log.i(TAG, "OCR result: ${result.text}")
+                    // The recognized text is the user's content: keep it out of
+                    // logcat outside debug builds, where other processes can read it.
+                    if (BuildConfig.DEBUG) Log.i(TAG, "OCR result: ${result.text}")
 
-                // The read unit is one block (balloon): a selection spanning
-                // several opens on the first in reading order, the others are
-                // reachable through the image stage (camera flow). Without
-                // block geometry (detection off, whole-image engine) the whole
-                // passage stays the one unit, as before.
-                val block = result.blocks.firstOrNull()
-                val sentence = block?.let { it.furigana ?: FuriganaSentence.plain(it.text) }
-                    ?: (result.furigana ?: FuriganaSentence.plain(result.text))
-                popupBlockText = block?.plainText ?: result.text
+                    // The read unit is one block (balloon): a selection spanning
+                    // several opens on the first in reading order, the others are
+                    // reachable through the image stage (camera flow). Without
+                    // block geometry (detection off, whole-image engine) the whole
+                    // passage stays the one unit, as before.
+                    val block = result.blocks.firstOrNull()
+                    val sentence = block?.let { it.furigana ?: FuriganaSentence.plain(it.text) }
+                        ?: (result.furigana ?: FuriganaSentence.plain(result.text))
+                    popupBlockText = block?.plainText ?: result.text
 
-                // Start the lookup at the first character that can begin a word:
-                // hoshidicts only matches prefixes of the string it is given, so
-                // leading punctuation/quotes would otherwise block every match.
-                // The dictionary always sees the bare main text (the readings are
-                // annotation for the eye, never part of a query); the highlight
-                // lives in plain-text coordinates and the popup maps it onto
-                // whichever form is displayed. Both the lookup and the Anki
-                // `{sentence}` data are scoped to the sentence containing the
-                // anchor — the popup reads one sentence at a time.
-                val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
-                val sentences = SentenceSplitter.split(sentence.plain)
-                val sentenceIndex = SentenceSplitter.sentenceIndexAt(sentences, lookupStart)
-                val range = sentences.getOrNull(sentenceIndex)
-                val lookupEnd =
-                    ((range?.last ?: sentence.plain.length - 1) + 1)
-                        .coerceAtMost(sentence.plain.length)
-                val ankiSentence = range?.let { sentence.plain.substring(it) } ?: sentence.plain
-                val ankiSentenceFurigana = if (sentence.hasFurigana && range != null) {
-                    FuriganaSentence.slice(sentence, range.first, range.last + 1).annotated
-                } else {
-                    ""
+                    // Start the lookup at the first character that can begin a word:
+                    // hoshidicts only matches prefixes of the string it is given, so
+                    // leading punctuation/quotes would otherwise block every match.
+                    // The dictionary always sees the bare main text (the readings are
+                    // annotation for the eye, never part of a query); the highlight
+                    // lives in plain-text coordinates and the popup maps it onto
+                    // whichever form is displayed. Both the lookup and the Anki
+                    // `{sentence}` data are scoped to the sentence containing the
+                    // anchor — the popup reads one sentence at a time.
+                    val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
+                    val sentences = SentenceSplitter.split(sentence.plain)
+                    val sentenceIndex = SentenceSplitter.sentenceIndexAt(sentences, lookupStart)
+                    val range = sentences.getOrNull(sentenceIndex)
+                    val lookupEnd =
+                        ((range?.last ?: sentence.plain.length - 1) + 1)
+                            .coerceAtMost(sentence.plain.length)
+                    val ankiSentence = range?.let { sentence.plain.substring(it) } ?: sentence.plain
+                    val ankiSentenceFurigana = if (sentence.hasFurigana && range != null) {
+                        FuriganaSentence.slice(sentence, range.first, range.last + 1).annotated
+                    } else {
+                        ""
+                    }
+                    // Build the dictionary page while source detection is still
+                    // running. The lookup + rendering run on Dispatchers.Default,
+                    // the reveal/read choreography polls on the main thread, so the
+                    // popup appears when the slower of the two finishes instead of
+                    // paying source detection's whole cost on top of the lookup.
+                    val page = async {
+                        buildResultsHtml(
+                            sentence.plain.substring(lookupStart, lookupEnd),
+                            ankiSentence,
+                            ankiSentenceFurigana
+                        )
+                    }
+                    popupSource = source.await()
+                    val built = page.await()
+                    if (!isActiveOcrRequest(token)) return@withTimeoutOrNull
+                    showDictionaryPopup(sentence, built, lookupStart, anchor)
                 }
-                // Build the dictionary page while source detection is still
-                // running. The lookup + rendering run on Dispatchers.Default,
-                // the reveal/read choreography polls on the main thread, so the
-                // popup appears when the slower of the two finishes instead of
-                // paying source detection's whole cost on top of the lookup.
-                val page = async {
-                    buildResultsHtml(
-                        sentence.plain.substring(lookupStart, lookupEnd),
-                        ankiSentence,
-                        ankiSentenceFurigana
-                    )
+                if (completion == null && isActiveOcrRequest(token)) {
+                    toast("OCR timed out")
                 }
-                popupSource = source.await()
-                showDictionaryPopup(sentence, page.await(), lookupStart, anchor)
             } catch (e: CancellationException) {
+                if (isActiveOcrRequest(token)) restoreSideTab()
                 throw e
             } catch (e: Throwable) {
-                Log.e(TAG, "OCR lookup failed", e)
-                toast("OCR lookup failed: ${e.message ?: "unknown error"}")
-                restoreSideTab()
+                if (isActiveOcrRequest(token)) {
+                    Log.e(TAG, "OCR lookup failed", e)
+                    toast("OCR lookup failed: ${e.message ?: "unknown error"}")
+                    restoreSideTab()
+                }
             } finally {
-                pendingRect = null
                 // Cancel (not just forget) detection on every exit: even the
                 // success path's `await()` leaves nothing pending, and failure
                 // paths above must stop the choreography's taps mid-flight.
                 source?.cancel()
+                val capturedFrame = frame
+                if (capturedFrame != null && capturedFrame !== crop) {
+                    runCatching { capturedFrame.recycle() }
+                }
+                runCatching { crop?.recycle() }
+                if (isActiveOcrRequest(token)) {
+                    pendingRect = null
+                    if (ocrLookupJob === job) ocrLookupJob = null
+                }
             }
         }
+        ocrLookupJob = job
+        job.start()
     }
+
+    private fun isActiveOcrRequest(token: Int): Boolean = token == ocrLookupGeneration
 
     /**
      * Full-screen capture requested from the plain OCR session's selection
@@ -1037,12 +1075,22 @@ class SideTabAccessibilityService : AccessibilityService() {
      * No-op while another capture/Anki flow owns the session.
      */
     private fun runFullScreenshotToCameraOcr() {
-        if (pendingRect != null || pendingAnkiScreenshot != null) return
+        if (pendingAnkiScreenshot != null) return
+        // A new OCR request (even the camera handoff) supersedes an in-flight
+        // region lookup, so the button responds even after a slow lookup.
+        ocrLookupJob?.cancel()
+        val token = ++ocrLookupGeneration
+        pendingRect = null
         dismissSelectionOverlay()
-        ocrScope.launch {
-            hideForCapture()
+        lateinit var job: Job
+        job = ocrScope.launch(start = CoroutineStart.LAZY) {
             try {
+                hideForCapture()
                 val frame = captureScreenFrame()
+                if (!isActiveOcrRequest(token)) {
+                    frame?.recycle()
+                    return@launch
+                }
                 restoreSideTab()
                 if (frame == null) {
                     toast("Could not capture the screen")
@@ -1058,13 +1106,22 @@ class SideTabAccessibilityService : AccessibilityService() {
                         .putExtra(MainActivity.EXTRA_OPEN_CAMERA_OCR, true)
                 )
             } catch (e: CancellationException) {
+                if (isActiveOcrRequest(token)) restoreSideTab()
                 throw e
             } catch (e: Throwable) {
-                Log.e(TAG, "Full-screen capture failed", e)
-                toast("Could not capture the screen")
-                restoreSideTab()
+                if (isActiveOcrRequest(token)) {
+                    Log.e(TAG, "Full-screen capture failed", e)
+                    toast("Could not capture the screen")
+                    restoreSideTab()
+                }
+            } finally {
+                if (isActiveOcrRequest(token) && ocrLookupJob === job) {
+                    ocrLookupJob = null
+                }
             }
         }
+        ocrLookupJob = job
+        job.start()
     }
 
     /**
@@ -1082,7 +1139,13 @@ class SideTabAccessibilityService : AccessibilityService() {
      * own the popup.
      */
     fun showPopupLookupFromApp(sentence: FuriganaSentence, anchor: Rect?) {
-        if (pendingRect != null || pendingAnkiScreenshot != null) return
+        if (pendingAnkiScreenshot != null) return
+        if (ocrLookupJob != null || pendingRect != null) {
+            ocrLookupJob?.cancel()
+            ++ocrLookupGeneration
+            pendingRect = null
+            restoreSideTab()
+        }
         ocrScope.launch {
             try {
                 val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
@@ -1185,12 +1248,15 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /** Hides the side tab + popup so they never appear in the captured frame. */
     private fun hideForCapture() {
-        sideTabVisibleBeforeCapture = sideTabView != null
+        // Preserve a pending restore from a superseded capture: the old job may
+        // have already hidden the tab, and this request must still put it back.
+        sideTabVisibleBeforeCapture = sideTabVisibleBeforeCapture || sideTabView != null
         removeSideTab()
         dismissDictionaryPopup()
         // Debug-only: keep the inspector out of captures too (null-safe no-op
         // when the inspector is off, so production behavior is unchanged).
-        debugVisibleBeforeCapture = debugFabView != null || debugSheetRoot != null
+        debugVisibleBeforeCapture =
+            debugVisibleBeforeCapture || debugFabView != null || debugSheetRoot != null
         removeDebugFab()
         dismissDebugSheet()
     }
@@ -1202,6 +1268,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (debugVisibleBeforeCapture) {
             showDebugFab()
         }
+        sideTabVisibleBeforeCapture = false
+        debugVisibleBeforeCapture = false
     }
 
     /**
@@ -1210,7 +1278,7 @@ class SideTabAccessibilityService : AccessibilityService() {
      * behind the in-flight Anki add must survive the capture.
      */
     private fun hideOverlaysForScreenshotCapture() {
-        sideTabVisibleBeforeCapture = sideTabView != null
+        sideTabVisibleBeforeCapture = sideTabVisibleBeforeCapture || sideTabView != null
         removeSideTab()
         val popup = dictionaryPopupView
         val params = dictionaryPopupParams
@@ -1221,7 +1289,8 @@ class SideTabAccessibilityService : AccessibilityService() {
             }
             popupHiddenForScreenshot = true
         }
-        debugVisibleBeforeCapture = debugFabView != null || debugSheetRoot != null
+        debugVisibleBeforeCapture =
+            debugVisibleBeforeCapture || debugFabView != null || debugSheetRoot != null
         removeDebugFab()
         dismissDebugSheet()
     }
@@ -1266,6 +1335,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         if (debugVisibleBeforeCapture) {
             showDebugFab()
         }
+        sideTabVisibleBeforeCapture = false
+        debugVisibleBeforeCapture = false
     }
 
     /** Re-attaches what [hideOverlaysForScreenshotCapture] detached. */
@@ -1427,6 +1498,9 @@ class SideTabAccessibilityService : AccessibilityService() {
             )
         }
         val results = app.dictionaryManager.lookup(text)
+        // A cancelled/superseded lookup must not overwrite the state behind a
+        // newer popup that may already be showing.
+        currentCoroutineContext().ensureActive()
         popupResults = results
         // Fresh lookup: UNKNOWN buttons first, then the deck probe below
         // re-renders with live states (never blocks first paint).

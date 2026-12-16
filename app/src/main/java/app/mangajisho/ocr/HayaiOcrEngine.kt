@@ -13,9 +13,12 @@ import app.mangajisho.ocr.models.ModelCatalogue
 import app.mangajisho.ocr.models.ModelRepository
 import app.mangajisho.ocr.models.ModelsMissingException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -268,21 +271,25 @@ class HayaiOcrEngine(
      */
     override suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.Default) {
         ensureInitialized()
+        val context = currentCoroutineContext()
         inferenceMutex.withLock {
             require(!image.isRecycled) { "Input bitmap is recycled" }
-            val generated = generate(image)
+            val generated = generate(image, context)
             postprocessor.postprocess(tokenizer.decode(generated, generated.size))
         }
     }
 
     /** Runs the encoder plus the KV-cached decode loop; returns generated ids. */
-    private fun generate(image: Bitmap): IntArray {
+    private fun generate(image: Bitmap, context: CoroutineContext): IntArray {
+        context.ensureActive()
         prepareInputs(image)
+        context.ensureActive()
 
         encPixelValues.writeFloat(pixelValues)
         encAttentionMask.writeLong(attentionMask)
         encPosEmbeds.writeFloat(posEmbeds)
         encoderModel.run(listOf(encPixelValues, encAttentionMask, encPosEmbeds), listOf(encFeatures))
+        context.ensureActive()
         val visual = encFeatures.readFloat()
 
         // Prefill: BOS alone. It seeds the cache and yields the first token.
@@ -312,6 +319,7 @@ class HayaiOcrEngine(
         // is what bounds this loop.
         var position = HayaiGeometry.MAX_PATCHES
         while (count < HayaiGeometry.MAX_NEW_TOKENS && position + 1 < HayaiGeometry.TOTAL) {
+            context.ensureActive()
             position++
             val rowBase = position * HayaiGeometry.D_AXIS
             System.arraycopy(ropeCos, rowBase, singleCos, 0, HayaiGeometry.D_AXIS)

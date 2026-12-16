@@ -16,9 +16,12 @@ import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import app.mangajisho.ocr.models.ModelCatalogue
 import app.mangajisho.ocr.models.ModelsMissingException
 import app.mangajisho.ocr.models.ModelRepository
@@ -299,12 +302,15 @@ class MangaOcrEngine(
      */
     override suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.Default) {
         ensureInitialized()
+        val context = currentCoroutineContext()
         inferenceMutex.withLock {
             require(!image.isRecycled) { "Input bitmap is recycled" }
 
+            context.ensureActive()
             preprocessImage(image)
             val encoderHiddenStates = runEncoder()
-            val tokenCount = runDecoder(encoderHiddenStates)
+            context.ensureActive()
+            val tokenCount = runDecoder(encoderHiddenStates, context)
             val text = decodeTokens(tokenBuffer, tokenCount)
             postprocessor.postprocess(text)
         }
@@ -344,7 +350,7 @@ class MangaOcrEngine(
     }
 
     /** Autoregressive decode with a manually-managed KV cache. Returns token count. */
-    private fun runDecoder(encoderHiddenStates: FloatArray): Int {
+    private fun runDecoder(encoderHiddenStates: FloatArray, context: CoroutineContext): Int {
         val tokenIds = tokenBuffer
         tokenIds[0] = START_TOKEN_ID
         var tokenCount = 1
@@ -352,12 +358,14 @@ class MangaOcrEngine(
         selfKCache.fill(0f)
         selfVCache.fill(0f)
 
+        context.ensureActive()
         // Decoder init signature (first inference)
         initEncoderStatesInput.writeFloat(encoderHiddenStates)
         scalarLong[0] = START_TOKEN_ID.toLong()
         initInputIdsInput.writeLong(scalarLong)
 
         decoderModel.run(initInputs, initOutputs, INIT_SIGNATURE)
+        context.ensureActive()
 
         val logits0 = initLogitsOutput.readFloat()
         val initSelfKSlice = initSelfKSliceOutput.readFloat()
@@ -395,6 +403,7 @@ class MangaOcrEngine(
         var currentToken = nextToken
 
         while (tokenCount < MAX_SEQUENCE_LENGTH && cacheLen < MAX_SEQUENCE_LENGTH) {
+            context.ensureActive()
             scalarLong[0] = currentToken.toLong()
             stepInputIdsInput.writeLong(scalarLong)
 

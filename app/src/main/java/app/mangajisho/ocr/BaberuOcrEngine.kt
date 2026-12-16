@@ -7,9 +7,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import org.json.JSONArray
 import app.mangajisho.ocr.models.ModelCatalogue
 import app.mangajisho.ocr.models.ModelsMissingException
@@ -150,13 +153,17 @@ class BaberuOcrEngine(
 
     override suspend fun recognizeText(image: Bitmap): String = withContext(Dispatchers.Default) {
         ensureInitialized()
+        val context = currentCoroutineContext()
         inferenceMutex.withLock {
             require(!image.isRecycled) { "Input bitmap is recycled" }
 
+            context.ensureActive()
             preprocessImage(image)
             val env = OrtEnvironment.getEnvironment()
+            context.ensureActive()
             val (visionEmbeds, visionSeqLen) = runVision(env)
-            val text = runDecoder(env, visionEmbeds, visionSeqLen)
+            context.ensureActive()
+            val text = runDecoder(env, visionEmbeds, visionSeqLen, context)
             postprocessor.postprocess(text)
         }
     }
@@ -200,7 +207,8 @@ class BaberuOcrEngine(
     private fun runDecoder(
         env: OrtEnvironment,
         visionEmbeds: FloatArray,
-        visionSeqLen: Int
+        visionSeqLen: Int,
+        context: CoroutineContext
     ): String {
         var pastArrays: Array<FloatArray>? = null
         var pastShapes: Array<LongArray>? = null
@@ -243,6 +251,7 @@ class BaberuOcrEngine(
         var pos = visionSeqLen + 1
         var steps = 0
         while (steps < BaberuDecode.MAX_NEW_TOKENS) {
+            context.ensureActive()
             BaberuDecode.applyRepetitionPenalty(logits, seen)
             BaberuDecode.capContentRun(logits, generated, contentIds)
             val next = BaberuDecode.argmax(logits).coerceIn(0, vocabSize - 1)
