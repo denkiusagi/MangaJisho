@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/build [flags]
+
+Flags may be combined and in any order (e.g. -rd, -dr, -rn).
+
+  (no flags)   Build the dev build and deploy to connected emulator(s)
+  -r           Build the release variant instead of dev
+  -d           Deploy to all connected devices (emulator and phone)
+  -n           Do not deploy (takes priority over -d)
+  -h, --help   Show this help
+
+Outputs:
+  Dev:     app/build/outputs/apk/debug/app-debug.apk
+  Release: app/build/outputs/apk/release/MangaJisho-<version>-{arm64-v8a,universal}.apk
+EOF
+}
+
+fail() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+want_release=0
+deploy_all=0
+no_deploy=0
+help=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --help)
+            help=1
+            ;;
+        -*)
+            letters="${arg#-}"
+            if [[ -z "$letters" || "$letters" == *[!A-Za-z]* ]]; then
+                fail "unknown option: $arg"
+            fi
+            for ((i = 0; i < ${#letters}; i++)); do
+                c="${letters:i:1}"
+                case "$c" in
+                    r) want_release=1 ;;
+                    d) deploy_all=1 ;;
+                    n) no_deploy=1 ;;
+                    h) help=1 ;;
+                    *) fail "unknown flag -$c" ;;
+                esac
+            done
+            ;;
+        *)
+            fail "unexpected argument '$arg'"
+            ;;
+    esac
+done
+
+if [[ $help -eq 1 ]]; then
+    show_help
+    exit 0
+fi
+
+find_java() {
+    if [[ -n "${JAVA_HOME:-}" && -d "$JAVA_HOME/bin" ]]; then
+        return
+    fi
+    local candidate
+    for candidate in \
+        "/c/Program Files/Android/Android Studio/jbr" \
+        "${PROGRAMFILES:-/c/Program Files}/Android/Android Studio/jbr" \
+        "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+        "$HOME/android-studio/jbr" \
+        "/opt/android-studio/jbr"; do
+        if [[ -n "$candidate" && -d "$candidate/bin" ]]; then
+            export JAVA_HOME="$candidate"
+            return
+        fi
+    done
+}
+
+find_adb() {
+    local dirs=()
+    [[ -n "${ANDROID_HOME:-}" ]] && dirs+=("$ANDROID_HOME")
+    [[ -n "${ANDROID_SDK_ROOT:-}" ]] && dirs+=("$ANDROID_SDK_ROOT")
+
+    if [[ -f "$ROOT/local.properties" ]]; then
+        local line value
+        line="$(grep -E '^[[:space:]]*sdk\.dir[[:space:]]*=' "$ROOT/local.properties" | tail -n 1 || true)"
+        if [[ -n "$line" ]]; then
+            value="${line#*=}"
+            value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            value="$(printf '%s' "$value" | sed -e 's/\\\\/\\/g' -e 's/\\:/:/g' -e 's/\\=/=/g')"
+            dirs+=("$value")
+        fi
+    fi
+
+    local sdk name candidate
+    for sdk in "${dirs[@]}"; do
+        [[ -n "$sdk" ]] || continue
+        for name in adb adb.exe; do
+            candidate="$sdk/platform-tools/$name"
+            if [[ -f "$candidate" ]]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+
+    if command -v adb >/dev/null 2>&1; then
+        command -v adb
+        return 0
+    fi
+    return 1
+}
+
+run_gradle() {
+    local gradlew="$ROOT/gradlew"
+    (
+        cd "$ROOT"
+        if [[ -x "$gradlew" ]]; then
+            "$gradlew" "$@"
+        else
+            sh "$gradlew" "$@"
+        fi
+    )
+}
+
+get_connected_devices() {
+    "$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }'
+}
+
+get_release_apks() {
+    local meta="$ROOT/app/build/outputs/apk/release/output-metadata.json"
+    [[ -f "$meta" ]] || fail "release output metadata not found at $meta"
+    sed -n 's/.*"outputFile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$meta"
+}
+
+select_release_apk() {
+    local serial="$1"
+    local primary_abi=""
+    primary_abi="$("$ADB" -s "$serial" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' || true)"
+    if [[ -z "$primary_abi" ]]; then
+        local abi_list=""
+        abi_list="$("$ADB" -s "$serial" shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r' || true)"
+        primary_abi="${abi_list%%,*}"
+    fi
+
+    local release_dir="$ROOT/app/build/outputs/apk/release"
+    local file
+    if [[ "$primary_abi" == "arm64-v8a" ]]; then
+        for file in $(get_release_apks); do
+            if [[ "$file" == *arm64-v8a* ]]; then
+                printf '%s\n' "$release_dir/$file"
+                return 0
+            fi
+        done
+    fi
+    for file in $(get_release_apks); do
+        if [[ "$file" == *universal* ]]; then
+            printf '%s\n' "$release_dir/$file"
+            return 0
+        fi
+    done
+    fail "no suitable release APK found for $serial"
+}
+
+find_java
+
+if [[ $want_release -eq 1 ]]; then
+    echo "Building release APKs..."
+    run_gradle assembleRelease
+    while IFS= read -r name; do
+        [[ -n "$name" ]] && echo "Built: $name"
+    done < <(get_release_apks)
+else
+    echo "Building dev APK..."
+    run_gradle assembleDebug
+fi
+
+if [[ $no_deploy -eq 1 ]]; then
+    echo "Skipping deploy (-n)."
+    exit 0
+fi
+
+ADB="$(find_adb)" || fail "adb not found. Set ANDROID_HOME or install platform-tools."
+
+devices=()
+while IFS= read -r serial; do
+    [[ -n "$serial" ]] && devices+=("$serial")
+done < <(get_connected_devices)
+
+targets=()
+if [[ $deploy_all -eq 1 ]]; then
+    targets=("${devices[@]}")
+else
+    for serial in "${devices[@]}"; do
+        if [[ "$serial" == emulator-* ]]; then
+            targets+=("$serial")
+        fi
+    done
+fi
+
+if [[ ${#targets[@]} -eq 0 ]]; then
+    if [[ $deploy_all -eq 1 ]]; then
+        fail "no connected devices found"
+    fi
+    fail "no connected emulator found (use -d to target all connected devices)"
+fi
+
+debug_apk="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+if [[ $want_release -eq 1 ]]; then
+    component="app.mangajisho/app.mangajisho.MainActivity"
+else
+    component="app.mangajisho.dev/app.mangajisho.MainActivity"
+fi
+
+for serial in "${targets[@]}"; do
+    if [[ $want_release -eq 1 ]]; then
+        apk="$(select_release_apk "$serial")"
+    else
+        [[ -f "$debug_apk" ]] || fail "dev APK not found at $debug_apk"
+        apk="$debug_apk"
+    fi
+
+    echo "Installing on $serial ($(basename "$apk"))..."
+    "$ADB" -s "$serial" install -r "$apk" || fail "install failed on $serial"
+
+    echo "Launching on $serial..."
+    "$ADB" -s "$serial" shell am start -n "$component" || fail "launch failed on $serial"
+done
+
+echo "Done: ${targets[*]}"

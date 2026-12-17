@@ -50,7 +50,7 @@ Released builds do not bundle the large OCR model weights. Downloaded models are
 - **Screen and camera OCR rely on the accessibility service** for the overlay and screenshot capability. Some OEMs restrict overlays or screenshots.
 - **CPU support:** `arm64-v8a` devices and `x86_64` emulators only. There are no 32-bit (`armeabi-v7a`/`x86`) builds.
 - **Accessibility must be re-enabled after an update/reinstall** if Android turns the service off.
-- **No automatic update check.** Download new releases from GitHub.
+- **In-app updates are release-build only.** Release builds check GitHub Releases on launch and offer to download and install newer versions; development builds never install updates. You can also check manually or view release history in **Settings → About**.
 - **Model downloads are pinned to specific upstream revisions.** If a host removes a file, downloading that model may fail until the catalogue is updated.
 
 ## Building from source
@@ -97,9 +97,9 @@ To build a smaller APK that downloads models from within the app instead:
 
 The download-only APK is about 136.5 MB. Release builds always exclude the model weights. APKs are written under `app/build/outputs/apk/`.
 
-Release builds produce two ABI-split assets:
-- `app-arm64-v8a-release.apk` — arm64 phones (smaller)
-- `app-universal-release.apk` — arm64 phones and x86_64 emulators
+Release builds produce two ABI-split assets named with the app version:
+- `MangaJisho-<version>-arm64-v8a.apk` - arm64 phones (smaller)
+- `MangaJisho-<version>-universal.apk` - arm64 phones and x86_64 emulators
 
 Upload both to GitHub Releases. Debug builds keep a single universal `app-debug.apk`.
 
@@ -107,6 +107,29 @@ Debug builds use the separate application ID `app.mangajisho.dev` and appear as
 **MJ-Dev**, so they can be installed alongside the release app
 (`app.mangajisho`). App data, accessibility-service state, and permissions are
 separate between the two installs.
+
+### Helper scripts
+
+PowerShell and bash versions live in `scripts/`:
+
+```powershell
+.\scripts\build.ps1        # build dev and deploy to the emulator
+.\scripts\build.ps1 -d     # build dev and deploy to all connected devices
+.\scripts\build.ps1 -r     # build release and deploy to the emulator
+.\scripts\build.ps1 -rn    # build release, do not deploy
+.\scripts\test.ps1         # run JVM unit tests
+.\scripts\test.ps1 -i      # run full instrumentation suite on the emulator
+.\scripts\test.ps1 -s      # run instrumentation smoke suite on the emulator
+```
+
+```sh
+./scripts/build -rd        # build release and deploy to all connected devices
+./scripts/build -n         # build dev, do not deploy
+./scripts/test -u          # JVM unit tests (same as no flags)
+```
+
+Flags can be combined in any order (`-rd`, `-dr`, `-rn`, `-dn`, ...). Use `-h`
+on either script for the full help text.
 
 ### Signing release builds
 
@@ -135,8 +158,9 @@ cannot be installed until it is signed. To make a locally signed release:
    The whole `secrets/` directory is git-ignored.
 
 3. Build with `./gradlew assembleRelease` (Windows:
-   `.\gradlew.bat assembleRelease`). The signed APK is
-   `app/build/outputs/apk/release/app-release.apk`.
+   `.\gradlew.bat assembleRelease`). The signed APKs are
+   `app/build/outputs/apk/release/MangaJisho-<version>-arm64-v8a.apk` and
+   `app/build/outputs/apk/release/MangaJisho-<version>-universal.apk`.
 
 For CI, set `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`
 and `RELEASE_KEY_PASSWORD` as environment variables. Decode a base64-encoded

@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SMOKE_CLASSES="app.mangajisho.BaberuSmokeTest,app.mangajisho.HayaiSmokeTest,app.mangajisho.LensFuriganaSmokeTest,app.mangajisho.Ppocrv6DetectorTest,app.mangajisho.Ppocrv6MangaSmokeTest,app.mangajisho.TextDetectorSmokeTest"
+
+show_help() {
+    cat <<'EOF'
+Usage: ./scripts/test [flags]
+
+No flags and -u are identical: both run the fast JVM unit tests (no device needed).
+Flags may be combined and in any order.
+
+  -u           JVM unit tests (default)
+  -i           Full instrumentation suite on device (safe install + am instrument)
+  -s           Instrumentation smoke tests (OCR model loading on device)
+  -p           For -i/-s: target connected physical devices instead of emulator
+  -d           For -i/-s: target all connected devices (emulator and phone)
+  -h, --help   Show this help
+
+If both -i and -s are given, the full instrumentation suite runs.
+EOF
+}
+
+fail() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+run_unit_flag=0
+run_instrumented=0
+run_smoke_flag=0
+run_physical=0
+run_all_devices=0
+help=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --help)
+            help=1
+            ;;
+        -*)
+            letters="${arg#-}"
+            if [[ -z "$letters" || "$letters" == *[!A-Za-z]* ]]; then
+                fail "unknown option: $arg"
+            fi
+            for ((i = 0; i < ${#letters}; i++)); do
+                c="${letters:i:1}"
+                case "$c" in
+                    u) run_unit_flag=1 ;;
+                    i) run_instrumented=1 ;;
+                    s) run_smoke_flag=1 ;;
+                    p) run_physical=1 ;;
+                    d) run_all_devices=1 ;;
+                    h) help=1 ;;
+                    *) fail "unknown flag -$c" ;;
+                esac
+            done
+            ;;
+        *)
+            fail "unexpected argument '$arg'"
+            ;;
+    esac
+done
+
+if [[ $help -eq 1 ]]; then
+    show_help
+    exit 0
+fi
+
+run_smoke=0
+if [[ $run_smoke_flag -eq 1 && $run_instrumented -eq 0 ]]; then
+    run_smoke=1
+fi
+
+run_unit=0
+if [[ $run_unit_flag -eq 1 || ( $run_instrumented -eq 0 && $run_smoke -eq 0 ) ]]; then
+    run_unit=1
+fi
+
+find_java() {
+    if [[ -n "${JAVA_HOME:-}" && -d "$JAVA_HOME/bin" ]]; then
+        return
+    fi
+    local candidate
+    for candidate in \
+        "/c/Program Files/Android/Android Studio/jbr" \
+        "${PROGRAMFILES:-/c/Program Files}/Android/Android Studio/jbr" \
+        "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+        "$HOME/android-studio/jbr" \
+        "/opt/android-studio/jbr"; do
+        if [[ -n "$candidate" && -d "$candidate/bin" ]]; then
+            export JAVA_HOME="$candidate"
+            return
+        fi
+    done
+}
+
+find_adb() {
+    local dirs=()
+    [[ -n "${ANDROID_HOME:-}" ]] && dirs+=("$ANDROID_HOME")
+    [[ -n "${ANDROID_SDK_ROOT:-}" ]] && dirs+=("$ANDROID_SDK_ROOT")
+
+    if [[ -f "$ROOT/local.properties" ]]; then
+        local line value
+        line="$(grep -E '^[[:space:]]*sdk\.dir[[:space:]]*=' "$ROOT/local.properties" | tail -n 1 || true)"
+        if [[ -n "$line" ]]; then
+            value="${line#*=}"
+            value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            value="$(printf '%s' "$value" | sed -e 's/\\\\/\\/g' -e 's/\\:/:/g' -e 's/\\=/=/g')"
+            dirs+=("$value")
+        fi
+    fi
+
+    local sdk name candidate
+    for sdk in "${dirs[@]}"; do
+        [[ -n "$sdk" ]] || continue
+        for name in adb adb.exe; do
+            candidate="$sdk/platform-tools/$name"
+            if [[ -f "$candidate" ]]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+
+    if command -v adb >/dev/null 2>&1; then
+        command -v adb
+        return 0
+    fi
+    return 1
+}
+
+run_gradle() {
+    local gradlew="$ROOT/gradlew"
+    (
+        cd "$ROOT"
+        if [[ -x "$gradlew" ]]; then
+            "$gradlew" "$@"
+        else
+            sh "$gradlew" "$@"
+        fi
+    )
+}
+
+get_connected_devices() {
+    "$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }'
+}
+
+find_java
+
+if [[ $run_unit -eq 1 ]]; then
+    echo "Running JVM unit tests..."
+    run_gradle testDebugUnitTest
+    echo "Unit tests passed."
+    echo "Report: app/build/reports/tests/testDebugUnitTest/index.html"
+fi
+
+if [[ $run_instrumented -eq 1 || $run_smoke -eq 1 ]]; then
+    echo "Building debug and instrumentation test APKs..."
+    run_gradle assembleDebug assembleDebugAndroidTest
+
+    ADB="$(find_adb)" || fail "adb not found. Set ANDROID_HOME or install platform-tools."
+
+    devices=()
+    while IFS= read -r serial; do
+        [[ -n "$serial" ]] && devices+=("$serial")
+    done < <(get_connected_devices)
+
+    targets=()
+    if [[ $run_all_devices -eq 1 ]]; then
+        targets=("${devices[@]}")
+    elif [[ $run_physical -eq 1 ]]; then
+        for serial in "${devices[@]}"; do
+            if [[ "$serial" != emulator-* ]]; then
+                targets+=("$serial")
+            fi
+        done
+    else
+        for serial in "${devices[@]}"; do
+            if [[ "$serial" == emulator-* ]]; then
+                targets+=("$serial")
+            fi
+        done
+    fi
+
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        if [[ $run_all_devices -eq 1 ]]; then
+            fail "no connected devices found"
+        elif [[ $run_physical -eq 1 ]]; then
+            fail "no connected physical device found"
+        fi
+        fail "no connected emulator found (use -p for physical or -d for all devices)"
+    fi
+
+    app_apk="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+    test_apk="$ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+    [[ -f "$app_apk" ]] || fail "debug APK not found at $app_apk"
+    [[ -f "$test_apk" ]] || fail "test APK not found at $test_apk"
+
+    suite_name="full instrumentation"
+    [[ $run_smoke -eq 1 ]] && suite_name="smoke instrumentation"
+
+    for serial in "${targets[@]}"; do
+        echo "Installing app and test APKs on $serial..."
+        "$ADB" -s "$serial" install -r "$app_apk" || fail "app install failed on $serial"
+        "$ADB" -s "$serial" install -r "$test_apk" || fail "test APK install failed on $serial"
+
+        echo "Running $suite_name suite on $serial..."
+        if [[ $run_smoke -eq 1 ]]; then
+            "$ADB" -s "$serial" shell am instrument -w -e class "$SMOKE_CLASSES" app.mangajisho.dev.test/androidx.test.runner.AndroidJUnitRunner || fail "instrumentation tests failed on $serial"
+        else
+            "$ADB" -s "$serial" shell am instrument -w app.mangajisho.dev.test/androidx.test.runner.AndroidJUnitRunner || fail "instrumentation tests failed on $serial"
+        fi
+    done
+    echo "Done: ${targets[*]}"
+fi

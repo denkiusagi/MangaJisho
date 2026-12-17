@@ -259,6 +259,10 @@ androidComponents {
             } else if (abi == "x86_64") {
                 // Release assets are arm64 + universal only.
                 output.enabled.set(false)
+            } else if (output.outputType == VariantOutputConfiguration.OutputType.UNIVERSAL) {
+                output.outputFileName.set("MangaJisho-$appVersionName-universal.apk")
+            } else if (abi == "arm64-v8a") {
+                output.outputFileName.set("MangaJisho-$appVersionName-arm64-v8a.apk")
             }
         }
     }
