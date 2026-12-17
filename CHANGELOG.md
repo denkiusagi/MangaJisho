@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2
+
+A follow-up release with a reworked camera OCR screen and several dictionary, popup and update fixes.
+
+### New features
+
+- **Reworked camera OCR screen:** the camera now captures exactly the framed shot (what you see in the preview is what gets read, including the crop), photos come out upright even when the display is rotation-locked, and the controls rotate with the phone's grip. You can also switch between front and back cameras and choose the facing's other lenses (ultrawide/tele) from chips above the shutter. The captured still animates into its upright orientation while recognition runs.
+
+### Fixes
+
+- **Duplicate dictionaries on update:** installing a newer version of an updatable dictionary (same `downloadUrl`/`indexUrl`, e.g. two Jitendex revisions) now replaces the older installed copy in place, keeping its priority slot and removing the stale data and source zip instead of leaving both listed. Dictionaries from different sources are never merged.
+- **`glossary-stripped` field after the rename:** saved card field mappings and custom templates that still use the old misspelled `{glossary-striped}` name are migrated/aliased automatically, fixing fields that rendered an error after the v0.1.1 rename.
+- **Popup lookup past unmatched leading text:** the popup now advances to the first character that actually produces a dictionary result, highlighting the matched word from there instead of showing nothing when the OCR text starts with punctuation or unsupported characters.
+- **Update changelog screen:** the What's New dialog is now a full-screen page with a Done button, and the installer status is delivered through a transparent activity so the updated app can bring itself back up after installing.
+
 ## 0.1.1
 
 A small follow-up to the first release, adding in-app updates and fixing several popup, OCR and Anki issues.
