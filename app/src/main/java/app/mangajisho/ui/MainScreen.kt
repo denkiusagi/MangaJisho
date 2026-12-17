@@ -62,7 +62,7 @@ import app.mangajisho.ui.search.SearchScreen
 import app.mangajisho.ui.settings.SETTINGS_DICTIONARIES_CATEGORY
 import app.mangajisho.ui.settings.SettingsScreen
 import app.mangajisho.ui.update.UpdatePromptScreen
-import app.mangajisho.ui.update.WhatsNewDialog
+import app.mangajisho.ui.update.WhatsNewScreen
 
 enum class MainTab(
     val label: String,
@@ -225,7 +225,7 @@ fun MainScreen() {
         )
     }
     updateState.whatsNew?.let { entries ->
-        WhatsNewDialog(
+        WhatsNewScreen(
             entries = entries,
             installedVersion = updateState.installedVersion?.tag,
             onDismiss = { updateManager.dismissWhatsNew() }

@@ -43,10 +43,11 @@ class PackageInstallerController(private val context: Context) {
     }
 
     private fun installStatusIntentSender(sessionId: Int): android.content.IntentSender {
-        val intent = Intent(context, UpdateInstallReceiver::class.java)
+        val intent = Intent(context, UpdateInstallActivity::class.java)
             .setAction(ACTION_INSTALL_STATUS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        val pendingIntent = PendingIntent.getBroadcast(
+        val pendingIntent = PendingIntent.getActivity(
             context,
             sessionId,
             intent,
