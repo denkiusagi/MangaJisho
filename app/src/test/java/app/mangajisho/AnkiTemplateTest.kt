@@ -777,11 +777,11 @@ class AnkiTemplateTest {
 
     /**
      * The user's custom `jp_mining_glossary` was folded into the bundled default
-     * as `glossary-striped`, so a fresh install (or a reset to defaults) has the
+     * as `glossary-stripped`, so a fresh install (or a reset to defaults) has the
      * style-stripping glossary without pasting anything.
      */
     @Test
-    fun bundledDefaultProvidesTheStripedGlossary() {
+    fun bundledDefaultProvidesTheStrippedGlossary() {
         val glossary = """
             [{"type": "structured-content", "content": [
               {"tag": "span", "style": {"fontWeight": "bold", "color": "red"}, "content": "hearty"},
@@ -794,8 +794,8 @@ class AnkiTemplateTest {
             )
         )
         val source = defaultSource()
-        assertTrue(AnkiFieldMarkers.available(source).contains("glossary-striped"))
-        val (out, errors) = renderMarker(source, "glossary-striped", build(entry))
+        assertTrue(AnkiFieldMarkers.available(source).contains("glossary-stripped"))
+        val (out, errors) = renderMarker(source, "glossary-stripped", build(entry))
         assertTrue(errors.isEmpty())
         assertTrue(out.contains("<div class=\"yomitan-glossary\">"))
         assertTrue(out.contains("hearty"))
