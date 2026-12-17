@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1
+
+A small follow-up to the first release, adding in-app updates and fixing several popup, OCR and Anki issues.
+
+### New features
+
+- **In-app updates:** release builds now check GitHub Releases on app start and offer to download and install a newer version. You can choose Update, Not now or Skip this version, and after updating a What's New dialog summarises the changes. **Settings → About** gains a manual **Check for updates** action and a **Release history** screen. Development builds never install updates, but still show the release history.
+
+### Fixes
+
+- **Anki furigana-plain fields:** `{sentence-furigana-plain}` and `{furigana-plain}` now keep the boundary spaces Anki's `{{furigana:}}` filter needs, so exported cards no longer glue kana onto the start of ruby bases. Cards exported before this fix need to be re-added or overwritten once to refresh their fields.
+- **Anki add feedback:** add confirmations and errors are now delivered through one app-wide channel, so they appear whether the card was added from the app or from the overlay popup. Failed adds that previously gave no message now report the reason.
+- **Default Handlebars template:** corrected the `glossary-stripped` partial name (previously misspelled `glossary-striped`), matching the template's picker entry.
+- **OCR timeout and cancellation:** a single OCR request now times out after 30 seconds, and a new lookup cancels any superseded one, so a slow or stuck engine can no longer block later lookups.
+- **Screen-selection popup:** the popup now keeps the complete OCR passage instead of only its first detected text block, and no longer splits a screen selection into sentence pages.
+- **Popup system back:** pressing the system back button or using the predictive-back gesture now closes the dictionary popup. This works on Android 13+ and on older versions, without affecting the selection or screenshot overlay.
+
 ## 0.1.0
 
 First public release.
