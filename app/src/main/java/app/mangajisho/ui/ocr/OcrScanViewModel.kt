@@ -27,8 +27,13 @@ sealed interface OcrStage {
     /** Live camera view; the shutter hands its still to [OcrScanViewModel.startReading]. */
     data object Camera : OcrStage
 
-    /** OCR running on [bitmap]. */
-    data class Recognizing(val bitmap: Bitmap) : OcrStage
+    /**
+     * OCR running on [bitmap]. [rotationDelta] is the angle the photo was
+     * framed at (the preview's apparent rotation when the display is
+     * rotation-locked): the stage shows the still settling from that angle
+     * into its final upright orientation.
+     */
+    data class Recognizing(val bitmap: Bitmap, val rotationDelta: Int) : OcrStage
 
     /** Blocks detected and recognized; waiting for the user to pick one. */
     data class Reading(val bitmap: Bitmap, val blocks: List<OcrBlock>) : OcrStage
@@ -100,7 +105,8 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
                 if (decoded == null) {
                     toast("Could not read that image", request)
                 } else {
-                    startRecognition(request, decoded)
+                    // Picked images were already framed as displayed: no settle angle.
+                    startRecognition(request, decoded, 0)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -115,9 +121,13 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Camera still (or picked image) in: run OCR and move to [OcrStage.Reading]. */
-    fun startReading(bitmap: Bitmap) {
-        startRecognition(beginRequest(bitmap), bitmap)
+    /**
+     * Camera still (or picked image) in: run OCR and move to [OcrStage.Reading].
+     * [rotationDelta] (camera only) is the framing angle the preview showed,
+     * so the recognizing stage can animate the still settling upright.
+     */
+    fun startReading(bitmap: Bitmap, rotationDelta: Int) {
+        startRecognition(beginRequest(bitmap), bitmap, rotationDelta)
     }
 
     /**
@@ -141,7 +151,7 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val bitmap = owned ?: return
-            startReading(bitmap)
+            startReading(bitmap, 0)
             owned = null // recognition now owns the pixels
         } finally {
             owned?.recycle()
@@ -167,13 +177,13 @@ class OcrScanViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun isCurrent(request: Long): Boolean = request == requestGeneration
 
-    private fun startRecognition(request: Long, bitmap: Bitmap) {
+    private fun startRecognition(request: Long, bitmap: Bitmap, rotationDelta: Int) {
         if (!isCurrent(request)) {
             bitmap.recycle()
             return
         }
         val lease = BitmapLease(bitmap)
-        _stage.value = OcrStage.Recognizing(bitmap)
+        _stage.value = OcrStage.Recognizing(bitmap, rotationDelta)
 
         // LAZY makes the job available to cancellation/completion callbacks
         // before any engine work can finish inline.
