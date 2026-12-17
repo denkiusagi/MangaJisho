@@ -55,6 +55,8 @@ import app.mangajisho.ocr.OcrLine
 import app.mangajisho.ocr.OcrResult
 import app.mangajisho.ocr.OcrTimeoutException
 import app.mangajisho.ocr.SentenceSplitter
+import app.mangajisho.ocr.popupSentenceRanges
+import app.mangajisho.ocr.toPopupPassage
 import app.mangajisho.ocr.CameraOcrBridge
 import app.mangajisho.MainActivity
 import app.mangajisho.ocr.models.ModelRepository
@@ -982,38 +984,21 @@ class SideTabAccessibilityService : AccessibilityService() {
                     // logcat outside debug builds, where other processes can read it.
                     if (BuildConfig.DEBUG) Log.i(TAG, "OCR result: ${result.text}")
 
-                    // The read unit is one block (balloon): a selection spanning
-                    // several opens on the first in reading order, the others are
-                    // reachable through the image stage (camera flow). Without
-                    // block geometry (detection off, whole-image engine) the whole
-                    // passage stays the one unit, as before.
-                    val block = result.blocks.firstOrNull()
-                    val sentence = block?.let { it.furigana ?: FuriganaSentence.plain(it.text) }
-                        ?: (result.furigana ?: FuriganaSentence.plain(result.text))
-                    popupBlockText = block?.plainText ?: result.text
+                    // This popup belongs to the user's selected screen region:
+                    // keep the entire OCR passage, including all detected blocks.
+                    // The camera-reading flow is different — it deliberately lets
+                    // the user tap and read one block at a time.
+                    val passage = result.toPopupPassage()
+                    popupBlockText = passage.plain
 
                     // Start the lookup at the first character that can begin a word:
                     // hoshidicts only matches prefixes of the string it is given, so
                     // leading punctuation/quotes would otherwise block every match.
-                    // The dictionary always sees the bare main text (the readings are
-                    // annotation for the eye, never part of a query); the highlight
-                    // lives in plain-text coordinates and the popup maps it onto
-                    // whichever form is displayed. Both the lookup and the Anki
-                    // `{sentence}` data are scoped to the sentence containing the
-                    // anchor — the popup reads one sentence at a time.
-                    val lookupStart = JapaneseText.firstJapaneseIndex(sentence.plain)
-                    val sentences = SentenceSplitter.split(sentence.plain)
-                    val sentenceIndex = SentenceSplitter.sentenceIndexAt(sentences, lookupStart)
-                    val range = sentences.getOrNull(sentenceIndex)
-                    val lookupEnd =
-                        ((range?.last ?: sentence.plain.length - 1) + 1)
-                            .coerceAtMost(sentence.plain.length)
-                    val ankiSentence = range?.let { sentence.plain.substring(it) } ?: sentence.plain
-                    val ankiSentenceFurigana = if (sentence.hasFurigana && range != null) {
-                        FuriganaSentence.slice(sentence, range.first, range.last + 1).annotated
-                    } else {
-                        ""
-                    }
+                    // The dictionary sees only bare text; the OCR field retains the
+                    // full passage and its furigana map for highlighting/tap anchors.
+                    val lookupStart = JapaneseText.firstJapaneseIndex(passage.plain)
+                    val ankiSentence = passage.plain
+                    val ankiSentenceFurigana = passage.annotated.takeIf { passage.hasFurigana } ?: ""
                     // Build the dictionary page while source detection is still
                     // running. The lookup + rendering run on Dispatchers.Default,
                     // the reveal/read choreography polls on the main thread, so the
@@ -1021,7 +1006,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                     // paying source detection's whole cost on top of the lookup.
                     val page = async {
                         buildResultsHtml(
-                            sentence.plain.substring(lookupStart, lookupEnd),
+                            passage.plain.substring(lookupStart),
                             ankiSentence,
                             ankiSentenceFurigana
                         )
@@ -1029,7 +1014,13 @@ class SideTabAccessibilityService : AccessibilityService() {
                     popupSource = source.await()
                     val built = page.await()
                     if (!isActiveOcrRequest(token)) return@withTimeoutOrNull
-                    showDictionaryPopup(sentence, built, lookupStart, anchor)
+                    showDictionaryPopup(
+                        passage,
+                        built,
+                        lookupStart,
+                        anchor,
+                        enableSentenceNavigation = false
+                    )
                 }
                 if (completion == null && isActiveOcrRequest(token)) {
                     toast("OCR timed out")
@@ -1689,7 +1680,8 @@ class SideTabAccessibilityService : AccessibilityService() {
         sentence: FuriganaSentence,
         page: LookupPage,
         plainAnchor: Int,
-        anchor: Rect?
+        anchor: Rect?,
+        enableSentenceNavigation: Boolean = true
     ) {
         // [dismissDictionaryPopup] wipes the per-page state fields, but this
         // page's results/query/source were usually set *before* this call
@@ -1715,18 +1707,22 @@ class SideTabAccessibilityService : AccessibilityService() {
         // rejected the tap. Highlight and tap kept working; no lookup ran.
         popupFurigana = sentence.takeIf { it.hasFurigana }
         popupPlainSentence = sentence.plain
-        // Sentence units for the popup's OCR field: the anchored sentence is
-        // what shows (and what `{sentence}` receives), chevrons navigate.
-        popupSentences = SentenceSplitter.split(sentence.plain)
-        popupSentenceIndex = SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
-        // A fresh popup starts untrimmed: the slider's window belongs to the
-        // sentence it was set on and never outlives it.
+        // The popup unit is caller-specific: screen selections use the complete
+        // passage; camera-tapped blocks may be split into navigable sentences.
+        popupSentences = popupSentenceRanges(sentence, enableSentenceNavigation)
+        popupSentenceIndex = if (enableSentenceNavigation) {
+            SentenceSplitter.sentenceIndexAt(popupSentences, plainAnchor)
+        } else {
+            0
+        }
+        // A fresh popup starts untrimmed: the slider's window belongs to this
+        // popup unit and never outlives it.
         popupTrimLead = 0
         popupTrimTrail = 0
         // Same teardown wiped the Anki `{sentenceWithFurigana}` payload, which
         // `buildResultsHtml` had stored just before this call. Recompute it from
-        // the restored passage so the two never disagree — scoped to the
-        // anchored sentence, exactly as `scheduleLookup` would write it.
+        // the restored passage so the two never disagree — scoped to the popup
+        // unit, exactly as `scheduleLookup` would write it.
         popupSentenceFurigana = if (popupFurigana?.hasFurigana == true) {
             val range = popupSentences.getOrNull(popupSentenceIndex)
             if (range != null) {
@@ -2169,11 +2165,11 @@ class SideTabAccessibilityService : AccessibilityService() {
      * chooses the end). Debounced so dragging the picker stays smooth; the
      * result replaces the current page (it is not pushed onto the back-stack).
      *
-     * [plainAnchor] indexes the bare main text of the whole block, so the
+     * [plainAnchor] indexes the bare main text of the popup passage, so the
      * readings never reach the dictionary no matter which form the field is
-     * showing. The lookup — and the Anki `{sentence}` data — cover the
-     * **sentence containing the anchor** ([popupSentences]), not the rest of
-     * the balloon: the popup reads one sentence at a time.
+     * showing. The lookup — and Anki `{sentence}` data — cover the current
+     * popup unit ([popupSentences]); screen selections keep the full passage as
+     * one unit, while camera-tapped blocks retain sentence navigation.
      */
     private fun scheduleLookup(plainAnchor: Int) {
         if (plainAnchor < 0 || plainAnchor >= popupPlainSentence.length) return
@@ -2223,7 +2219,7 @@ class SideTabAccessibilityService : AccessibilityService() {
 
     /**
      * Applies the popup trim slider's window — [lead]/[trail] characters
-     * chopped off the displayed sentence's start/end, in the sentence's own
+     * chopped off the displayed unit's start/end, in that unit's own
      * coordinates — and re-anchors the lookup. The view has already
      * re-rendered its preview and kept the picked word when it survived; an
      * anchor that was chopped away (or none) re-anchors on the first
