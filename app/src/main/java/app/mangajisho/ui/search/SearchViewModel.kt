@@ -66,11 +66,6 @@ class SearchViewModel(
     private val appearanceManager =
         (context.applicationContext as MangaJishoApp).appearanceManager
 
-    /** Latest Anki add feedback (toast text); null when nothing to show. */
-    val ankiMessage = ankiManager.lastResult
-
-    fun clearAnkiMessage() = ankiManager.clearResult()
-
     /** Latest audio failure (toast text); null when nothing to show. */
     val audioMessage = audioManager.lastError
 

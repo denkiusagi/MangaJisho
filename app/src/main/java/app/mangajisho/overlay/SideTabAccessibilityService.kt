@@ -2346,7 +2346,7 @@ class SideTabAccessibilityService : AccessibilityService() {
             }.getOrNull()
             if (popupResults.getOrNull(entryIndex) !== entry) return@launch
             if (card == null) {
-                toast("No duplicate card found")
+                app.ankiManager.reportMessage("No duplicate card found")
                 return@launch
             }
             val theme = popupPageTheme()
@@ -2433,12 +2433,17 @@ class SideTabAccessibilityService : AccessibilityService() {
                     format.icon,
                     addAnyway = prior?.addAnyway
                 ))
-                toast("Anki add failed: ${e.message ?: "unknown error"}")
+                app.ankiManager.reportMessage("Anki add failed: ${e.message ?: "unknown error"}")
             }
         }
     }
 
-    /** Shared tail of [handleAnkiAdd] and the screenshot flow: flip/patch + toast. */
+    /**
+     * Shared tail of [handleAnkiAdd] and the screenshot flow: flip/patch the
+     * popup button. The "Added to Anki" feedback comes from the app-wide
+     * [app.mangajisho.anki.AnkiManager.lastResult] observer, so it appears even
+     * when the popup results changed while the add was in flight.
+     */
     private fun completePopupAnkiAdd(
         entry: LookupResult,
         entryIndex: Int,
@@ -2447,13 +2452,6 @@ class SideTabAccessibilityService : AccessibilityService() {
         prior: AnkiButtonState?,
         result: AnkiAddResult
     ) {
-        val message = when (result) {
-            is AnkiAddResult.Added -> "Added to Anki"
-            is AnkiAddResult.AddedDuplicate -> "Added duplicate to Anki"
-            is AnkiAddResult.Overwritten -> "Overwrote Anki note"
-            AnkiAddResult.DuplicatePrevented -> "Already in Anki"
-            is AnkiAddResult.Error -> result.message
-        }
         when (result) {
             is AnkiAddResult.Added,
             is AnkiAddResult.AddedDuplicate,
@@ -2489,7 +2487,6 @@ class SideTabAccessibilityService : AccessibilityService() {
                 patchPopupAnki(entry, entryIndex, restored)
             }
         }
-        toast(message)
     }
 
     /**
@@ -2701,7 +2698,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                         addAnyway = pending.prior?.addAnyway
                     ))
             }
-            toast("Anki add failed: ${e.message ?: "unknown error"}")
+            app.ankiManager.reportMessage("Anki add failed: ${e.message ?: "unknown error"}")
         }
     }
 

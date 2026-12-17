@@ -8,10 +8,16 @@ import app.mangajisho.dictionary.DictionaryFuriganaDictionary
 import app.mangajisho.dictionary.DictionaryManager
 import app.mangajisho.ocr.OcrEngineManager
 import app.mangajisho.ocr.models.ModelRepository
+import app.mangajisho.overlay.AppToast
 import app.mangajisho.source.SourceManager
 import app.mangajisho.ui.theme.AppearanceManager
 import app.mangajisho.update.UpdateManager
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MangaJishoApp : Application() {
     val dictionaryManager: DictionaryManager by lazy {
@@ -67,6 +73,8 @@ class MangaJishoApp : Application() {
 
     val updateManager: UpdateManager by lazy { UpdateManager.create(this) }
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         // Force the lazy model repository now. Constructing it is what kicks off
@@ -77,8 +85,22 @@ class MangaJishoApp : Application() {
         modelRepository.preinstallBundledModels()
 
         // Parse the Anki settings and wire the singleton off the main thread so
-        // the first visit to Settings → Anki does not pay for it mid-composition.
+        // the first visit to Settings  Anki does not pay for it mid-composition.
         Thread({ ankiManager }, "mj-anki-warmup").apply { isDaemon = true }.start()
+
+        // One app-wide feedback channel for Anki actions, so the confirmation
+        // appears whether the action came from the app or the overlay popup.
+        // AppToast uses the accessibility overlay chip when the service is
+        // connected (works over other apps) and falls back to a system toast.
+        appScope.launch {
+            val anki = withContext(Dispatchers.IO) { ankiManager }
+            anki.lastResult.collect { message ->
+                if (message != null) {
+                    AppToast.show(this@MangaJishoApp, message)
+                    anki.clearResult()
+                }
+            }
+        }
     }
 
     companion object {

@@ -341,6 +341,12 @@ class AnkiManager(
         _lastResult.value = message
     }
 
+    /** Reports an add failure through the same channel and returns its result. */
+    private fun failAdd(message: String): AnkiAddResult.Error {
+        _lastResult.value = message
+        return AnkiAddResult.Error(message)
+    }
+
     companion object {
         const val DEFAULT_TEMPLATE_ASSET = "anki/default-field-templates.handlebars"
         private const val KEY_LAST_SOURCE = "anki_last_source"
@@ -927,11 +933,11 @@ class AnkiManager(
         screenshot: ScreenshotUpload? = null
     ): AnkiAddResult = withContext(Dispatchers.Default) {
         val settings = _settings.value
-        if (!settings.enable) return@withContext AnkiAddResult.Error("Anki integration is disabled")
+        if (!settings.enable) return@withContext failAdd("Anki integration is disabled")
         val format = settings.cardFormats.getOrNull(formatIndex)
-            ?: return@withContext AnkiAddResult.Error("Unknown card format")
+            ?: return@withContext failAdd("Unknown card format")
         if (!format.isConfigured()) {
-            return@withContext AnkiAddResult.Error("Card format \"${format.name}\" has no deck/model")
+            return@withContext failAdd("Card format \"${format.name}\" has no deck/model")
         }
         val (backend, _) = backendFor(settings)
         try {
@@ -974,7 +980,7 @@ class AnkiManager(
                 return out
             }
             val note = buildProbeNote(entry, format, noteContext, settings, audioFileName, screenshotFileName)
-                ?: return@withContext AnkiAddResult.Error("Empty note (deck/model/fields missing)")
+                ?: return@withContext failAdd("Empty note (deck/model/fields missing)")
 
             var duplicateIds: List<Long> = emptyList()
             if (settings.checkForDuplicates) {
@@ -1058,13 +1064,11 @@ class AnkiManager(
         } catch (e: AnkiException) {
             // A blank message must surface as *something*: hosts toast/detail
             // on these strings and an empty message meant total silence.
-            _lastResult.value = (e.message ?: "").ifBlank { "Anki error" }
-            AnkiAddResult.Error(e.message?.ifBlank { "Anki error" } ?: "Anki error")
+            failAdd((e.message ?: "").ifBlank { "Anki error" })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _lastResult.value = e.message?.ifBlank { "Anki error" }
-            AnkiAddResult.Error(e.message?.ifBlank { "Anki error" } ?: "Anki error")
+            failAdd(e.message?.ifBlank { "Anki error" } ?: "Anki error")
         }
     }
 

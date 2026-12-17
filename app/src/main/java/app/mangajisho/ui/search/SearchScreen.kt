@@ -92,7 +92,6 @@ fun SearchScreen(
     val state by viewModel.uiState.collectAsState()
     val externalResourcesAllowed by viewModel.externalResourcesAllowed.collectAsState()
     val html = state.debugHtml ?: state.html
-    val ankiMessage by viewModel.ankiMessage.collectAsState()
     val audioMessage by viewModel.audioMessage.collectAsState()
     val toastContext = LocalContext.current
     LaunchedEffect(pendingExternalQuery) {
@@ -100,13 +99,6 @@ fun SearchScreen(
         if (!query.isNullOrBlank()) {
             viewModel.onLinkLookup(query)
             onPendingExternalQueryConsumed()
-        }
-    }
-    LaunchedEffect(ankiMessage) {
-        val message = ankiMessage
-        if (message != null) {
-            AppToast.show(toastContext, message)
-            viewModel.clearAnkiMessage()
         }
     }
     LaunchedEffect(audioMessage) {
