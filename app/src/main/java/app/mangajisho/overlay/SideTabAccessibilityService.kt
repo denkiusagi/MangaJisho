@@ -46,6 +46,7 @@ import app.mangajisho.capture.ScreenCaptureService
 import app.mangajisho.dictionary.DictionaryFuriganaDictionary
 import app.mangajisho.dictionary.GlossaryHtmlRenderer
 import app.mangajisho.dictionary.JapaneseText
+import app.mangajisho.dictionary.ProgressiveLookup
 import app.mangajisho.dictionary.ResultPageBuilder
 import app.mangajisho.ocr.FuriganaCleanup
 import app.mangajisho.ocr.FuriganaSentence
@@ -717,7 +718,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 popupSource = null
                 val anchor = nodeBoundsForText(trimmed)
                 val page = buildResultsHtml(sentence.plain.substring(lookupStart))
-                showDictionaryPopup(sentence, page, lookupStart, anchor)
+                showDictionaryPopup(sentence, page, lookupStart + page.lookupOffset, anchor)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1017,7 +1018,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                     showDictionaryPopup(
                         passage,
                         built,
-                        lookupStart,
+                        lookupStart + built.lookupOffset,
                         anchor,
                         enableSentenceNavigation = false
                     )
@@ -1161,7 +1162,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // source from; a stale one must not stamp this card.
                 popupSource = null
                 popupBlockText = sentence.plain
-                showDictionaryPopup(sentence, page, lookupStart, anchor)
+                showDictionaryPopup(sentence, page, lookupStart + page.lookupOffset, anchor)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1434,8 +1435,14 @@ class SideTabAccessibilityService : AccessibilityService() {
      * matched word at the start of the looked-up text. hoshidicts returns
      * results sorted longest-match-first, so the first result's `matched` is
      * the span the popup highlights — Yomitan's `originalTextLength`.
+     * [lookupOffset] is how many code points were advanced past a leading
+     * substring that had no dictionary results.
      */
-    private data class LookupPage(val html: String, val matchedLength: Int)
+    private data class LookupPage(
+        val html: String,
+        val matchedLength: Int,
+        val lookupOffset: Int = 0
+    )
 
     /**
      * In-flight popup screenshot add: the tapped entry/format, the pre-tap
@@ -1477,7 +1484,8 @@ class SideTabAccessibilityService : AccessibilityService() {
     private suspend fun buildResultsHtml(
         text: String,
         ankiSentence: String = text,
-        ankiSentenceFurigana: String = ""
+        ankiSentenceFurigana: String = "",
+        advanceToMatch: Boolean = true
     ): LookupPage =
         withContext(Dispatchers.Default) {
         val app = app
@@ -1488,7 +1496,14 @@ class SideTabAccessibilityService : AccessibilityService() {
                 File(getExternalFilesDir(null), "dictionaries")
             )
         }
-        val results = app.dictionaryManager.lookup(text)
+        val lookup = if (advanceToMatch) {
+            ProgressiveLookup.lookup(text) { candidate ->
+                app.dictionaryManager.lookup(candidate)
+            }
+        } else {
+            ProgressiveLookup.Result(0, app.dictionaryManager.lookup(text))
+        }
+        val results = lookup.results
         // A cancelled/superseded lookup must not overwrite the state behind a
         // newer popup that may already be showing.
         currentCoroutineContext().ensureActive()
@@ -1499,7 +1514,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         popupAudioStates = emptyMap()
         val page = renderResultsHtml(results, text)
         schedulePopupAnkiRefresh(results, ankiSentence)
-        page
+        page.copy(lookupOffset = lookup.offset)
     }
 
     /**
@@ -2206,7 +2221,12 @@ class SideTabAccessibilityService : AccessibilityService() {
                 // (-1 means the text was just edited and is awaiting an anchor).
                 val current = view.currentOcrAnchor()
                 if (current >= 0 && current != plainAnchor) return@launch
-                val page = buildResultsHtml(remainder, sentenceText, sentenceFurigana)
+                val page = buildResultsHtml(
+                    remainder,
+                    sentenceText,
+                    sentenceFurigana,
+                    advanceToMatch = false
+                )
                 view.replaceHtml(page.html)
                 view.showOcrWord(plainAnchor, page.matchedLength)
             } catch (e: CancellationException) {
@@ -2860,7 +2880,7 @@ class SideTabAccessibilityService : AccessibilityService() {
         val view = dictionaryPopupView ?: return
         ocrScope.launch {
             try {
-                val page = buildResultsHtml(term)
+                val page = buildResultsHtml(term, advanceToMatch = false)
                 view.loadHtml(page.html)
             } catch (e: CancellationException) {
                 throw e
@@ -2911,7 +2931,7 @@ class SideTabAccessibilityService : AccessibilityService() {
                 toast("Dictionary lookup failed: ${e.message ?: "unknown error"}")
                 return@launch
             }
-            showDictionaryPopup(sentence, page, lookupStart, null)
+            showDictionaryPopup(sentence, page, lookupStart + page.lookupOffset, null)
         }
     }
 
