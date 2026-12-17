@@ -142,6 +142,27 @@ class AnkiFieldMarkersTest {
         assertEquals(OverwriteMode.PREPEND, parsed.cardFormats[0].fields["Expression"]?.overwriteMode)
     }
 
+    @Test
+    fun legacyGlossaryStripedFieldMappingIsMigratedOnLoad() {
+        val parsed = AnkiSettings.fromJson(
+            """
+            {"cardFormats":[
+              {"deck":"Japanese","model":"Tentou","fields":{
+                "Definition":{"value":"{glossary-striped}","overwriteMode":"OVERWRITE"},
+                "LegacyString":"{glossary-striped}"
+              }}
+            ]}
+            """.trimIndent()
+        )
+        val fields = parsed.cardFormats.single().fields
+        assertEquals("{glossary-stripped}", fields.getValue("Definition").value)
+        assertEquals("{glossary-stripped}", fields.getValue("LegacyString").value)
+        assertEquals("{glossary-stripped}", parsed.toJson()
+            .getJSONArray("cardFormats").getJSONObject(0)
+            .getJSONObject("fields").getJSONObject("Definition")
+            .getString("value"))
+    }
+
     /** Every mode gets a label and a description that is not the enum name. */
     @Test
     fun everyOverwriteModeIsExplained() {

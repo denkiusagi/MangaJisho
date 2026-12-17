@@ -803,6 +803,33 @@ class AnkiTemplateTest {
         assertFalse(out.contains("style="))
     }
 
+    @Test
+    fun legacyGlossaryStripedMarkerStillResolvesToStrippedPartial() {
+        val glossary = """
+            [{"type": "structured-content", "content": [
+              {"tag": "span", "style": {"fontWeight": "bold", "color": "red"}, "content": "hearty"}
+            ]}]
+        """.trimIndent()
+        val entry = singleEntry().copy(
+            term = singleEntry().term.copy(
+                glossaries = arrayOf(GlossaryEntry("Jitendex", glossary, "n", ""))
+            )
+        )
+        val (out, errors) = renderMarker(defaultSource(), "glossary-striped", build(entry))
+        assertTrue(errors.isEmpty())
+        assertTrue(out.contains("<div class=\"yomitan-glossary\">"))
+        assertTrue(out.contains("hearty"))
+        assertFalse(out.contains("style="))
+    }
+
+    @Test
+    fun newGlossaryStrippedMarkerStillResolvesAgainstLegacyTemplate() {
+        val legacyOnly = """{{#*inline "glossary-striped"}}LEGACY{{/inline}}"""
+        val (out, errors) = renderMarker(legacyOnly, "glossary-stripped", build(singleEntry()))
+        assertTrue(errors.isEmpty())
+        assertEquals("LEGACY", out)
+    }
+
     // ------------------------------------------------------------------
     // Real dictionary data
     // ------------------------------------------------------------------
@@ -984,6 +1011,25 @@ class AnkiTemplateTest {
         assertEquals("Japanese", built.note.deckName)
         assertTrue(AnkiNoteBuilder.isNoteValid(built.note))
         assertTrue(built.requirements.dictionaryMedia.isEmpty())
+    }
+
+    @Test
+    fun noteBuilderRendersLegacyGlossaryStripedMapping() = runBlocking {
+        val format = AnkiCardFormat(
+            deck = "Japanese",
+            model = "Tentou",
+            fields = mapOf("Definition" to AnkiField("{glossary-striped}"))
+        )
+        val built = AnkiNoteBuilder.createNote(
+            singleEntry(),
+            format,
+            AnkiNoteContext(fullQuery = "???"),
+            emptyList(),
+            templateSource = defaultSource()
+        )
+        assertTrue(built.errors.isEmpty())
+        assertFalse(built.note.fields["Definition"]!!.contains("render-error"))
+        assertTrue(built.note.fields["Definition"]!!.contains("to eat"))
     }
 
     @Test

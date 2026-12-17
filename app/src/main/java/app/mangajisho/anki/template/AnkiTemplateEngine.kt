@@ -150,6 +150,14 @@ class AnkiTemplateEngine {
         if (defined.contains(marker)) {
             return renderTemplate(source, build.root, marker, build.mediaBytes)
         }
+        // Backward compatibility for the old misspelled partial name. Existing
+        // saved field mappings (and custom templates copied before the v0.1.1
+        // fix) can use either spelling; exact matches above always win, and
+        // the alias only applies when the counterpart exists.
+        val aliased = MARKER_ALIASES[marker]
+        if (aliased != null && defined.contains(aliased)) {
+            return renderTemplate(source, build.root, aliased, build.mediaBytes)
+        }
         // Dynamic markers (mirroring Yomitan's generated partials, which exist
         // per enabled dictionary): render the base partial against a
         // dictionary-restricted data copy. Glossary markers need a raw
@@ -225,6 +233,10 @@ class AnkiTemplateEngine {
 
     companion object {
         private const val MAX_CACHE_SIZE = 5
+        private val MARKER_ALIASES = mapOf(
+            "glossary-striped" to "glossary-stripped",
+            "glossary-stripped" to "glossary-striped"
+        )
         val MARKER_REGEX = Regex("\\{([\\p{L}\\p{N}_-]+)\\}")
         private val DISPATCH_REGEX =
             Regex("\\{\\{~?>\\s*\\(\\s*lookup\\s*\\.\\s*\"marker\"\\s*\\)\\s*~?\\}\\}")

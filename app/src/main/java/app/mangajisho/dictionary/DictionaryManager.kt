@@ -432,7 +432,7 @@ class DictionaryManager(
             val scanned = orderedPaths.mapNotNull { byPathOrCarried[it] }
             val merged = scanned.filter { it.enabled } + scanned.filterNot { it.enabled }
 
-            _dictionaries.value = merged
+            _dictionaries.value = replaceSupersededUpdatableVersions(merged, zipDir)
             _importFailures.value = failures
             persistState()
             rebuildLocked()
@@ -503,7 +503,7 @@ class DictionaryManager(
                 // enabled block so disabled entries stay at the bottom.
                 val current = _dictionaries.value.toMutableList()
                 imported.forEach { current.add(firstDisabledIndex(current), it) }
-                _dictionaries.value = current
+                _dictionaries.value = replaceSupersededUpdatableVersions(current, zipDir)
                 persistState()
                 rebuildLocked()
                 _dictionaries.value
@@ -808,6 +808,98 @@ class DictionaryManager(
         if (tagSnapshot.containsKey(title)) {
             tagSnapshot = tagSnapshot - title
         }
+    }
+
+    private data class UpdateInfoCacheEntry(
+        val stamp: String,
+        val info: DictionaryUpdateInfo?
+    )
+    private val updateInfoCache = HashMap<String, UpdateInfoCacheEntry>()
+
+    /** Reads the update lineage from an imported dictionary's `index.json`. */
+    private fun updateInfo(dict: ImportedDictionary): DictionaryUpdateInfo? {
+        val file = File(dict.storagePath, "index.json")
+        if (!file.isFile) return null
+        val stamp = "${file.lastModified()}:${file.length()}"
+        synchronized(updateInfoCache) {
+            updateInfoCache[file.absolutePath]?.let { cached ->
+                if (cached.stamp == stamp) return cached.info
+            }
+        }
+        val info = runCatching {
+            val o = JSONObject(file.readText())
+            val source = o.optString("downloadUrl").trim()
+                .ifBlank { o.optString("indexUrl").trim() }
+            if (source.isEmpty()) return@runCatching null
+            val title = o.optString("title").trim()
+                .ifBlank { File(dict.storagePath).name }
+            DictionaryUpdateInfo(
+                sourceKey = source,
+                version = o.optString("revision").trim().ifBlank { title }
+            )
+        }.getOrNull()
+        synchronized(updateInfoCache) {
+            if (updateInfoCache.size > 64) updateInfoCache.clear()
+            updateInfoCache[file.absolutePath] = UpdateInfoCacheEntry(stamp, info)
+        }
+        return info
+    }
+
+    /**
+     * Overwrites older installed versions of an updatable dictionary with the
+     * newest enabled one (for example two Jitendex revisions). The newer entry
+     * takes the older entry's priority slot; the older entry is removed along
+     * with its materialized data and matching source zip so a later scan cannot
+     * bring the duplicate back. Dictionaries from different sources are never
+     * compared.
+     */
+    private fun replaceSupersededUpdatableVersions(
+        list: List<ImportedDictionary>,
+        zipDir: File
+    ): List<ImportedDictionary> {
+        if (list.size < 2) return list
+        val entries = list.mapNotNull { dict ->
+            updateInfo(dict)?.let { info ->
+                UpdatableVersionEntry(dict.storagePath, info, dict.enabled)
+            }
+        }
+        if (entries.size < 2) return list
+        val superseded = supersededDictionaryVersions(entries)
+        if (superseded.isEmpty()) return list
+
+        val sourceByPath = entries.associate { it.id to it.info.sourceKey }
+        val losers = superseded.map { it.oldId }.toSet()
+        val winnerBySource = superseded.associate {
+            sourceByPath.getValue(it.oldId) to it.replacementId
+        }
+
+        val ordered = list.toMutableList()
+        for ((source, winnerId) in winnerBySource) {
+            val winner = list.firstOrNull { it.storagePath == winnerId } ?: continue
+            val sourceLosers = losers.filter { sourceByPath[it] == source }.toSet()
+            val firstSlot = ordered.indexOfFirst {
+                it.storagePath == winnerId || it.storagePath in sourceLosers
+            }
+            ordered.removeAll { it.storagePath == winnerId || it.storagePath in sourceLosers }
+            if (firstSlot >= 0) {
+                ordered.add(firstSlot.coerceAtMost(ordered.size), winner)
+            } else {
+                ordered.add(winner)
+            }
+        }
+
+        val sourceZips = zipDir.listFiles { f -> f.isFile && f.extension.equals("zip", true) }
+            ?: emptyArray()
+        for (loser in losers) {
+            sourceZips.filter { storagePathFor(it) == loser }.forEach { zip ->
+                runCatching { zip.delete() }
+            }
+            if (DictionaryStoragePath.isDirectChild(storageDir, File(loser))) {
+                runCatching { File(loser).deleteRecursively() }
+                forgetTags(File(loser).name)
+            }
+        }
+        return ordered
     }
 
     /** Mirrors hoshidicts' `has_materialized_output`: marker or output files present. */

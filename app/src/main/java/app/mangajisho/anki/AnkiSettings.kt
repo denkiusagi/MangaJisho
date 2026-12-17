@@ -212,7 +212,21 @@ data class AnkiSettings(
          * version must migrate. Old blobs without the field are treated as
          * version 0.
          */
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
+
+        /**
+         * Markers renamed after they were persisted in card-formatter settings.
+         * Older backups/installs still send these, and the template engine also
+         * keeps aliases so custom templates using the old spelling keep working.
+         */
+        private val LEGACY_MARKER_RENAMES = mapOf(
+            "{glossary-striped}" to "{glossary-stripped}"
+        )
+
+        internal fun migrateLegacyMarkers(value: String): String =
+            LEGACY_MARKER_RENAMES.entries.fold(value) { text, (old, new) ->
+                text.replace(old, new)
+            }
 
         /** Sensible starter fields; deck/model stay empty until the user picks them. */
         fun defaultCardFormats(): List<AnkiCardFormat> = listOf(
@@ -289,7 +303,7 @@ val tags = mutableListOf<String>()
                             val fv = fobj.optJSONObject(k)
                             fields[k] = if (fv != null) {
                                 AnkiField(
-                                    fv.optString("value", ""),
+                                    migrateLegacyMarkers(fv.optString("value", "")),
                                     enumOf(
                                         fv.optString("overwriteMode", "OVERWRITE"),
                                         OverwriteMode.OVERWRITE,
@@ -297,7 +311,7 @@ val tags = mutableListOf<String>()
                                     )
                                 )
                             } else {
-                                AnkiField(fobj.optString(k, ""))
+                                AnkiField(migrateLegacyMarkers(fobj.optString(k, "")))
                             }
                         }
                     }
