@@ -13,8 +13,10 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -23,6 +25,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.compose.material3.ColorScheme
 import app.mangajisho.R
 import app.mangajisho.ocr.FuriganaSentence
@@ -165,6 +168,14 @@ class DictionaryPopupView(
 
     private lateinit var trimButton: ImageView
 
+    /**
+     * Window-level back callback on Android 13+, held so it can be unregistered
+     * when the popup detaches. OS back from a header button press or a
+     * predictive-back gesture closes this popup; the selection/screenshot
+     * overlay stays untouched and keeps ignoring back.
+     */
+    private var backInvokedCallback: android.window.OnBackInvokedCallback? = null
+
     /** True while the dictionary WebView is hidden (only the OCR field shows). */
     private var collapsed = false
 
@@ -287,6 +298,59 @@ class DictionaryPopupView(
         if (outlineEnabled == enabled) return
         outlineEnabled = enabled
         invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerSystemBack()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            unregisterSystemBack()
+        }
+        super.onDetachedFromWindow()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerSystemBack() {
+        if (backInvokedCallback != null) return
+        val dispatcher = findOnBackInvokedDispatcher() ?: return
+        val callback = android.window.OnBackInvokedCallback { closeFromSystemBack() }
+        backInvokedCallback = callback
+        dispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+            callback
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun unregisterSystemBack() {
+        val callback = backInvokedCallback ?: return
+        backInvokedCallback = null
+        runCatching { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback) }
+    }
+
+    /**
+     * Legacy back delivery (API < 33, or apps with predictive back disabled).
+     * Consume both DOWN and UP so the back never falls through to the app
+     * underneath the popup.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                closeFromSystemBack()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** OS back always closes the popup dictionary (not local page history). */
+    private fun closeFromSystemBack() {
+        onClose?.invoke()
     }
 
     /** Draws the optional outline on top of the window content. */
